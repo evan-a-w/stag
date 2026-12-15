@@ -774,9 +774,9 @@ let value_modality
 ;;
 
 (* The lines of a signature's [items]. Its [val]s written without a modality
-   read back as [active]'s, if given (a [default @@ m] before them, not written
-   here), else as the language default's or, in an interface, as a
-   [default @@ m] written first if that saves writing modalities. *)
+   read back as [active]'s, if given (a [default %apply] before them, not
+   written here), else as the language default's or, in an interface, as a
+   [default %apply] written first if that saves writing modalities. *)
 let rec block
   ?active
   ~of_prelude
@@ -808,7 +808,15 @@ let rec block
   (match emitted with
    | None -> []
    | Some emitted ->
-     [ "default @@ " ^ String.concat ~sep:" " (Value_modality.atoms emitted) ])
+     if Value_modality.equal emitted Value_modality.const
+     then [ "default %apply.Stag.Sig.const_vals" ]
+     else (
+       let atoms =
+         Value_modality.atoms emitted
+         |> List.map ~f:(sprintf "%S")
+         |> String.concat ~sep:"; "
+       in
+       [ sprintf "default %%apply.(Stag.Sig.modality [%s])" atoms ]))
   @ List.concat_map
       items
       ~f:

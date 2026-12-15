@@ -51,6 +51,10 @@ module Stag = struct
     let t = name [ "Stag"; "Lit" ] "t"
   end
 
+  module Macro = struct
+    let t = name [ "Stag"; "Macro" ] "t"
+  end
+
   module Module_arg = struct
     let t = name [ "Stag"; "Module_arg" ] "t"
   end
@@ -102,6 +106,14 @@ module Stag = struct
       let t = name [ "Stag"; "Mode_expr"; "Term" ] "t"
     end
 
+    module Var_bound = struct
+      let t = name [ "Stag"; "Mode_expr"; "Var_bound" ] "t"
+
+      module Target = struct
+        let t = name [ "Stag"; "Mode_expr"; "Var_bound"; "Target" ] "t"
+      end
+    end
+
     module Var_name = struct
       let t = name [ "Stag"; "Mode_expr"; "Var_name" ] "t"
     end
@@ -126,6 +138,8 @@ module Stag = struct
   module Sealed_expr = struct
     let t = name [ "Stag"; "Sealed_expr" ] "t"
   end
+
+  module Sig_item = Module_type.Item
 
   module Toplevel = struct
     let t = name [ "Stag"; "Toplevel" ] "t"
@@ -160,6 +174,14 @@ module Stag = struct
 
     module Arg = struct
       let t = name [ "Stag"; "Type_expr"; "Arg" ] "t"
+    end
+
+    module Bound = struct
+      let t = name [ "Stag"; "Type_expr"; "Bound" ] "t"
+    end
+
+    module Bound_lock = struct
+      let t = name [ "Stag"; "Type_expr"; "Bound_lock" ] "t"
     end
 
     module Row = struct

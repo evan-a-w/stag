@@ -345,7 +345,14 @@ let decode
   let rec type_expr
     ?(at =
       (`Plain
-       : [ `Plain | `Arrow_side | `Member | `Annotation | `Type_arg | `Val_sig ]))
+       : [ `Plain
+         | `Arrow_side
+         | `Member
+         | `Annotation
+         | `Constrained_inner
+         | `Type_arg
+         | `Val_sig
+         ]))
     cursor
     : Type_expr.t
     =
@@ -363,37 +370,59 @@ let decode
              Arrow
                ( arg 0 (type_expr ~at:`Arrow_side)
                , arg 1 (type_expr ~at:`Arrow_side) )
+           | "Curried_arrow", 3 ->
+             Curried_arrow
+               ( arg 0 (type_expr ~at:`Arrow_side)
+               , arg 1 mode_expr
+               , arg 2 (type_expr ~at:`Arrow_side) )
            | "Implicit_arrow", 3 ->
              Implicit_arrow
                ( arg 0 (name Upper)
                , arg 1 module_type
                , arg 2 (type_expr ~at:`Arrow_side) )
+           | "Package", 1 -> Package (arg 0 module_type)
            | "Tuple", 1 -> Tuple (arg 0 (components ~min:0 type_expr))
            | "Code", 1 ->
              arg 0 (fun code : Type_expr.desc ->
                Code
-                 { inner = field "inner" type_expr code
+                 { inner = field "inner" (type_expr ~at:`Arrow_side) code
                  ; context = field "context" (row ~labels:Lower) code
                  })
            | "Record", 1 -> Record (arg 0 (row ~labels:Label))
            | "Variant", 1 -> Variant (arg 0 (row ~labels:Label))
-           | "Mut", 1 -> Mut (arg 0 type_expr)
-           | "Immut", 1 -> Immut (arg 0 type_expr)
-           | "Maybe_mut", 2 -> Maybe_mut (arg 0 (name Tyvar), arg 1 type_expr)
+           | "Mut", 1 -> Mut (arg 0 (type_expr ~at:`Arrow_side))
+           | "Immut", 1 ->
+             let inner = arg 0 (type_expr ~at:`Arrow_side) in
+             (match inner.txt with
+              | Write_mode _ ->
+                unexpected
+                  ~expected:
+                    "an `immut` context entry without a write mode `<- ...`"
+                  cursor
+              | _ -> Immut inner)
+           | "Maybe_mut", 2 ->
+             Maybe_mut (arg 0 (name Tyvar), arg 1 (type_expr ~at:`Arrow_side))
            | "Maybe_present", 2 ->
-             Maybe_present (arg 0 (name Tyvar), arg 1 type_expr)
+             Maybe_present (arg 0 (name Tyvar), arg 1 (type_expr ~at))
            | "Recursive", 2 -> Recursive (arg 0 type_expr, arg 1 (name Tyvar))
            | "Splice", 1 -> Splice (arg 0 expr)
            | "Moded", 2 ->
              (match at with
               | `Arrow_side -> Moded (arg 0 type_expr, arg 1 mode_expr)
-              | `Plain | `Member | `Annotation | `Type_arg | `Val_sig ->
+              | `Plain
+              | `Member
+              | `Annotation
+              | `Constrained_inner
+              | `Type_arg
+              | `Val_sig ->
                 unexpected
                   ~expected:
                     "a type without a mode: a mode is only on a function \
-                     type's argument or result"
+                     type's argument or result, a code type's value, or a \
+                     context entry"
                   cursor)
-           | "Write_mode", 2 -> Write_mode (arg 0 type_expr, arg 1 mode_expr)
+           | "Write_mode", 2 ->
+             Write_mode (arg 0 (type_expr ~at:`Arrow_side), arg 1 mode_expr)
            | "Constrained", 2 ->
              (match at with
               | `Annotation | `Val_sig ->
@@ -431,12 +460,27 @@ let decode
                 (match arg 1 (list constraint_) with
                  | [] ->
                    unexpected ~expected:"at least one mode constraint" cursor
-                 | constraints -> Constrained (arg 0 type_expr, constraints))
-              | `Plain | `Arrow_side | `Member | `Type_arg ->
+                 | constraints ->
+                   Constrained
+                     (arg 0 (type_expr ~at:`Constrained_inner), constraints))
+              | `Plain | `Arrow_side | `Member | `Constrained_inner | `Type_arg
+                ->
                 unexpected
                   ~expected:
                     "a type without mode constraints: they are only on an \
                      annotation's type"
+                  cursor)
+           | "Bounded", 2 ->
+             (match at with
+              | `Annotation | `Val_sig | `Constrained_inner ->
+                (match arg 1 (list type_bound) with
+                 | [] -> unexpected ~expected:"at least one type bound" cursor
+                 | bounds -> Bounded (arg 0 type_expr, bounds))
+              | `Plain | `Arrow_side | `Member | `Type_arg ->
+                unexpected
+                  ~expected:
+                    "a type without a `where` bound: bounds are only on a \
+                     `val` or annotation's type"
                   cursor)
            | "Modality", 2 ->
              (match at with
@@ -444,13 +488,67 @@ let decode
                 Modality (arg 0 type_expr, arg 1 mode_expr)
               | `Val_sig ->
                 Modality (arg 0 (type_expr ~at:`Annotation), arg 1 mode_expr)
-              | `Plain | `Arrow_side | `Annotation ->
+              | `Plain | `Arrow_side | `Annotation | `Constrained_inner ->
                 unexpected
                   ~expected:
                     "a type without a modality: a modality is only on a type \
                      argument, a record field or a constructor's argument, as \
                      in [ptr[t @@ external]]"
                   cursor)
+           | _ -> raise Bad_arguments))
+  and bound_lock cursor : Type_expr.Bound.Lock.t Located.t =
+    Located.create
+      ~loc
+      (variant
+         Prelude_name.Stag.Type_expr.Bound_lock.t
+         cursor
+         ~f:(fun ctor constructor values : Type_expr.Bound.Lock.t ->
+           let arg i read = read_arg ~constructor values i read in
+           match ctor, args_count values with
+           | "Closure", 1 -> Closure (arg 0 (option mode_expr))
+           | "Region", 0 -> Region
+           | "Exclave", 0 -> Exclave
+           | _ -> raise Bad_arguments))
+  and type_bound cursor : Type_expr.Bound.t =
+    Located.create
+      ~loc
+      (variant
+         Prelude_name.Stag.Type_expr.Bound.t
+         cursor
+         ~f:(fun ctor constructor values : Type_expr.Bound.desc ->
+           let arg i read = read_arg ~constructor values i read in
+           match ctor, args_count values with
+           | "Row_bound", 1 ->
+             arg 0 (fun r : Type_expr.Bound.desc ->
+               Row_bound
+                 { lower = field "lower" (row ~labels:Lower) r
+                 ; upper = field "upper" (row ~labels:Lower) r
+                 ; except = field "except" (list (name Lower)) r
+                 ; locks = field "locks" (list bound_lock) r
+                 })
+           | "Presence_bound", 1 ->
+             arg 0 (fun r : Type_expr.Bound.desc ->
+               Presence_bound
+                 { lower = field "lower" (name Tyvar) r
+                 ; upper = field "upper" (name Tyvar) r
+                 })
+           | "Equal", 1 ->
+             arg 0 (fun r : Type_expr.Bound.desc ->
+               Equal
+                 { guard = field "guard" (option (name Tyvar)) r
+                 ; left = field "left" type_expr r
+                 ; right = field "right" type_expr r
+                 })
+           | "Assign", 1 ->
+             arg 0 (fun r : Type_expr.Bound.desc ->
+               Assign
+                 { guard = field "guard" (option (name Tyvar)) r
+                 ; name = field "name" (name Lower) r
+                 ; ty = field "ty" type_expr r
+                 ; inner = field "inner" mode_expr r
+                 ; outer = field "outer" mode_expr r
+                 ; locks = field "locks" (list bound_lock) r
+                 })
            | _ -> raise Bad_arguments))
   and mode_axis cursor : Mode_expr.Axis.t =
     variant
@@ -468,8 +566,8 @@ let decode
       Prelude_name.Stag.Mode_expr.Atom.t
       cursor
       ~f:(fun ctor _constructor values : Mode_expr.Atom.t ->
-        match args_count values with
-        | 0 -> Mode_expr.Atom.t_of_sexp (Atom ctor)
+        match args_count values, Mode_expr.Atom.of_constructor_name ctor with
+        | 0, Some atom -> atom
         | _ -> raise Bad_arguments)
   and mode_term cursor : Mode_expr.Term.t =
     variant
@@ -480,6 +578,19 @@ let decode
         match ctor, args_count values with
         | "Mode", 1 -> Mode (arg 0 mode_expr)
         | "Axis", 2 -> Axis (arg 0 mode_axis, arg 1 mode_expr)
+        | "Axis_join", 2 ->
+          let axis = arg 0 mode_axis in
+          let modes = arg 1 (list mode_expr) in
+          if List.length modes < 2
+             || not
+                  (List.for_all modes ~f:(function
+                    | { txt = Var _; _ } -> true
+                    | _ -> false))
+          then
+            unexpected
+              ~expected:"at least two mode variables in Axis_join"
+              cursor
+          else Axis_join (axis, modes)
         | "Meet", 2 -> Meet (arg 0 mode_term, arg 1 mode_atom)
         | "Meet_terms", 2 -> Meet_terms (arg 0 mode_term, arg 1 mode_term)
         | "Release", 1 -> Release (arg 0 mode_term)
@@ -516,6 +627,12 @@ let decode
            let arg i read = read_arg ~constructor values i read in
            match ctor, args_count values with
            | "Var", 1 -> Var (arg 0 mode_var)
+           | "Var_bounded", 2 ->
+             let var = arg 0 mode_var in
+             let bounds = arg 1 (list mode_var_bound) in
+             if List.is_empty bounds
+             then unexpected ~expected:"at least one inline mode bound" cursor
+             else Var_bounded (var, bounds)
            | "Atoms", 1 -> Atoms (arg 0 mode_atoms)
            | "Var_at", 2 ->
              let locality =
@@ -530,14 +647,15 @@ let decode
            | "Meet_vars", 2 -> Meet_vars (arg 0 mode_var, arg 1 mode_var)
            | "Exclave", 1 -> Exclave (arg 0 mode_expr)
            | "Bounded", 2 ->
-             Bounded (arg 0 (option mode_expr), arg 1 (list mode_bound))
+             let base = arg 0 (option mode_expr) in
+             let bounds = arg 1 (list mode_bound) in
+             if List.is_empty bounds
+             then unexpected ~expected:"at least one mode bound" cursor
+             else Bounded (base, bounds)
            | _ -> raise Bad_arguments))
   and mode_atoms cursor =
     let atoms = list mode_atom cursor in
-    if List.is_empty atoms
-       || List.contains_dup
-            (List.map atoms ~f:Mode_expr.Atom.axis)
-            ~compare:Mode_expr.Axis.compare
+    if List.is_empty atoms || Mode_expr.Atom.has_duplicate_axis atoms
     then unexpected ~expected:"atoms of distinct axes, at least one" cursor
     else atoms
   and mode_bound cursor : Mode_expr.Bound.t =
@@ -550,6 +668,41 @@ let decode
         | "At_most", 1 -> At_most (arg 0 mode_atoms)
         | "At_least", 1 -> At_least (arg 0 mode_atoms)
         | _ -> raise Bad_arguments)
+  and named_mode_var cursor : Mode_expr.Var_name.t =
+    match mode_var cursor with
+    | Named _ as name -> name
+    | Anonymous -> unexpected ~expected:"a named mode variable" cursor
+  and mode_var_bound_target cursor : Mode_expr.Var_bound.Target.t =
+    variant
+      Prelude_name.Stag.Mode_expr.Var_bound.Target.t
+      cursor
+      ~f:(fun ctor constructor values : Mode_expr.Var_bound.Target.t ->
+        let arg i read = read_arg ~constructor values i read in
+        match ctor, args_count values with
+        | "Atoms", 1 -> Atoms (arg 0 mode_atoms)
+        | "Var", 1 -> Var (arg 0 named_mode_var)
+        | "Axis", 2 ->
+          let axis = arg 0 mode_axis in
+          let vars = arg 1 (list named_mode_var) in
+          if List.is_empty vars
+          then unexpected ~expected:"at least one named mode variable" cursor
+          else Axis (axis, vars)
+        | _ -> raise Bad_arguments)
+  and mode_var_bound cursor : Mode_expr.Var_bound.t =
+    variant
+      Prelude_name.Stag.Mode_expr.Var_bound.t
+      cursor
+      ~f:(fun ctor constructor values : Mode_expr.Var_bound.t ->
+        let arg i read = read_arg ~constructor values i read in
+        match ctor, args_count values with
+        | "At_most", 1 ->
+          let target = arg 0 mode_var_bound_target in
+          (match target with
+           | Axis (_, _ :: _ :: _) ->
+             unexpected ~expected:"a single variable for <= axis bound" cursor
+           | _ -> At_most target)
+        | "At_least", 1 -> At_least (arg 0 mode_var_bound_target)
+        | _ -> raise Bad_arguments)
   and row ~(labels : Ident_kind.t) cursor : Type_expr.row =
     Located.create
       ~loc
@@ -561,7 +714,15 @@ let decode
            match ctor, args_count values with
            | "Empty", 0 -> Empty
            | "Extend", 3 ->
-             Extend (arg 0 (name labels), arg 1 type_expr, arg 2 (row ~labels))
+             let entry_at =
+               match labels with
+               | Lower -> `Arrow_side
+               | Upper | Label | Tyvar | Binder -> `Plain
+             in
+             Extend
+               ( arg 0 (name labels)
+               , arg 1 (type_expr ~at:entry_at)
+               , arg 2 (row ~labels) )
            | "Absent", 2 -> Absent (arg 0 (name labels), arg 1 (row ~labels))
            | "Var", 1 -> Var (arg 0 (name Tyvar))
            | _ -> raise Bad_arguments))
@@ -710,7 +871,7 @@ let decode
            | _ ->
              unexpected ~expected:"a type alias declaration in With_type" cursor)
         | "With_module", 2 ->
-          With_module (arg 0 (name Upper), arg 1 (decl_path Upper))
+          With_module (arg 0 (name Upper), arg 1 (decl_path Module))
         | _ -> raise Bad_arguments)
   and sig_item cursor : Module_type.Item.t =
     Located.create
@@ -733,7 +894,7 @@ let decode
              Exception (arg 0 (name Upper), arg 1 (list (type_expr ~at:`Member)))
            | "Module", 2 -> Module (arg 0 (name Upper), arg 1 module_type)
            | "Module_alias", 2 ->
-             Module_alias (arg 0 (name Upper), arg 1 (decl_path Upper))
+             Module_alias (arg 0 (name Upper), arg 1 (decl_path Module))
            | "Implicit_module", 1 ->
              arg 0 (fun im : Module_type.Item.desc ->
                Implicit_module
@@ -747,7 +908,24 @@ let decode
            | "Module_type", 2 ->
              Module_type (arg 0 (name Upper), arg 1 module_type)
            | "Include", 1 -> Include (arg 0 module_type)
-           | "Default_modality", 1 -> Default_modality (arg 0 mode_expr)
+           | "Include_splice", 1 -> Include_splice (arg 0 expr)
+           | "Apply", 2 -> Apply (arg 0 macro, arg 1 sig_item)
+           | "Include_apply", 2 ->
+             Include_apply (arg 0 macro, arg 1 (list sig_item))
+           | "Default_apply", 1 -> Default_apply (arg 0 macro)
+           | "Apply_rest", 1 -> Apply_rest (arg 0 macro)
+           | _ -> raise Bad_arguments))
+  and macro cursor : Macro.t =
+    Located.create
+      ~loc
+      (variant
+         Prelude_name.Stag.Macro.t
+         cursor
+         ~f:(fun ctor constructor values : Macro.desc ->
+           let arg i read = read_arg ~constructor values i read in
+           match ctor, args_count values with
+           | "Path", 1 -> Path (arg 0 (decl_path Lower))
+           | "Expr", 1 -> Expr (arg 0 expr)
            | _ -> raise Bad_arguments))
   and module_expr cursor : Module_expr.t =
     Located.create
@@ -759,7 +937,7 @@ let decode
            let arg i read = read_arg ~constructor values i read in
            match ctor, args_count values with
            | "Struct", 1 -> Struct (arg 0 (list toplevel))
-           | "Path", 1 -> Path (arg 0 (decl_path Upper))
+           | "Path", 1 -> Path (arg 0 (decl_path Module))
            | "Apply", 2 -> Apply (arg 0 module_expr, arg 1 module_expr)
            | "Unpack", 2 -> Unpack (arg 0 expr, arg 1 (option module_type))
            | "Constrained", 2 ->
@@ -772,7 +950,7 @@ let decode
       ~f:(fun ctor constructor values : Module_arg.t ->
         let arg i read = read_arg ~constructor values i read in
         match ctor, args_count values with
-        | "Arg_path", 1 -> Arg_path (arg 0 (decl_path Upper))
+        | "Arg_path", 1 -> Arg_path (arg 0 (decl_path Module))
         | "Arg_struct", 1 ->
           Arg_struct (Located.create ~loc (arg 0 (list toplevel)))
         | _ -> raise Bad_arguments)
@@ -784,10 +962,10 @@ let decode
         let arg i read = read_arg ~constructor values i read in
         match ctor, args_count values with
         | "Implicit_struct", 1 -> Implicit_struct (arg 0 (list toplevel))
-        | "Implicit_alias", 1 -> Implicit_alias (arg 0 (decl_path Upper))
+        | "Implicit_alias", 1 -> Implicit_alias (arg 0 (decl_path Module))
         | "Implicit_apply", 1 ->
           arg 0 (fun apply : Implicit_module_rhs.t ->
-            let functor_ = field "functor_" (decl_path Upper) apply in
+            let functor_ = field "functor_" (decl_path Module) apply in
             let args =
               match field "args" (list module_arg) apply with
               | [] ->
@@ -813,7 +991,7 @@ let decode
              Var (arg 0 (fun c -> (decl_path Lower c).txt), arg 1 annot)
            | "App", 2 -> App (arg 0 expr, arg 1 expr)
            | "Implicit_app", 2 ->
-             Implicit_app (arg 0 expr, arg 1 (decl_path Upper))
+             Implicit_app (arg 0 expr, arg 1 (decl_path Module))
            | "Seq", 2 -> Seq (arg 0 expr, arg 1 expr)
            | "Let", 6 ->
              Let
@@ -919,6 +1097,7 @@ let decode
                      | Some sealed -> sealed
                      | None -> unexpected ~expected:"a Stag.Sealed_expr.t" c)
                   | _ -> unexpected ~expected:"a Stag.Sealed_expr.t" c))
+           | "Apply_macro", 2 -> Apply_macro (arg 0 macro, arg 1 expr)
            | _ -> raise Bad_arguments))
   and attribute cursor ~position : Attribute.t =
     let attribute : Attribute.t =
@@ -977,8 +1156,46 @@ let decode
                      Located.create ~loc (field "symbol" string external_)
                  })
            | "Module", 2 -> Module (arg 0 (name Upper), arg 1 (list toplevel))
-           | "Module_alias", 2 ->
-             Module_alias (arg 0 (name Upper), None, arg 1 (decl_path Upper))
+           | "Sealed_module", 3 ->
+             Sealed_module
+               ( arg 0 (name Upper)
+               , arg 1 module_type
+               , Struct (arg 2 (list toplevel)) )
+           | "Module_alias", 3 ->
+             Module_alias
+               ( arg 0 (name Upper)
+               , arg 1 (option module_type)
+               , arg 2 (decl_path Module) )
+           | "Module_type", 2 ->
+             Module_type (arg 0 (name Upper), arg 1 module_type)
+           | "Functor", 1 ->
+             arg 0 (fun fn : Toplevel.desc ->
+               let name = field "name" (name Upper) fn in
+               let params =
+                 match field "params" (list implicit_param) fn with
+                 | [] ->
+                   unexpected
+                     ~expected:"at least one functor parameter in Functor"
+                     cursor
+                 | params -> params
+               in
+               let result = field "result" (option module_type) fn in
+               let body = field "body" (list toplevel) fn in
+               Functor { name; params; result; body })
+           | "Module_apply", 1 ->
+             arg 0 (fun apply : Toplevel.desc ->
+               let name = field "name" (name Upper) apply in
+               let mty = field "mty" (option module_type) apply in
+               let functor_ = field "functor_" (decl_path Module) apply in
+               let args =
+                 match field "args" (list module_arg) apply with
+                 | [] ->
+                   unexpected
+                     ~expected:"at least one functor argument in Module_apply"
+                     cursor
+                 | args -> args
+               in
+               Module_apply { name; mty; functor_; args })
            | "Implicit_module", 1 ->
              arg 0 (fun im : Toplevel.desc ->
                let name = field "name" (name Upper) im in
@@ -1025,15 +1242,24 @@ let decode
            | "Attributed", 2 ->
              Attributed (arg 0 toplevel, arg 1 (attribute ~position:Item))
            | "Attribute", 1 -> Attribute (arg 0 (attribute ~position:Floating))
+           | "Apply", 2 -> Apply (arg 0 macro, arg 1 toplevel)
+           | "Include_apply", 2 ->
+             Include_apply (arg 0 macro, arg 1 (list toplevel))
+           | "Default_apply", 1 -> Default_apply (arg 0 macro)
+           | "Apply_rest", 1 -> Apply_rest (arg 0 macro)
            | _ -> raise Bad_arguments))
   in
   let program cursor = list toplevel cursor in
+  let sig_items cursor = list sig_item cursor in
   match
     match kind with
     | Expr -> (expr root : a)
     | Type_expr -> type_expr root
     | Type_decl_kind -> type_decl_kind root
+    | Toplevel -> toplevel root
     | Program -> program root
+    | Sig_item -> sig_item root
+    | Sig_items -> sig_items root
   with
   | result -> Ok result
   | exception Malformed malformed ->

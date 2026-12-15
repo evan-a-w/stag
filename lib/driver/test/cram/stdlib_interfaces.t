@@ -36,7 +36,7 @@ Core.Lru.t abstract.
   $ rm -f stdlib/core/*.stagi
 
   $ stag print-interface stdlib/core/option.stag | head -3
-  default @@ const
+  default %apply.Stag.Sig.const_vals
   val some : 'a @ 'm0 -> option['a] @ exclave('m0)
   val is_some : option['a] @ _ -> bool @ _
 

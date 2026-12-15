@@ -312,6 +312,7 @@ module Expr : sig
           ; sealed_ty : Type.ty option
           ; expr : t
           }
+      | Apply_macro of Syntax.Macro.t * Syntax.Expr.t
       | Error
   end
 

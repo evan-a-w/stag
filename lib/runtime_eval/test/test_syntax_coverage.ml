@@ -16,6 +16,7 @@ type f = int -> bool * string
 type tags[{..'r}] = [`A of int | `B; ..'r]
 type code['a] = <'a>{x : int; y : bool; ..'r} -> <int>{}
 type assigns = <unit>{x : mut int; y : mut (int -> int); z : immut int; w : mut ptr[int] <- local}
+type moded_code = <int @ _[>= portable]>{x : mut int @ local <- global; y : immut int @ _; z?'p : mut?'a int @ _; ..'r}
 type moded['m : mode] = {f : (int @ local -> int @ 'm) @@ global; g : int @@ external}
 type args = moded[local const] * with_x[{`y : int}] * list[{}]
 type spliced = .~kind
@@ -82,23 +83,33 @@ let modes
   (c : int @ nonportable external local)
   (d : int @ local 'm)
   (e : int @ meet('m, 'n))
+  (f : int @ 'm[<= global, >= portable, <= 'n, >= stage('a, 'b)])
   = ()
 let row_constrained (r : {..'r} with ..'r : pointer_free) = r
 let constrained (x : 'a with 'm <= portable and 'a : pointer_free) =
   (x : int with provenance('m) <= static_if_const(stage('n))
            and stage('m) <= const_if_static(provenance('n))
            and release(meet(locality('m), global)) <= locality('n)
-           and meet(access('m), access('n)) <= access('o))
+           and meet(access('m), access('n)) <= access('o)
+           and stage('m, 'n) <= stage('o))
 |}
   ; {|
 let row_imp (r : {..'r} with ..'r : Copy) = r
 let imp_ty (f : {M : Show} -> M.t -> string) = f
 let tf {M : Show with type A.t['a] = 'a with module Sub = N} x = M.show x
 let nonrec tg {M : sig
-  default @@ const
   type t
   val x : int
   val mut y : int
+  val curried : int -> @(local) int -> int
+  val pkg : (module S) -> unit
+  val bounded :
+    (int -> int)
+    where ..'r <= {a : int; ..'s} except [a] under [closure; closure local; region; exclave],
+          'p <= 'q,
+          'p => 'a = int,
+          'p => assign(x : int @ 'm <= 'n under [region])
+    with 'm <= 'n
   exception E of int
   module Sub : S
   module A = M
@@ -106,7 +117,28 @@ let nonrec tg {M : sig
   implicit module I ['a] {E : S} : S with type t = 'a
   module type T = S
   include S
+  include .~(sig_gen 1)
+  val%apply.M.wrap w : int
+  include%apply.(f 1) (sig
+    val z : int
+  end)
+  default %apply.M.const_vals
+  %%apply.M.rest
 end} x = x
+module type Top_sig = sig
+  type t
+  val x : int
+end
+module Sealed : Top_sig = struct
+  type t = int
+  let x = 1
+end
+module Sealed_alias : Top_sig = Sealed
+module Fun (X : Top_sig) : Top_sig = struct
+  type t = X.t
+  let x = X.x
+end
+module App : Top_sig = Fun (Sealed) (struct let y = 2 end)
 let imp_exprs =
   let f {M : Show} x = M.show x in
   let nonrec g {M : Show} x = M.show x in
@@ -124,6 +156,15 @@ implicit module Im1 ['a] {E : S} : S with type t = 'a = struct
 end
 implicit module Im2 = M
 implicit module Im3 = F (M) (struct let x = 1 end)
+let%apply.M.wrap m_let =
+  let%apply.M.bind x = 1 in
+  let%apply.(f 2) y = x in
+  y
+include%apply.M.block (struct
+  let a = 1
+end)
+default %apply.M.def
+%%apply.(M.rest 1)
 |}
   ]
 ;;
@@ -306,4 +347,73 @@ let%expect_test "every syntax constructor round trips in every runtime" =
     ((treewalk (Ok true)) (runtime_eval (Ok true)))
     ((unused ()) (unknown ()))
     |}]
+;;
+
+let%expect_test "Sig_item, Sig_items, and Toplevel round trip in every runtime" =
+  let runtime_types = force Test_values.prelude_runtime_types in
+  let items =
+    match
+      Parser.interface
+        ~file:"t.stagi"
+        {|default %apply.Stag.Sig.const_vals
+type t
+val x : int
+val mut y : string @@ read_only
+include S
+include .~(gen 1)
+|}
+    with
+    | Ok iface -> Interface.items iface
+    | Error err -> raise_s [%sexp (err : Parser.Error.t)]
+  in
+  let toplevels =
+    parse
+      {|module type S = sig type t include .~e end
+module Sealed : S = struct type t = int end
+module Sealed_alias : S = Sealed
+module F (X : S) : S = struct type t = X.t end
+module A : S = F (Sealed)
+|}
+  in
+  Test_values.with_state (fun state ->
+    let sig_item_ok =
+      List.for_all items ~f:(fun item ->
+        let tw =
+          Treewalk.Syntax_value.Sig_item.to_value item
+          |> Treewalk.Syntax_value.Sig_item.of_value ~loc:Loc.none
+          |> Or_error.ok_exn
+        in
+        let rv = Syntax_lift.sig_item ~state ~runtime_types item in
+        let re = Value.to_syntax Sig_item rv ~loc:Loc.none |> Or_error.ok_exn in
+        Value.release rv;
+        Syntax.Module_type.Item.equal item tw
+        && Syntax.Module_type.Item.equal item re)
+    in
+    let sig_items_ok =
+      let tw =
+        Treewalk.Syntax_value.Sig_items.to_value items
+        |> Treewalk.Syntax_value.Sig_items.of_value ~loc:Loc.none
+        |> Or_error.ok_exn
+      in
+      let rv = Syntax_lift.sig_items ~state ~runtime_types items in
+      let re = Value.to_syntax Sig_items rv ~loc:Loc.none |> Or_error.ok_exn in
+      Value.release rv;
+      List.equal Syntax.Module_type.Item.equal items tw
+      && List.equal Syntax.Module_type.Item.equal items re
+    in
+    let toplevel_ok =
+      List.for_all toplevels ~f:(fun top ->
+        let tw =
+          Treewalk.Syntax_value.Toplevel.to_value top
+          |> Treewalk.Syntax_value.Toplevel.of_value ~loc:Loc.none
+          |> Or_error.ok_exn
+        in
+        let rv = Syntax_lift.toplevel ~state ~runtime_types top in
+        let re = Value.to_syntax Toplevel rv ~loc:Loc.none |> Or_error.ok_exn in
+        Value.release rv;
+        Syntax.Toplevel.equal top tw && Syntax.Toplevel.equal top re)
+    in
+    print_s
+      [%message (sig_item_ok : bool) (sig_items_ok : bool) (toplevel_ok : bool)]);
+  [%expect {| ((sig_item_ok true) (sig_items_ok true) (toplevel_ok true)) |}]
 ;;

@@ -117,8 +117,9 @@ let rec expected_toplevel_names (toplevel : Stag_syntax.Syntax.Toplevel.t) =
   | Bench { name; _ } -> [ name.txt ]
   | Include (_, Some expansion) ->
     List.concat_map expansion.txt ~f:expected_toplevel_names
-  | Include (_, None) | Attribute _ -> []
-  | Attributed (inner, _) -> expected_toplevel_names inner
+  | Include (_, None) | Attribute _ | Default_apply _ | Apply_rest _ -> []
+  | Attributed (inner, _) | Apply (_, inner) -> expected_toplevel_names inner
+  | Include_apply (_, items) -> List.concat_map items ~f:expected_toplevel_names
 ;;
 
 let check_document_symbols
@@ -500,12 +501,12 @@ let%expect_test "LSP handles every code block in docs/learn_stag.md" =
   Queue.iter failures ~f:(fun f -> printf "FAILURE: %s\n" f);
   [%expect
     {|
-    blocks: 35 program, 1 project, 26 error
-    files: 64
-    symbols: 322
-    tokens: 4083
-    hovers: 1490
-    definitions: 1087
+    blocks: 37 program, 1 project, 26 error
+    files: 66
+    symbols: 346
+    tokens: 4561
+    hovers: 1647
+    definitions: 1224
     warnings: 2
     expected errors: 29
     failures: 0

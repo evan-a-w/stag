@@ -5,6 +5,7 @@ module Splice = struct
   module Kind = struct
     type t =
       | Item
+      | Sig_item
       | Type_expr
       | Type_kind
       | Expr
@@ -191,9 +192,27 @@ and sig_item v ctx (item : Module_type.Item.t) : Module_type.Item.t =
         }
     | Module_type (name, mty) -> Module_type (name, module_type v ctx mty)
     | Include mty -> Include (module_type v ctx mty)
-    | Default_modality _ as dm -> dm
+    | Include_splice e ->
+      let child = Child.splice Sig_item ~loc:item.loc ~has_subs:false in
+      Include_splice (v.expr v (v.enter ctx child) child e)
+    | Apply (m, inner) ->
+      let m = macro v ctx m in
+      Apply (m, sig_item v ctx inner)
+    | Include_apply (m, items) ->
+      let m = macro v ctx m in
+      Include_apply (m, map items ~f:(sig_item v ctx))
+    | Default_apply m -> Default_apply (macro v ctx m)
+    | Apply_rest m -> Apply_rest (macro v ctx m)
   in
   { item with txt }
+
+and macro v ctx (m : Macro.t) : Macro.t =
+  let txt : Macro.desc =
+    match m.txt with
+    | Path p -> Path (v.decl_path ctx Value p)
+    | Expr e -> Expr (v.expr v (v.enter ctx Child.same) Child.same e)
+  in
+  { m with txt }
 
 and type_decl_kind v ctx (kind : Type_decl.Kind.t) : Type_decl.Kind.t =
   let sub = v.type_expr v (v.enter ctx Child.same) in
@@ -418,6 +437,9 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
       Let_module { name; mty; mod_expr; body = sub body; implicit_ }
     | In_viewpoint { viewpoint; sealed_ty; expr } ->
       In_viewpoint { viewpoint; sealed_ty; expr = sub expr }
+    | Apply_macro (m, inner) ->
+      let m = macro v ctx m in
+      Apply_macro (m, sub inner)
   in
   { e with txt }
 
@@ -605,6 +627,14 @@ and toplevel (v : _ Visitor_type.t) ctx (t : Toplevel.t) : Toplevel.t =
       Bench { name; param; body = child (Child.binding binds) body }
     | Attributed (item, a) -> Attributed (v.toplevel v ctx item, a)
     | Attribute _ -> t.txt
+    | Apply (m, item) ->
+      let m = macro v ctx m in
+      Apply (m, v.toplevel v ctx item)
+    | Include_apply (m, items) ->
+      let m = macro v ctx m in
+      Include_apply (m, map items ~f:(v.toplevel v ctx))
+    | Default_apply m -> Default_apply (macro v ctx m)
+    | Apply_rest m -> Apply_rest (macro v ctx m)
   in
   { t with txt }
 ;;
@@ -627,5 +657,6 @@ end
 module Root = struct
   let expr (v : _ Visitor_type.t) ctx e = v.expr v ctx Child.same e
   let type_expr (v : _ Visitor_type.t) ctx t = v.type_expr v ctx t
+  let sig_item (v : _ Visitor_type.t) ctx item = sig_item v ctx item
   let toplevel (v : _ Visitor_type.t) ctx t = v.toplevel v ctx t
 end

@@ -125,6 +125,38 @@ module Functor_body_implicit_val : sig
   [@@deriving sexp_of]
 end
 
+module Sig_macro_kind : sig
+  type t =
+    | Item
+    | Block
+  [@@deriving equal]
+end
+
+module Sig_macro : sig
+  type state =
+    | Evaluating
+    | Evaluated of (Interpreter.Value.t, Typecheck_error.t) Result.t
+
+  type t =
+    { macro : Syntax.Macro.t
+    ; kind : Sig_macro_kind.t
+    ; module_ : Module_path.t
+    ; mutable state : state
+    }
+end
+
+module Sig_splice : sig
+  type state =
+    | Evaluating
+    | Evaluated of (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
+
+  type t =
+    { expr : Syntax.Expr.t
+    ; module_ : Module_path.t
+    ; mutable state : state
+    }
+end
+
 type t = private
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -203,6 +235,19 @@ type t = private
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; mutable evaluate_sig_splice :
+      Module_scope.t
+      -> Syntax.Expr.t
+      -> loc:Loc.t
+      -> (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
+  ; sig_splices : Sig_splice.t list Loc.Table.t
+  ; mutable evaluate_sig_macro_fn :
+      Module_scope.t
+      -> Sig_macro_kind.t
+      -> Syntax.Macro.t
+      -> loc:Loc.t
+      -> (Interpreter.Value.t, Typecheck_error.t) Result.t
+  ; sig_macros : Sig_macro.t list Loc.Table.t
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
@@ -444,7 +489,8 @@ val report_unmuted
 
 (** [Splice_agreement.record], reporting its error even from an instance. *)
 val record_splice
-  :  t
+  :  ?step:int list
+  -> t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
@@ -453,7 +499,8 @@ val record_splice
 
 (** [Splice_agreement.record_failure]. *)
 val record_splice_failure
-  :  t
+  :  ?step:int list
+  -> t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
@@ -462,7 +509,8 @@ val record_splice_failure
 
 (** [Splice_agreement.body_status]. *)
 val splice_body_status
-  :  t
+  :  ?step:int list
+  -> t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
@@ -535,6 +583,61 @@ val set_ensure_module_implicits : t -> (Module_scope.t -> unit) -> unit
 (** Ensures all [implicit module] declarations directly in [scope] are
     registered in [t.implicit_store]. *)
 val ensure_module_implicits : t -> Module_scope.t -> unit
+
+(** Registers the callback that evaluates a signature splice [include .~e] at
+    compile time. *)
+val set_evaluate_sig_splice
+  :  t
+  -> (Module_scope.t
+      -> Syntax.Expr.t
+      -> loc:Loc.t
+      -> (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t)
+  -> unit
+
+(** Evaluates a signature splice [include .~expr] in [scope] at [loc], caching
+    per [(expr, scope)] and detecting cycles. *)
+val evaluate_sig_splice
+  :  t
+  -> Module_scope.t
+  -> Syntax.Expr.t
+  -> loc:Loc.t
+  -> (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
+
+(** Registers the callback that evaluates a signature macro function at compile
+    time. *)
+val set_evaluate_sig_macro_fn
+  :  t
+  -> (Module_scope.t
+      -> Sig_macro_kind.t
+      -> Syntax.Macro.t
+      -> loc:Loc.t
+      -> (Interpreter.Value.t, Typecheck_error.t) Result.t)
+  -> unit
+
+(** Evaluates a signature macro function once per [(macro, kind, scope)],
+    caching the resulting function value and detecting cycles. *)
+val evaluate_sig_macro_fn
+  :  t
+  -> Module_scope.t
+  -> Sig_macro_kind.t
+  -> Syntax.Macro.t
+  -> loc:Loc.t
+  -> (Interpreter.Value.t, Typecheck_error.t) Result.t
+
+(** Applies an evaluated signature macro function to lifted syntax, preserving
+    untouched sub-node locations and recording functor splice agreement. *)
+val apply_sig_macro
+  :  ?step:int list
+  -> t
+  -> Module_scope.t
+  -> Interpreter.Value.t
+  -> input_kind:'a Generated_syntax.t
+  -> input:'a
+  -> loc:Loc.t
+  -> agreement_loc:Loc.t option
+  -> code:Syntax.Expr.t
+  -> relocate_origin:Syntax.Module_type.Item.t list
+  -> (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
 
 (** Registers a memoised specialised toplevel [tl] under [key] and in
     [t.toplevels] + [t.pending_specializations]. *)

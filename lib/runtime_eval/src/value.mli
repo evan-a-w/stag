@@ -39,6 +39,9 @@ val write_to_memory : t -> dst:Memory.Addr.t -> unit
     writing, or [snapshot] after [release] raises [Invalid_argument]. *)
 val release : t -> unit
 
+(** Verifies [t] has not been released and belongs to [state]. *)
+val check_alive_for_state : t -> state:Runtime_state.t -> unit Or_error.t
+
 val ty : t -> Type.ty
 val layout : t -> Layout.t
 

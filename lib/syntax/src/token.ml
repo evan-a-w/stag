@@ -78,6 +78,8 @@ type t =
   | Splice
   | At
   | At_at
+  | Percent_apply
+  | Percent_percent_apply
   | Eof
 [@@deriving sexp_of, compare, equal]
 
@@ -189,6 +191,8 @@ let to_string = function
   | Splice -> ".~"
   | At -> "@"
   | At_at -> "@@"
+  | Percent_apply -> "%apply"
+  | Percent_percent_apply -> "%%apply"
   | Eof -> "end of file"
 ;;
 
@@ -209,7 +213,9 @@ let ends_atom : t -> bool = function
   | Dot_star
   | Quote_close
   | Underscore
-  | Char _ -> true
+  | Char _
+  | Percent_apply
+  | Percent_percent_apply -> true
   | Let
   | Rec
   | Nonrec
@@ -319,7 +325,9 @@ let ends_code : t -> bool = function
   | Global_
   | Forget
   | At
-  | At_at -> false
+  | At_at
+  | Percent_apply
+  | Percent_percent_apply -> false
   | Int _
   | Char _
   | String _

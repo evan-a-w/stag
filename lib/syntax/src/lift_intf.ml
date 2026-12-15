@@ -41,6 +41,7 @@ module type S = sig
   val type_decl_kind : Syntax.Type_decl.Kind.t -> t
   val pattern : Syntax.Pattern.t -> t
   val expr : Syntax.Expr.t -> t
+  val sig_item : Syntax.Module_type.Item.t -> t
   val toplevel : Syntax.Toplevel.t -> t
 
   (** [antiquote] replaces a splice in the position of the kind, unless [None]:

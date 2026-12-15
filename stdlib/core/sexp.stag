@@ -411,6 +411,35 @@ end
    their target's instance rather than introducing a competing one. *)
 let derive ty = Sexp_derive.derive ty
 
+(* Macro wrapper for [type%apply.Core.Sexp.derive_decl] and
+   [default %apply.Core.Sexp.derive_decl]: appends
+   [include .~(.Core.Sexp.derive (type name[params...]))] after each type
+   declaration, passing other declarations through unchanged. *)
+let derive_decl (decl : Stag.Toplevel.t) : list[Stag.Toplevel.t] =
+  match decl with
+  | Stag.Toplevel.Type d | Stag.Toplevel.Type_nonrec d ->
+    let args =
+      List.map
+        (fun p ->
+           match p with
+           | Stag.Type_decl.Param.Ty name ->
+             Stag.Type_expr.Arg.Ty (Stag.Type_expr.Var name)
+           | Stag.Type_decl.Param.Row name ->
+             Stag.Type_expr.Arg.Row (Stag.Type_expr.Row.Var name)
+           | Stag.Type_decl.Param.Mode name ->
+             let var = Stag.Mode_expr.Var_name.Named name in
+             Stag.Type_expr.Arg.Mode (Stag.Mode_expr.Var var))
+        d.`params
+    in
+    let ty_expr = Stag.Type_expr.Con (Stag.Path.Name d.`name, args) in
+    let call =
+      Stag.Expr.App
+        (Ptr.make
+           (Stag.Expr.var ".Core.Sexp.derive", Stag.Expr.Type ty_expr))
+    in
+    [decl; Stag.Toplevel.Include call]
+  | _ -> [decl]
+
 (* As ppx_sexp_conv's [[%sexp_of: t]]: the syntax of [t]'s conversion to a
    sexp, with an implicit [Sexp] parameter for each free type variable. *)
 let sexp_of ty = Sexp_derive.expr "sexp_of" Sexp_derive.Dir.To_sexp ty

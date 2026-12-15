@@ -1,5 +1,5 @@
-default @@ const
-val equal : char @ _ -> (char @ _ -> bool) @ 'm0 with gc <= 'm0 and 'm0 <= global
+default %apply.Stag.Sig.const_vals
+val equal : char @ _ -> (char @ _ -> bool) @ _[>= gc]
 val code : char @ _ -> int
 val compare : char @ _ -> char @ _ -> int @ _
 val of_code : int @ _ -> option[char] @ _

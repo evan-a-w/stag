@@ -1,24 +1,24 @@
-default @@ const
-val add : int @ _ -> (int @ _ -> int) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val sub : int @ _ -> (int @ _ -> int) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val mul : int @ _ -> (int @ _ -> int) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val div : int @ _ -> (int @ _ -> int) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val rem : int @ _ -> (int @ _ -> int) @ 'm0 with gc <= 'm0 and 'm0 <= global
+default %apply.Stag.Sig.const_vals
+val add : int @ _ -> (int @ _ -> int) @ _[>= gc]
+val sub : int @ _ -> (int @ _ -> int) @ _[>= gc]
+val mul : int @ _ -> (int @ _ -> int) @ _[>= gc]
+val div : int @ _ -> (int @ _ -> int) @ _[>= gc]
+val rem : int @ _ -> (int @ _ -> int) @ _[>= gc]
 val neg : int @ _ -> int
-val equal : int @ _ -> (int @ _ -> bool) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val compare : int @ _ -> (int @ _ -> int) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val lt : int @ _ -> (int @ _ -> bool) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val le : int @ _ -> (int @ _ -> bool) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val gt : int @ _ -> (int @ _ -> bool) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val ge : int @ _ -> (int @ _ -> bool) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val band : int @ _ -> (int @ _ -> int) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val bor : int @ _ -> (int @ _ -> int) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val bxor : int @ _ -> (int @ _ -> int) @ 'm0 with gc <= 'm0 and 'm0 <= global
+val equal : int @ _ -> (int @ _ -> bool) @ _[>= gc]
+val compare : int @ _ -> (int @ _ -> int) @ _[>= gc]
+val lt : int @ _ -> (int @ _ -> bool) @ _[>= gc]
+val le : int @ _ -> (int @ _ -> bool) @ _[>= gc]
+val gt : int @ _ -> (int @ _ -> bool) @ _[>= gc]
+val ge : int @ _ -> (int @ _ -> bool) @ _[>= gc]
+val band : int @ _ -> (int @ _ -> int) @ _[>= gc]
+val bor : int @ _ -> (int @ _ -> int) @ _[>= gc]
+val bxor : int @ _ -> (int @ _ -> int) @ _[>= gc]
 val bnot : int @ _ -> int
-val ult : int @ _ -> (int @ _ -> bool) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val ule : int @ _ -> (int @ _ -> bool) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val ugt : int @ _ -> (int @ _ -> bool) @ 'm0 with gc <= 'm0 and 'm0 <= global
-val uge : int @ _ -> (int @ _ -> bool) @ 'm0 with gc <= 'm0 and 'm0 <= global
+val ult : int @ _ -> (int @ _ -> bool) @ _[>= gc]
+val ule : int @ _ -> (int @ _ -> bool) @ _[>= gc]
+val ugt : int @ _ -> (int @ _ -> bool) @ _[>= gc]
+val uge : int @ _ -> (int @ _ -> bool) @ _[>= gc]
 val succ : int @ _ -> int @ _
 val pred : int @ _ -> int @ _
 val max_value : int

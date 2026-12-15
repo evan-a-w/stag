@@ -18,6 +18,14 @@ module Item = struct
     | Meets of (Mode_node.t list * Mode_node.t) list
 end
 
+module Reduced = struct
+  type 'a t =
+    { items : 'a list
+    ; lower : Mode_node.t -> int
+    ; upper : Mode_node.t -> int
+    }
+end
+
 (* The nodes by index, and each item's edges in adjacency lists, with whether
    the item is kept. A raise is propagated over [base] levels sparsely: a node's
    level is [over.(i)] if [stamp.(i) = generation], else [base.(i)]. *)
@@ -25,6 +33,9 @@ type t =
   { closure : Mode_closure.t
   ; nodes : Mode_node.t array
   ; observed : int (* The nodes before it; those after are hidden. *)
+  ; is_input : bool array
+  ; is_output : bool array
+  ; polar : bool
   ; index : Mode_node.t -> int
   ; find : Mode_node.t -> int option
   ; real_lows : int array
@@ -42,18 +53,43 @@ type t =
   ; queue : int Queue.t
   }
 
-let create closure ~nodes ~hidden ~base_lower ~implicit items =
+let create closure ~nodes ~hidden ~base_lower ~implicit ~polarity items =
   let observed = List.length nodes in
   let nodes = Array.of_list (nodes @ hidden) in
   let table = Mode_node.Table.create () in
   Array.iteri nodes ~f:(fun i n -> Hashtbl.set table ~key:n ~data:i);
   let index = Hashtbl.find_exn table in
   let size = Array.length nodes in
+  let is_input =
+    Array.init size ~f:(fun i ->
+      i < observed
+      &&
+      match polarity with
+      | None -> true
+      | Some pol ->
+        (match pol nodes.(i) with
+         | Variance.Contravariant | Invariant -> true
+         | Covariant | Bivariant -> false))
+  in
+  let is_output =
+    Array.init size ~f:(fun i ->
+      i < observed
+      &&
+      match polarity with
+      | None -> true
+      | Some pol ->
+        (match pol nodes.(i) with
+         | Variance.Covariant | Invariant -> true
+         | Contravariant | Bivariant -> false))
+  in
   let items = Array.of_list (items @ [ Item.Edges implicit ]) in
   let t =
     { closure
     ; nodes
     ; observed
+    ; is_input
+    ; is_output
+    ; polar = Option.is_some polarity
     ; index
     ; find = Hashtbl.find table
     ; real_lows =
@@ -209,8 +245,54 @@ let domain t i =
       (real_upper t i)
 ;;
 
+let raises_preserved t lows =
+  let ok = ref true in
+  let i = ref 0 in
+  while !ok && !i < t.observed do
+    let idx = !i in
+    if t.is_input.(idx)
+    then (
+      let x = t.nodes.(idx) in
+      List.iter (domain t idx) ~f:(fun p ->
+        if !ok
+        then (
+          let needed =
+            List.filter_map
+              (Mode_closure.raised_alist t.closure x p)
+              ~f:(fun (y, point) ->
+                match t.find y with
+                | Some j when t.is_output.(j) && point > lows.(j) ->
+                  Some (j, point)
+                | _ -> None)
+          in
+          if not (List.is_empty needed)
+          then (
+            let level, _ = raise_ t lows idx p ~stop:(fun _ -> false) in
+            if not (List.for_all needed ~f:(fun (j, point) -> level j >= point))
+            then ok := false))));
+    incr i
+  done;
+  !ok
+;;
+
 let implied t (item : Item.t) =
   match item with
+  | Edges edges when t.polar ->
+    let lows = lows t in
+    Array.for_alli lows ~f:(fun i p ->
+      (not t.is_output.(i)) || p = real_lower t i)
+    && Array.for_alli (ups t) ~f:(fun i p ->
+      (not t.is_input.(i)) || p = real_upper t i)
+    && (List.for_all edges ~f:(fun { lo; morphism; hi } ->
+          let lo = t.index lo
+          and hi = t.index hi in
+          List.for_all (domain t lo) ~f:(fun p ->
+            let need = Mode.Morphism.left morphism p in
+            let level, _ =
+              raise_ t lows lo p ~stop:(fun level -> level hi >= need)
+            in
+            level hi >= need))
+        || raises_preserved t lows)
   | Edges edges ->
     (* While the rest are exact, an edge raising nothing above [0] at its
        source's lower bound adds nothing to the observed lower bounds; hidden
@@ -235,23 +317,27 @@ let implied t (item : Item.t) =
         level hi >= need))
   | Lower _ ->
     Array.for_alli (lows t) ~f:(fun i p ->
-      (not (observed t i)) || p = real_lower t i)
+      (not t.is_output.(i)) || p = real_lower t i)
   | Upper _ ->
     Array.for_alli (ups t) ~f:(fun i p ->
-      (not (observed t i)) || p = real_upper t i)
+      (not t.is_input.(i)) || p = real_upper t i)
   | Meets _ -> false
 ;;
 
-let check_exact t =
+let check t =
   let fail what =
     raise_s
       [%message
-        "Mode_model: the printed constraints are not exact" (what : Sexp.t)]
+        (if t.polar
+         then "Mode_model: the printed constraints are not polar-equivalent"
+         else "Mode_model: the printed constraints are not exact")
+          (what : Sexp.t)]
   in
   let lows = lows t in
   let ups = ups t in
   Array.iteri t.nodes ~f:(fun i n ->
-    if observed t i && (lows.(i) <> real_lower t i || ups.(i) <> real_upper t i)
+    if (t.is_output.(i) && lows.(i) <> real_lower t i)
+       || (t.is_input.(i) && ups.(i) <> real_upper t i)
     then
       fail
         [%message
@@ -264,7 +350,7 @@ let check_exact t =
   (* The levels being the real ones, a raise needs comparing only where either
      raises. *)
   Array.iteri t.nodes ~f:(fun i x ->
-    if observed t i
+    if t.is_input.(i)
     then
       List.iter (domain t i) ~f:(fun p ->
         let real = Int.Table.create () in
@@ -272,13 +358,13 @@ let check_exact t =
           (Mode_closure.raised_alist t.closure x p)
           ~f:(fun (y, point) ->
             Option.iter (t.find y) ~f:(fun j ->
-              if observed t j && point > lows.(j)
+              if t.is_output.(j) && point > lows.(j)
               then
                 Hashtbl.update real j ~f:(fun current ->
                   Int.max point (Option.value current ~default:point))));
         let level, touched = raise_ t lows i p ~stop:(fun _ -> false) in
         List.iter
-          (List.filter touched ~f:(observed t) @ Hashtbl.keys real)
+          (List.filter touched ~f:(fun j -> t.is_output.(j)) @ Hashtbl.keys real)
           ~f:(fun j ->
             let real = Hashtbl.find real j |> Option.value ~default:lows.(j) in
             if level j <> real
@@ -290,16 +376,36 @@ let check_exact t =
                     (p : int)
                     ~y:(t.nodes.(j) : Mode_node.t)
                     ~level:(level j : int)
-                    (real : int)])))
+                    (real : int)])));
+  lows, ups
 ;;
 
-let reduce closure ~nodes ~hidden ~base_lower ~implicit items ~item =
+let reduce closure ~nodes ~hidden ~base_lower ~implicit ?polarity items ~item =
   let t, kinds =
-    create closure ~nodes ~hidden ~base_lower ~implicit (List.map items ~f:item)
+    create
+      closure
+      ~nodes
+      ~hidden
+      ~base_lower
+      ~implicit
+      ~polarity
+      (List.map items ~f:item)
   in
   List.iteri items ~f:(fun i _ ->
     t.kept.(i) <- false;
     if not (implied t kinds.(i)) then t.kept.(i) <- true);
-  check_exact t;
-  List.filteri items ~f:(fun i _ -> t.kept.(i))
+  let lows, ups = check t in
+  let lower node =
+    match t.find node with
+    | Some i -> lows.(i)
+    | None -> Mode_closure.lower closure node
+  and upper node =
+    match t.find node with
+    | Some i -> ups.(i)
+    | None -> Mode_closure.upper closure node
+  in
+  { Reduced.items = List.filteri items ~f:(fun i _ -> t.kept.(i))
+  ; lower
+  ; upper
+  }
 ;;

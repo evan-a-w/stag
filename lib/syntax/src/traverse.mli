@@ -9,6 +9,8 @@ module Splice : sig
     type t =
       | Item
       (** [include .~e] or [module M = .~e], of a [list[Stag.Toplevel.t]]. *)
+      | Sig_item
+      (** [include .~e] in a signature, of a [list[Stag.Sig_item.t]]. *)
       | Type_expr (** [.~e] as a type, of a [Stag.Type_expr.t]. *)
       | Type_kind
       (** [type t = .~e], the definition, of a [Stag.Type_decl.Kind.t]. *)
@@ -94,11 +96,26 @@ end
 val expr : 'ctx Visitor.t -> 'ctx -> Expr.t -> Expr.t
 val pattern : 'ctx Visitor.t -> 'ctx -> Pattern.t -> Pattern.t
 val type_expr : 'ctx Visitor.t -> 'ctx -> Type_expr.t -> Type_expr.t
+
+val sig_item
+  :  'ctx Visitor.t
+  -> 'ctx
+  -> Module_type.Item.t
+  -> Module_type.Item.t
+
+val macro : 'ctx Visitor.t -> 'ctx -> Macro.t -> Macro.t
 val toplevel : 'ctx Visitor.t -> 'ctx -> Toplevel.t -> Toplevel.t
 
 (** The node itself mapped by the visitor, as a child in its parent's scope. *)
 module Root : sig
   val expr : 'ctx Visitor.t -> 'ctx -> Expr.t -> Expr.t
   val type_expr : 'ctx Visitor.t -> 'ctx -> Type_expr.t -> Type_expr.t
+
+  val sig_item
+    :  'ctx Visitor.t
+    -> 'ctx
+    -> Module_type.Item.t
+    -> Module_type.Item.t
+
   val toplevel : 'ctx Visitor.t -> 'ctx -> Toplevel.t -> Toplevel.t
 end

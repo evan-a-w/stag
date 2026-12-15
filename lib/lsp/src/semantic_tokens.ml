@@ -100,7 +100,12 @@ let of_lexical : Stag_syntax.Token.t -> Token_type.t option = function
   | End
   | Expect_open
   | Generated_open -> Some Keyword
-  | Quote_open | Quote_close | Splice | Dot_lbrace -> Some Macro
+  | Quote_open
+  | Quote_close
+  | Splice
+  | Dot_lbrace
+  | Percent_apply
+  | Percent_percent_apply -> Some Macro
   | Arrow
   | Larrow
   | Star

@@ -49,6 +49,7 @@ let toplevel_scope
   ; in_functor_specialization = false
   ; generated
   ; syntax_splice = None
+  ; macro_depth = 0
   ; locks = []
   ; params = []
   ; allocations = None

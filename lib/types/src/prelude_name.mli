@@ -48,6 +48,10 @@ module Stag : sig
     val t : Canonical_name.t
   end
 
+  module Macro : sig
+    val t : Canonical_name.t
+  end
+
   module Module_arg : sig
     val t : Canonical_name.t
   end
@@ -99,6 +103,14 @@ module Stag : sig
       val t : Canonical_name.t
     end
 
+    module Var_bound : sig
+      val t : Canonical_name.t
+
+      module Target : sig
+        val t : Canonical_name.t
+      end
+    end
+
     module Var_name : sig
       val t : Canonical_name.t
     end
@@ -121,6 +133,10 @@ module Stag : sig
   end
 
   module Sealed_expr : sig
+    val t : Canonical_name.t
+  end
+
+  module Sig_item : sig
     val t : Canonical_name.t
   end
 
@@ -156,6 +172,14 @@ module Stag : sig
     val t : Canonical_name.t
 
     module Arg : sig
+      val t : Canonical_name.t
+    end
+
+    module Bound : sig
+      val t : Canonical_name.t
+    end
+
+    module Bound_lock : sig
       val t : Canonical_name.t
     end
 

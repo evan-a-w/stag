@@ -48,14 +48,19 @@ module Decl_path_kind = struct
   type t =
     | Lower
     | Upper
+    | Module
   [@@deriving sexp_of]
 
   let to_ident_kind : t -> outer = function
     | Lower -> Lower
-    | Upper -> Upper
+    | Upper | Module -> Upper
   ;;
 
-  let describe t = describe (to_ident_kind t)
+  let describe = function
+    | Lower -> describe Lower
+    | Upper -> describe Upper
+    | Module -> "a module name or functor application"
+  ;;
 end
 
 (* A recursive descent over a written path: its segments, separated by [.] (but
@@ -63,7 +68,6 @@ end
    parenthesized paths, or, in an argument, a [struct] argument's [M#1]), the
    last as [kind] accepts. *)
 let parse_decl_path (kind : Decl_path_kind.t) text =
-  let t = Decl_path_kind.to_ident_kind kind in
   let length = String.length text in
   let exception Malformed in
   let ident pos =
@@ -77,7 +81,9 @@ let parse_decl_path (kind : Decl_path_kind.t) text =
     in
     String.sub text ~pos ~len:(stop - pos), stop
   in
-  let rec decl_path pos ~last : Syntax.Decl_path.t * int =
+  let rec decl_path pos ~(last : Decl_path_kind.t option)
+    : Syntax.Decl_path.t * int
+    =
     let root, pos =
       if pos < length && Char.equal text.[pos] '.'
       then true, pos + 1
@@ -95,12 +101,15 @@ let parse_decl_path (kind : Decl_path_kind.t) text =
       let digits, pos = ident (pos + 1) in
       if String.is_empty digits || not (String.for_all digits ~f:Char.is_digit)
       then raise Malformed;
-      more
-        (Syntax.Path.Segment.Struct_arg (name, Int.of_string digits - 1))
-        pos
-        ~last
-        ~in_arg
-        acc)
+      match Int.of_string_opt digits with
+      | Some n when n >= 1 ->
+        more
+          (Syntax.Path.Segment.Struct_arg (name, n - 1))
+          pos
+          ~last
+          ~in_arg
+          acc
+      | _ -> raise Malformed)
     else if at '(' pos
     then (
       if not (accepts Upper name) then raise Malformed;
@@ -120,18 +129,20 @@ let parse_decl_path (kind : Decl_path_kind.t) text =
       segments (pos + 1) ~last ~in_arg (Syntax.Path.Segment.Name name :: acc))
     else (
       (match last with
-       | Some t -> if not (accepts t name) then raise Malformed
+       | Some kind ->
+         if not (accepts (Decl_path_kind.to_ident_kind kind) name)
+         then raise Malformed
        | None -> if not (accepts Upper name) then raise Malformed);
       List.rev (Syntax.Path.Segment.Name name :: acc), pos)
   and more segment pos ~last ~in_arg acc =
     if pos < length && Char.equal text.[pos] '.'
     then segments (pos + 1) ~last ~in_arg (segment :: acc)
     else (
-      match last with
-      | Some _ -> raise Malformed
-      | None -> List.rev (segment :: acc), pos)
+      match last, segment with
+      | None, _ | Some Module, Apply _ -> List.rev (segment :: acc), pos
+      | Some (Lower | Upper | Module), _ -> raise Malformed)
   in
-  match decl_path 0 ~last:(Some t) with
+  match decl_path 0 ~last:(Some kind) with
   | path, pos when pos = length -> Some path
   | _ | (exception Malformed) -> None
 ;;

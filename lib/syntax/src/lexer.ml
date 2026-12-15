@@ -481,6 +481,9 @@ and token_or_skip (t : State.t) : Located.t =
        | '.', _ -> simple 1 Dot
        | '@', Some '@' -> simple 2 At_at
        | '@', _ -> simple 1 At
+       | '%', Some '%' when is_word_at t ~pos:0 "%%apply" ->
+         simple 7 Percent_percent_apply
+       | '%', _ when is_word_at t ~pos:0 "%apply" -> simple 6 Percent_apply
        | '"', _ -> String (string t)
        | '\'', _ -> quote t
        | '`', Some c when is_ident_start c ->

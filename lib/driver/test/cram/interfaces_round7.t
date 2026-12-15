@@ -80,13 +80,13 @@ signature says. An abstract type crosses as the interface sees it.
   > let k (x : int) : int @ read_only = x
   > X
   $ stag print-interface cross.stag | tee cross.stagi
-  default @@ const
+  default %apply.Stag.Sig.const_vals
   module M : sig
     type t
     val mk : int -> t
   end
   val g : int @ _ -> int @ _
-  val h : M.t @ 'm0 -> int @ _ with read_only <= 'm0
+  val h : M.t @ _ -> int @ _
   val k : int @ _ -> int @ _
   $ stag check cross.stag > /dev/null
   $ stag print-interface cross.stag | diff cross.stagi -
@@ -161,7 +161,7 @@ arguments matches it, and prints back bare.
     val f12 : ptr[int] @ local read_only -> int -> int
     val a : ptr[int] @ local external -> int -> int
   end
-  val d : (ptr[int] @ local read_only -> (int -> int) @ 'm1) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ 'm1) @ exclave('m0) @@ const with local nonportable gc <= 'm1 and 'm1 <= gc
+  val d : (ptr[int] @ local read_only -> (int -> int) @ 'm0[<= gc, >= local nonportable gc]) @ 'm1 -> (ptr[int] @ local read_only -> (int -> int) @ 'm0) @ exclave('m1) @@ const
   val e : ptr[int] @ local read_only -> int -> int @@ portable static
   $ stag check axes.stag > /dev/null
   $ stag print-interface axes.stag | diff axes.stagi -

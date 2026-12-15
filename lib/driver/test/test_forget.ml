@@ -193,9 +193,9 @@ let g c = let mut m = 0 in m <- 1; .< .~c >.
 |};
   [%expect
     {|
-    val f : <int>{m : mut?'a int} @ 'm0 -> <int @ 'm2>{m : mut?'b int @ _ <- 'm3; ..'c} @ 'm1 where 'a <= 'b, 'a => assign(m : int @ global <= 'm3) with 'm0 <= 'm1 and 'm0 <= global and nonportable <= 'm2 and gc <= 'm1
-    val h : <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm3 and nonportable <= 'm3 and nonportable gc <= 'm2
-    val g : <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm3 and nonportable <= 'm3 and nonportable gc <= 'm2
+    val f : <int>{m : mut?'a int} @ 'm0 -> <int @ 'm1>{m : mut?'b int @ _ <- 'm2; ..'c} @ 'm3 where 'a <= 'b, 'a => assign(m : int @ global <= 'm2) with 'm0 <= 'm3 and 'm0 <= global and nonportable <= 'm1 and gc <= 'm3
+    val h : <'a @ 'm0>{..'b} @ 'm1 -> <'a @ 'm2>{..'c} @ 'm3 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm1 <= 'm3 and 'm1 <= global and nonportable <= 'm2 and nonportable gc <= 'm3
+    val g : <'a @ 'm0>{..'b} @ 'm1 -> <'a @ 'm2>{..'c} @ 'm3 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm1 <= 'm3 and 'm1 <= global and nonportable <= 'm2 and nonportable gc <= 'm3
     |}]
 ;;
 
@@ -204,7 +204,7 @@ let%expect_test "forget in a quote doesn't hide names from splices back out" =
 let f (x : int) = .< forget x in .~(Some x; .< 1 >.) >.
 |};
   [%expect
-    {| val f : int @ _ -> <int @ 'm1>{..'a} @ 'm0 with nonportable <= 'm1 and gc <= 'm0 |}];
+    {| val f : int @ _ -> <int @ 'm0>{..'a} @ 'm1 with nonportable <= 'm0 and gc <= 'm1 |}];
   show {|
 let g (x : int) = .< forget x in .~(.< x >.) >.
 |};
@@ -393,7 +393,7 @@ let both = (c .< 1 >., c .< "s" >.)
   [%expect
     {|
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : <'a>{..'b} @ 'm0 -> <'a @ 'm2>{..'c} @ 'm1 where ..'b <= {..'c} with 'm0 <= 'm1 and 'm0 <= global and nonportable gc <= 'm2 and gc <= 'm1
+    val c : <'a>{..'b} @ 'm0 -> <'a @ 'm1>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and nonportable gc <= 'm1 and gc <= 'm2
     val both : <int @ '_m0>{..'_a} * <string @ '_m1>{..'_b} with nonportable gc <= '_m0 and nonportable gc <= '_m1
     |}];
   (* An instance's use fails once [g] is finished. *)
@@ -414,7 +414,7 @@ let later = e .< true >.
   [%expect
     {|
     val h : 'a @ 'm0 -> 'a * 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val e : <'a>{..'b} @ 'm0 -> <'a * 'a @ 'm2>{..'c} @ 'm1 where ..'b <= {..'c} with 'm0 <= 'm1 and 'm0 <= global and nonportable gc <= 'm2 and gc <= 'm1
+    val e : <'a>{..'b} @ 'm0 -> <'a * 'a @ 'm1>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and nonportable gc <= 'm1 and gc <= 'm2
     val later : <bool * bool @ '_m0>{..'_a} with nonportable gc <= '_m0
     |}]
 ;;
@@ -464,9 +464,9 @@ let both = n ()
   [%expect
     {|
     val k : int @ _ -> int @ _
-    val m : <int @ _>{..'a} @ 'm0 -> <int @ 'm2>{..'b} @ 'm1 where ..'a <= {..'b} with 'm0 <= 'm1 and 'm0 <= global and portable <= 'm2 and gc <= 'm1
-    val n : unit @ _ -> <<int @ 'm1>{..'a} @ 'm0>{..'b} @ _ with gc <= 'm0 and portable <= 'm1
-    val both : <<int @ '_m1>{..'_a} @ '_m0>{..'_b} with gc <= '_m0 and portable <= '_m1
+    val m : <int @ _>{..'a} @ 'm0 -> <int @ 'm1>{..'b} @ 'm2 where ..'a <= {..'b} with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm1 and gc <= 'm2
+    val n : unit @ _ -> <<int @ 'm0>{..'a} @ 'm1>{..'b} @ _ with portable <= 'm0 and gc <= 'm1
+    val both : <<int @ '_m0>{..'_a} @ '_m1>{..'_b} with portable <= '_m0 and gc <= '_m1
     |}];
   show
     {|
@@ -598,8 +598,8 @@ let b z = let _ = a z in .< ident >.
   [%expect
     {|
     val ident : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val a : 'a @ 'm0 -> <(string @ 'm2 -> string @ 'm3) @ 'm1>{..'b} @ _ with portable <= 'm0 and nonportable <= 'm1 and stage('m2) <= stage('m3) and provenance('m2) <= provenance('m3) and release(locality('m2)) <= locality('m3)
-    val b : 'a @ _ -> <(string @ 'm1 -> string @ 'm2) @ 'm0>{..'b} @ _ with nonportable <= 'm0 and stage('m1) <= stage('m2) and provenance('m1) <= provenance('m2) and release(locality('m1)) <= locality('m2)
+    val a : 'a @ 'm0 -> <(string @ 'm1 -> string @ 'm2) @ 'm3>{..'b} @ _ with portable <= 'm0 and stage('m1) <= stage('m2) and provenance('m1) <= provenance('m2) and release(locality('m1)) <= locality('m2) and nonportable <= 'm3
+    val b : 'a @ _ -> <(string @ 'm0 -> string @ 'm1) @ 'm2>{..'b} @ _ with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and nonportable <= 'm2
     |}]
 ;;
 
@@ -637,21 +637,21 @@ let h (u : unit) = %s
   [%expect
     {|
     (c .< 1 >., c .< "s" >.)
-    val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
+    val h : unit @ _ -> <int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2 with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
     let f = c in (f .< 1 >., f .< "s" >.)
-    val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
+    val h : unit @ _ -> <int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2 with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
     let f = c in let g = f in (g .< 1 >., g .< "s" >.)
-    val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
+    val h : unit @ _ -> <int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2 with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
     let f y = c y in (f .< 1 >., f .< "s" >.)
-    val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
+    val h : unit @ _ -> <int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2 with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
     let p = (c, 0) in (first p .< 1 >., first p .< "s" >.)
-    val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
+    val h : unit @ _ -> <int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2 with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
     let f = c in let g (z : unit) = (f .< 1 >., f .< "s" >.) in g ()
-    val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
+    val h : unit @ _ -> <int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2 with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
     let g (z : unit) = let f = c in (f .< 1 >., f .< "s" >.) in g ()
-    val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
+    val h : unit @ _ -> <int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2 with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
     .< let f = c in (f .< 1 >., f .< "s" >.) >.
-    val h : unit @ _ -> <<int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0>{..'c} @ _ with gc <= 'm0 and nonportable <= 'm1 and nonportable <= 'm2
+    val h : unit @ _ -> <<int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2>{..'c} @ _ with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
     |}]
 ;;
 
@@ -705,12 +705,12 @@ let%expect_test "a local bound to an awaiting instance is as its toplevel, in \
     {|
     ident, c, h: as directly
       val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-      val c : <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and nonportable <= 'm3 and gc <= 'm2
-      val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
+      val c : <'a @ 'm0>{..'b} @ 'm1 -> <'a @ 'm2>{..'c} @ 'm3 where ..'b <= {..'c} with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm3 and 'm1 <= global and nonportable <= 'm2 and gc <= 'm3
+      val h : unit @ _ -> <int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2 with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
     ident, h, c: as directly
       val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-      val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
-      val c : <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and nonportable <= 'm3 and gc <= 'm2
+      val h : unit @ _ -> <int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2 with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
+      val c : <'a @ 'm0>{..'b} @ 'm1 -> <'a @ 'm2>{..'c} @ 'm3 where ..'b <= {..'c} with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm3 and 'm1 <= global and nonportable <= 'm2 and gc <= 'm3
     c, ident, h: as directly
       The toplevel h is used at compile time before it is fully checked (it is in the same recursive group as this splice)
       This expression has type string but an expression was expected of type int
@@ -908,7 +908,7 @@ let c (y : <'a>{..'r}) = .< ident .~y >.
   [%expect
     {|
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : <'a>{..'b} @ 'm0 -> <'a @ 'm2>{..'c} @ 'm1 where ..'b <= {..'c} with 'm0 <= 'm1 and 'm0 <= global and nonportable gc <= 'm2 and gc <= 'm1
+    val c : <'a>{..'b} @ 'm0 -> <'a @ 'm1>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and nonportable gc <= 'm1 and gc <= 'm2
     In this instance of c, a use in its quote is wrong: This expression has type int but an expression was expected of type string
     |}]
 ;;
@@ -931,9 +931,9 @@ let c (n : int) y z = let j = match n with %s in .< ident .~j >.
   [%expect
     {|
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : int @ _ -> <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'b} @ 'm2 -> <'a @ 'm5>{..'c} @ 'm4 where ..'b <= {..'c} with 'm0 <= 'm4 and 'm0 <= global and 'm1 <= 'm5 and release(locality('m1)) <= locality('m5) and 'm2 <= 'm4 and 'm2 <= global and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and nonportable <= 'm5 and gc <= 'm4
+    val c : int @ _ -> <'a @ 'm0>{..'b} @ 'm1 -> <'a @ 'm2>{..'b} @ 'm3 -> <'a @ 'm4>{..'c} @ 'm5 where ..'b <= {..'c} with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm1 <= 'm5 and 'm1 <= global and 'm2 <= 'm4 and release(locality('m2)) <= locality('m4) and 'm3 <= 'm5 and 'm3 <= global and nonportable <= 'm4 and gc <= 'm5
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : int @ _ -> <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'b} @ 'm2 -> <'a @ 'm5>{..'c} @ 'm4 where ..'b <= {..'c} with 'm0 <= 'm4 and 'm0 <= global and 'm1 <= 'm5 and release(locality('m1)) <= locality('m5) and 'm2 <= 'm4 and 'm2 <= global and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and nonportable <= 'm5 and gc <= 'm4
+    val c : int @ _ -> <'a @ 'm0>{..'b} @ 'm1 -> <'a @ 'm2>{..'b} @ 'm3 -> <'a @ 'm4>{..'c} @ 'm5 where ..'b <= {..'c} with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm1 <= 'm5 and 'm1 <= global and 'm2 <= 'm4 and release(locality('m2)) <= locality('m4) and 'm3 <= 'm5 and 'm3 <= global and nonportable <= 'm4 and gc <= 'm5
     |}]
 ;;
 
@@ -972,9 +972,9 @@ let k (u : unit) = .< fun (q : ptr[int] @ local) -> g <- .~(h ()) q >.
   [%expect
     {|
     .< same ident (fun (p : ptr[int]) -> Ptr.make 0) >.
-      val h : unit @ _ -> <(ptr[int] @ 'm1 -> ptr[int] @ 'm2) @ 'm0>{..'a} @ _ with nonportable <= 'm0 and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) and nonportable gc <= 'm2
+      val h : unit @ _ -> <(ptr[int] @ 'm0 -> ptr[int] @ 'm1) @ 'm2>{..'a} @ _ with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and nonportable gc <= 'm1 and nonportable <= 'm2
     let f = .< same ident (fun (p : ptr[int]) -> Ptr.make 0) >. in f
-      val h : unit @ _ -> <(ptr[int] @ 'm1 -> ptr[int] @ 'm2) @ 'm0>{..'a} @ _ with nonportable <= 'm0 and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) and nonportable gc <= 'm2
+      val h : unit @ _ -> <(ptr[int] @ 'm0 -> ptr[int] @ 'm1) @ 'm2>{..'a} @ _ with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and nonportable gc <= 'm1 and nonportable <= 'm2
     This is local, because it is annotated local (at t.stag:7:42-47), then q is passed to the function (at t.stag:7:22-67), then q is used (at t.stag:7:66-67), then it is passed to a function (at t.stag:7:57-67), then x is passed to the function (at t.stag:2:27-54), then x is used (at t.stag:2:49-50), then the function returns it (at t.stag:2:27-54), then the function returns it (at t.stag:7:57-67), then it is assigned to g (at t.stag:7:52-67), but must be at most global, because g is a toplevel (at t.stag:6:12-22), then g holds it (at t.stag:6:12-22)
     |}]
 ;;
@@ -1000,7 +1000,7 @@ let h (u : unit) =
     {|
     val ident : ptr[int] @ 'm0 -> ptr[int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val mut g : ptr[int]
-    val h : unit @ _ -> <(ptr[int] @ 'm1 -> (ptr[int] @ 'm3 -> unit @ _) @ 'm2) @ 'm0>{..'a} @ _ with nonportable gc <= 'm0 and local <= 'm1 and provenance('m1) <= provenance('m2) and 'm3 <= global and local nonportable gc <= 'm2
+    val h : unit @ _ -> <(ptr[int] @ 'm0 -> (ptr[int] @ 'm1 -> unit @ _) @ 'm2) @ 'm3>{..'a} @ _ with local <= 'm0 and provenance('m0) <= provenance('m2) and 'm1 <= global and local nonportable gc <= 'm2 and nonportable gc <= 'm3
     This expression has type ptr[int] @ regional -> ptr[int] @ local but an expression was expected of type ptr[int] @ regional -> ptr[int]
     Their modes differ: This is local, because it is annotated local (at t.stag:6:25-30), then q is passed to the function (at t.stag:6:5-77), then q is used (at t.stag:6:62-63), then it is passed to a function (at t.stag:6:58-63), then x is passed to the function (at t.stag:2:27-54), then x is used (at t.stag:2:49-50), then the function returns it (at t.stag:2:27-54), but must be at most global, because g is a toplevel (at t.stag:3:12-22), then g holds it (at t.stag:3:12-22), then it is assigned to g (at t.stag:6:67-77), then the function returns it (at t.stag:6:72-77)
     |}]
@@ -1049,7 +1049,7 @@ let h (u : unit) = %s
       x: val h : unit @ _ -> int * int @ _
     let g w = let f = fun z -> c2 w z in f in (g .< 1 >. .< 2 >., g .< "s" >. .< 3 >.)
       (x : int): t.stag:4:81-82: In this instance of c2, a use in its quote is wrong: This expression has type int but an expression was expected of type string
-      x: val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
+      x: val h : unit @ _ -> <int @ 'm0>{..'a} * <string @ 'm1>{..'b} @ 'm2 with nonportable <= 'm0 and nonportable <= 'm1 and gc <= 'm2
     |}]
 ;;
 

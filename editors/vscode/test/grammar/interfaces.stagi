@@ -1,8 +1,10 @@
 (* SYNTAX TEST "source.stag" "interface files (.stagi), module types, functors and generated sections"
-default @@ const
+default %apply.Stag.Sig.const_vals
 (* <------ variable.other.stag
-(*      ^^ keyword.operator.mode.stag
-(*         ^^^^^ variable.other.stag
+(*      ^^^^^^ keyword.other.extension.apply.stag
+(*            ^ punctuation.accessor.stag - punctuation.accessor.root
+(*             ^^^^ entity.name.namespace.stag
+(*                  ^^^ entity.name.namespace.stag
 module type Ord = sig
 (* <----- storage.type.module.stag
 (*     ^^^^ storage.type.type.stag
@@ -55,3 +57,14 @@ val pack : (module Ord with type t = int)
 (*                     ^^^^ keyword.control.with.stag
 (*                          ^^^^ storage.type.type.stag
 (*                               ^ entity.name.type.stag
+val bounded : 'a @ 'm[<= global, >= portable] -> 'b @ _[>= gc, >= stage('m)] with stage('m, 'n) <= stage('o)
+(* <--- keyword.other.val.stag
+(*                 ^^ entity.name.type.parameter.stag
+(*                   ^ punctuation.section.brackets.begin.stag
+(*                    ^^ keyword.operator.comparison.stag
+(*                               ^^ keyword.operator.comparison.stag
+(*                                                    ^ variable.language.wildcard.stag
+(*                                                     ^ punctuation.section.brackets.begin.stag
+(*                                                      ^^ keyword.operator.comparison.stag
+(*                                                                      ^^ entity.name.type.parameter.stag
+(*                                                                                              ^^ keyword.operator.comparison.stag

@@ -52,13 +52,41 @@ let of_checked
 
 (* The toplevels of [toplevels] located in files that [relocate] moves. *)
 let rec relocated ~relocate (toplevels : Syntax.Toplevel.t list) =
+  let moved (loc : Loc.t) =
+    not (Loc.File.equal (relocate loc : Loc.t).file loc.file)
+  in
   List.filter_map toplevels ~f:(fun toplevel ->
     match toplevel.txt with
     | Module (name, members) ->
       (match relocated ~relocate members with
        | [] -> None
        | members ->
-         Some { toplevel with txt = Syntax.Toplevel.Module (name, members) })
+         if moved toplevel.loc
+         then
+           Some { toplevel with txt = Syntax.Toplevel.Module (name, members) }
+         else
+           Some
+             { loc = Loc.none
+             ; txt =
+                 Syntax.Toplevel.Module ({ name with loc = Loc.none }, members)
+             })
+    | Sealed_module (name, mty, body) ->
+      (match moved toplevel.loc, moved mty.loc with
+       | true, true -> Some toplevel
+       | true, false ->
+         Some
+           { toplevel with
+             txt =
+               Syntax.Toplevel.Module (name, Syntax.Sealed_body.toplevels body)
+           }
+       | false, true ->
+         Some
+           { loc = mty.loc
+           ; txt =
+               Syntax.Toplevel.Sealed_module
+                 ({ name with loc = mty.loc }, mty, Interface_stub)
+           }
+       | false, false -> None)
     | Let _
     | Let_nonrec _
     | Let_mut _
@@ -69,7 +97,6 @@ let rec relocated ~relocate (toplevels : Syntax.Toplevel.t list) =
     | Module_splice _
     | Module_type _
     | Module_alias _
-    | Sealed_module _
     | Functor _
     | Module_apply _
     | Implicit_module _
@@ -77,13 +104,11 @@ let rec relocated ~relocate (toplevels : Syntax.Toplevel.t list) =
     | Expect_test _
     | Bench _
     | Attributed _
-    | Attribute _ ->
-      Option.some_if
-        (not
-           (Loc.File.equal
-              (relocate toplevel.loc : Loc.t).file
-              toplevel.loc.file))
-        toplevel)
+    | Attribute _
+    | Apply _
+    | Include_apply _
+    | Default_apply _
+    | Apply_rest _ -> Option.some_if (moved toplevel.loc) toplevel)
 ;;
 
 let source_paths checkout =

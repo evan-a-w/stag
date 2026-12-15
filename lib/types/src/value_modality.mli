@@ -10,8 +10,11 @@ type t =
 [@@deriving sexp_of, equal, compare]
 
 (** [nonportable gc writable], what a [val] written without a modality (and with
-    no [default @@ m]) has. *)
+    no active modality default macro) has. *)
 val default : t
+
+(** [const static writable], what [@@ const] and [Stag.Sig.const_vals] give. *)
+val const : t
 
 (** The atoms written for [t] after [@@], none if it is [default]: the axes not
     written read back as [default]'s, but provenance as [static] with [const]. *)
@@ -31,7 +34,7 @@ end
     for [default]'s own if the language default is not. *)
 val written : Of_val.t -> default:t -> string list
 
-(** The [default @@ m] to write first in a signature whose [val]s are these,
+(** The default modality to emit first in a signature whose [val]s are these,
     where without one they would read back as [base]: if it saves writing
     modalities, the one saving the most (the first of those). *)
 val block_default : Of_val.t list -> base:t -> t option

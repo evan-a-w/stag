@@ -895,7 +895,7 @@ let bad (_ : unit) =
     {|
     val escape : ptr[box[int]]
     val f_global : box[int] @ 'm0 -> int @ _ with 'm0 <= global gc
-    val mk : (box[int] @ 'm1 -> int) @ 'm0 -> <int @ 'm3>{..'a} @ 'm2 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1 and portable <= 'm3 and gc <= 'm2
+    val mk : (box[int] @ 'm0 -> int) @ 'm1 -> <int @ 'm2>{..'a} @ 'm3 with gc <= 'm0 and portable <= 'm1 and 'm1 <= global portable gc and portable <= 'm2 and gc <= 'm3
     val run_global : unit @ _ -> int @ _
     t.stag:2:13-34 Pointer in escape: heap
     t.stag:2:22-34 Box in escape: heap
@@ -904,7 +904,7 @@ let bad (_ : unit) =
     val escape : ptr[box[int]]
     val f_global : box[int] @ 'm0 -> int @ _ with 'm0 <= global gc
     val snd : 'a * 'b @ 'm0 -> 'b @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val mk : (box[int] @ 'm1 -> int) @ 'm0 -> <int @ 'm3>{..'a} @ 'm2 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1 and portable <= 'm3 and gc <= 'm2
+    val mk : (box[int] @ 'm0 -> int) @ 'm1 -> <int @ 'm2>{..'a} @ 'm3 with gc <= 'm0 and portable <= 'm1 and 'm1 <= global portable gc and portable <= 'm2 and gc <= 'm3
     val run_global : unit @ _ -> int @ _
     t.stag:2:13-34 Pointer in escape: heap
     t.stag:2:22-34 Box in escape: heap
@@ -915,7 +915,7 @@ let bad (_ : unit) =
     t.stag:9:19-31 Box in run_global: heap
     val escape : ptr[box[int]]
     val f_global : box[int] @ 'm0 -> int @ _ with 'm0 <= global gc
-    val mk : (box[int] @ 'm1 -> int) @ 'm0 -> <<int @ 'm3>{..'a} @ _>{..'b} @ 'm2 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1 and portable <= 'm3 and gc <= 'm2
+    val mk : (box[int] @ 'm0 -> int) @ 'm1 -> <<int @ 'm2>{..'a} @ _>{..'b} @ 'm3 with gc <= 'm0 and portable <= 'm1 and 'm1 <= global portable gc and portable <= 'm2 and gc <= 'm3
     val c : <int @ 'm0>{..'a} with portable <= 'm0
     val run_nested : unit @ _ -> int @ _
     t.stag:2:13-34 Pointer in escape: heap

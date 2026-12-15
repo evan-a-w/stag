@@ -1210,6 +1210,7 @@ and check_toplevel_in
               && Toplevel_binding.is_specialization toplevel
           ; generated = toplevel.generated
           ; syntax_splice = None
+          ; macro_depth = 0
           ; locks = []
           ; params = []
           ; allocations = Some sites
@@ -1747,8 +1748,11 @@ and expr_type_of_view
     Program_env.mark_syntax_errors scope.program;
     node (Error []) Type.error
   | Expect expected ->
-    (* Only where it runs as part of the test: not at compile time nor in code. *)
-    if Option.is_some scope.syntax_splice
+    (* Only where it runs as part of the test: not at compile time nor in code.
+       User-written [%expect] inside a macro body retains its original loc via
+       [Relocate.preserve_expr]; only synthesized [%expect] at [s.splice] is
+       rejected. *)
+    if Option.exists scope.syntax_splice ~f:(fun s -> Loc.equal loc s.splice)
     then fail (Typecheck_error.create ~loc Expect_in_syntax_splice)
     else if scope.in_expect_test
             && scope.level = 0
@@ -1774,6 +1778,8 @@ and expr_type_of_view
        expr_type ?expected ~hint t scope ~at ~expr:(Source.Expr.Syntax expanded)
      | Error (loc, message) ->
        fail (Typecheck_error.create ~loc (Malformed_struct_quote message)))
+  | Apply_macro (macro, inner) ->
+    apply_macro_type ?expected ~hint t scope ~at ~loc macro inner
   | Type ty ->
     (match
        Type_env.elaborate
@@ -7397,6 +7403,248 @@ and splice_syntax
     check_expr t scope ~at ~expr ~ty
   | Some _ | None -> expr_type t scope ~at ~expr ?expected ~hint
 
+and apply_macro_type
+  ?expected
+  ~hint
+  t
+  (scope : Scope.t)
+  ~(at : Mode_rules.Expected.t)
+  ~loc
+  (macro : Syntax.Macro.t)
+  (inner : Syntax.Expr.t)
+  =
+  let max_expr_macro_depth = 64 in
+  let node = expr_node ~loc in
+  let fail = expr_fail scope ~loc in
+  if scope.macro_depth >= max_expr_macro_depth
+  then
+    fail
+      (Typecheck_error.create
+         ~loc
+         (Malformed_syntax_splice
+            (Error.of_string
+               (sprintf
+                  "Expression macro expansion exceeded maximum depth (%d)"
+                  max_expr_macro_depth))))
+      ~children:[]
+  else (
+    let program = scope.program in
+    let macro_expr = Syntax.Macro.to_expr macro in
+    let code_syntax = Some macro_expr in
+    let step = if scope.macro_depth = 0 then [] else [ scope.macro_depth ] in
+    let macro_ty =
+      Type.arrow
+        (Generated_syntax.ty Generated_syntax.Expr)
+        (Generated_syntax.ty Generated_syntax.Expr)
+    in
+    let mark = Program_env.mark program in
+    let macro_typed, outside_level =
+      Type_env.without_active_implicit_modes program.type_env ~f:(fun () ->
+        match scope.quote with
+        | None ->
+          let outside =
+            { scope with
+              level = scope.level - 1
+            ; annotation_vars =
+                Type_env.Annotation_vars.create
+                  program.type_env
+                  ~module_:scope.module_
+                  ~rank:scope.rank
+            ; pending_splices = Pending_splices.create ()
+            ; pending_implicits = Queue.create ()
+            }
+          in
+          let outside, macro_expr =
+            match scope.functor_body_site with
+            | None -> outside, macro_expr
+            | Some parent ->
+              let macro_expr, index =
+                Implicit_specialize.index_sites
+                  ~parent:(-1 :: parent)
+                  macro_expr
+              in
+              ( { outside with
+                  functor_body_sites = Some index
+                ; functor_body_site = None
+                }
+              , macro_expr )
+          in
+          let checked =
+            check_expr
+              t
+              outside
+              ~at:(Mode_rules.Expected.fresh (Scope.modes outside))
+              ~expr:(Source.Expr.Syntax macro_expr)
+              ~ty:macro_ty
+          in
+          Scope.settle_pending outside;
+          checked, outside.level
+        | Some _ ->
+          let outside =
+            Code_scope.toplevel_scope
+              t
+              program
+              scope.module_
+              ~level:(-1)
+              ~in_expect_test:false
+          in
+          let outside, macro_expr =
+            if Module_scope.in_instance scope.module_
+               || Module_scope.in_functor_body scope.module_
+            then (
+              let macro_expr, index =
+                Implicit_specialize.index_sites macro_expr
+              in
+              ( { outside with
+                  functor_body_binding = "$splice"
+                ; functor_body_sites = Some index
+                ; functor_body_site = None
+                }
+              , macro_expr ))
+            else outside, macro_expr
+          in
+          let checked =
+            Code_scope.checking_code t outside (fun () ->
+              check_expr
+                t
+                outside
+                ~at:(Mode_rules.Expected.fresh (Scope.modes outside))
+                ~expr:(Source.Expr.Syntax macro_expr)
+                ~ty:macro_ty)
+          in
+          Scc_frame.hand_over outside.scc;
+          checked, outside.level)
+    in
+    Var_layout.check_waiting (Type_env.layouts program.type_env);
+    let failed =
+      match Program_env.reported_since program ~since:mark with
+      | Some _ as reported -> reported
+      | None ->
+        Option.some_if
+          (Typed.Expr.has_error macro_typed)
+          (Error_sink.Reported.assume Error_type)
+    in
+    match failed with
+    | Some reported ->
+      Program_env.record_splice_failure
+        program
+        ~viewpoint:scope.module_
+        ~loc
+        ~code:code_syntax
+        ~step
+        reported;
+      node (Error [ macro_typed ]) Type.error
+    | None ->
+      let record_failure =
+        Result.map_error ~f:(fun error ->
+          let reported = Scope.report scope error in
+          Program_env.record_splice_failure
+            program
+            ~viewpoint:scope.module_
+            ~loc
+            ~code:code_syntax
+            ~step
+            reported;
+          Typecheck_error.already_reported reported)
+      in
+      let expanded =
+        let%bind.Result () =
+          Compile_time.ensure_body_splice_ok
+            scope
+            ~loc
+            ~code_syntax
+            ~step
+            ~ensure_body:(fun () -> ensure_body_toplevels t scope)
+        in
+        Type_env.ensure_expr_types program.type_env macro_typed;
+        let%bind.Result fn =
+          Program_env.at_compile_time
+            ~viewpoint:scope.module_
+            ~loc
+            program
+            (fun ~reflect ->
+              Interpreter.run
+                program.interpreter
+                ~viewpoint:(Module_scope.path scope.module_)
+                macro_typed
+                ~level:outside_level
+                ~reflect)
+            ~error:(fun error ->
+              Typecheck_error.create
+                ~loc
+                (Splice_evaluation_failed { code = macro_typed; error }))
+          |> record_failure
+        in
+        let%map.Result generated =
+          Program_env.at_compile_time
+            ~viewpoint:scope.module_
+            ~loc
+            program
+            (fun ~reflect ->
+              Interpreter.apply_syntax
+                program.interpreter
+                ~viewpoint:(Module_scope.path scope.module_)
+                fn
+                ~input_kind:Generated_syntax.Expr
+                ~input:inner
+                ~output_kind:Generated_syntax.Expr
+                ~loc
+                ~reflect)
+            ~error:(fun error ->
+              Typecheck_error.create
+                ~loc
+                (Splice_evaluation_failed { code = macro_typed; error }))
+          |> record_failure
+        in
+        let generated = Relocate.preserve_expr ~origin:inner generated in
+        let scope, generated =
+          match scope.functor_body_site with
+          | None -> scope, generated
+          | Some parent ->
+            let generated, index =
+              Implicit_specialize.index_sites ~parent generated
+            in
+            ( { scope with
+                functor_body_sites = Some index
+              ; functor_body_site = None
+              }
+            , generated )
+        in
+        Program_env.record_splice
+          program
+          ~viewpoint:scope.module_
+          ~loc
+          ~code:code_syntax
+          ~step
+          (Expr generated);
+        Hashtbl.set
+          program.syntax_splices
+          ~key:loc
+          ~data:{ splice = loc; generated };
+        let scope =
+          { scope with
+            syntax_splice = Some { splice = loc; generated }
+          ; macro_depth = scope.macro_depth + 1
+          }
+        in
+        let expr = Source.Expr.Syntax generated in
+        match expected with
+        | Some ty when Expectation.is_required hint ->
+          check_expr t scope ~at ~expr ~ty
+        | Some _ | None -> expr_type t scope ~at ~expr ?expected ~hint
+      in
+      (match expanded with
+       | Error error -> fail error ~children:[ macro_typed ]
+       | Ok expansion ->
+         (match scope.quote with
+          | None ->
+            node
+              (Toplevel_splice { code = macro_typed; expansion })
+              expansion.ty
+          | Some _ ->
+            Queue.enqueue program.declaration_splices macro_typed;
+            expansion)))
+
 (* The names [row] has an entry for that may be present. *)
 and listed_entries (row : Type.row) =
   match Type.canonical_row row with
@@ -8669,7 +8917,15 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
         ~loc:toplevel.loc
         sub
     | Functor { result = None; _ }
-    | Module _ | Module_splice _ | Include _ | Attributed _ | Attribute _ -> ()
+    | Module _
+    | Module_splice _
+    | Include _
+    | Attributed _
+    | Attribute _
+    | Apply _
+    | Include_apply _
+    | Default_apply _
+    | Apply_rest _ -> ()
 ;;
 
 let check_pending_applications
@@ -8914,7 +9170,11 @@ let items program_env root =
          | Attributed _
          | Module_alias _
          | Attribute _
-         | Module_type _ -> []))
+         | Module_type _
+         | Apply _
+         | Include_apply _
+         | Default_apply _
+         | Apply_rest _ -> []))
   in
   items program_env root
 ;;
@@ -9030,8 +9290,8 @@ let program_env
          match mty.txt with
          | Path path ->
            (match local_lookup.find_module_type path with
-            | Some _ -> None
-            | None ->
+            | Found _ | Shadowed -> None
+            | Not_found ->
               (match Module_scope.find_module_type module_ path ~loc with
                | Ok (cn, _, _, _) -> Some cn
                | Error _ -> None))
@@ -9058,6 +9318,23 @@ let program_env
   Program_env.set_ensure_module_implicits
     program
     (ensure_module_implicits t program);
+  Program_env.set_evaluate_sig_splice program (fun module_ expr ~loc ->
+    Compile_time.evaluate_sig_splice
+      ~check_expr:compile_time_check_expr
+      t
+      program
+      module_
+      expr
+      ~loc);
+  Program_env.set_evaluate_sig_macro_fn program (fun module_ kind macro ~loc ->
+    Compile_time.evaluate_sig_macro_fn
+      ~check_expr:compile_time_check_expr
+      t
+      program
+      module_
+      kind
+      macro
+      ~loc);
   program
 ;;
 
@@ -9120,8 +9397,8 @@ let rec check_unit
          match mty.txt with
          | Path path ->
            (match local_lookup.find_module_type path with
-            | Some _ -> None
-            | None ->
+            | Found _ | Shadowed -> None
+            | Not_found ->
               (match Module_scope.find_module_type module_ path ~loc with
                | Ok (cn, _, _, _) -> Some cn
                | Error _ -> None))
@@ -9153,6 +9430,25 @@ let rec check_unit
   Program_env.set_ensure_module_implicits
     program_env
     (ensure_module_implicits fresh program_env);
+  Program_env.set_evaluate_sig_splice program_env (fun module_ expr ~loc ->
+    Compile_time.evaluate_sig_splice
+      ~check_expr:compile_time_check_expr
+      fresh
+      program_env
+      module_
+      expr
+      ~loc);
+  Program_env.set_evaluate_sig_macro_fn
+    program_env
+    (fun module_ kind macro ~loc ->
+       Compile_time.evaluate_sig_macro_fn
+         ~check_expr:compile_time_check_expr
+         fresh
+         program_env
+         module_
+         kind
+         macro
+         ~loc);
   let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
   let declare =
     Toplevel_declare.declare

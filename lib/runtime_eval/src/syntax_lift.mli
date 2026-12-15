@@ -87,6 +87,40 @@ val write_program
   -> Syntax.Program.t
   -> unit
 
+val sig_item
+  :  state:Runtime_state.t
+  -> runtime_types:Runtime_types.t
+  -> Syntax.Module_type.Item.t
+  -> Value.t
+
+val write_sig_item
+  :  state:Runtime_state.t
+  -> runtime_types:Runtime_types.t
+  -> dst:Memory.Addr.t
+  -> Syntax.Module_type.Item.t
+  -> unit
+
+val sig_items
+  :  state:Runtime_state.t
+  -> runtime_types:Runtime_types.t
+  -> Syntax.Module_type.Item.t list
+  -> Value.t
+
+val write_sig_items
+  :  state:Runtime_state.t
+  -> runtime_types:Runtime_types.t
+  -> dst:Memory.Addr.t
+  -> Syntax.Module_type.Item.t list
+  -> unit
+
+val write_syntax
+  :  state:Runtime_state.t
+  -> runtime_types:Runtime_types.t
+  -> dst:Memory.Addr.t
+  -> 'a Generated_syntax.t
+  -> 'a
+  -> unit
+
 val type_ref_path
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t

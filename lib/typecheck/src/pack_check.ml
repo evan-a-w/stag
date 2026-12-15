@@ -1146,7 +1146,11 @@ let rec struct_items_have_fresh_types (items : Syntax.Toplevel.t list) : bool =
     | Module_splice _
     | Include _
     | Expect_test _
-    | Bench _ -> true
+    | Bench _
+    | Apply _
+    | Include_apply _
+    | Default_apply _
+    | Apply_rest _ -> true
     | Attributed _ -> assert false)
 ;;
 
@@ -1549,6 +1553,10 @@ let rec check_local_struct_items
      | Implicit_module _
      | Module_splice _
      | Include _
+     | Apply _
+     | Include_apply _
+     | Default_apply _
+     | Apply_rest _
      | Sealed_module (_, _, Interface_stub)
      | Malformed_exception _ | Expect_test _ | Bench _ ->
        ignore

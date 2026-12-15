@@ -162,6 +162,38 @@ module Functor_body_implicit_val = struct
   [@@deriving sexp_of]
 end
 
+module Sig_macro_kind = struct
+  type t =
+    | Item
+    | Block
+  [@@deriving equal]
+end
+
+module Sig_macro = struct
+  type state =
+    | Evaluating
+    | Evaluated of (Interpreter.Value.t, Typecheck_error.t) Result.t
+
+  type t =
+    { macro : Syntax.Macro.t
+    ; kind : Sig_macro_kind.t
+    ; module_ : Module_path.t
+    ; mutable state : state
+    }
+end
+
+module Sig_splice = struct
+  type state =
+    | Evaluating
+    | Evaluated of (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
+
+  type t =
+    { expr : Syntax.Expr.t
+    ; module_ : Module_path.t
+    ; mutable state : state
+    }
+end
+
 type t =
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -215,6 +247,19 @@ type t =
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; mutable evaluate_sig_splice :
+      Module_scope.t
+      -> Syntax.Expr.t
+      -> loc:Loc.t
+      -> (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
+  ; sig_splices : Sig_splice.t list Loc.Table.t
+  ; mutable evaluate_sig_macro_fn :
+      Module_scope.t
+      -> Sig_macro_kind.t
+      -> Syntax.Macro.t
+      -> loc:Loc.t
+      -> (Interpreter.Value.t, Typecheck_error.t) Result.t
+  ; sig_macros : Sig_macro.t list Loc.Table.t
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
@@ -789,6 +834,14 @@ let create
       ; registered_implicit_modules = Module_path.Hash_set.create ()
       ; registering_implicit_modules = Module_path.Hash_set.create ()
       ; ensure_module_implicits = (fun _ -> ())
+      ; evaluate_sig_splice =
+          (fun _ _ ~loc:_ ->
+            raise_s [%message "Program_env.evaluate_sig_splice: unset"])
+      ; sig_splices = Loc.Table.create ()
+      ; evaluate_sig_macro_fn =
+          (fun _ _ _ ~loc:_ ->
+            raise_s [%message "Program_env.evaluate_sig_macro_fn: unset"])
+      ; sig_macros = Loc.Table.create ()
       ; functor_body_implicits = Functor_body_implicit_key.Table.create ()
       ; emission_deps = Canonical_name.Table.create ()
       ; emission_owners = Stack.create ()
@@ -885,16 +938,23 @@ let report_unmuted ?once t error =
   with_muted t false ~f:(fun () -> report ?once t error)
 ;;
 
-let record_splice t ~viewpoint ~loc ~code expansion =
+let record_splice ?step t ~viewpoint ~loc ~code expansion =
   Option.iter
-    (Splice_agreement.record t.splice_agreement ~viewpoint ~loc ~code expansion)
+    (Splice_agreement.record
+       ?step
+       t.splice_agreement
+       ~viewpoint
+       ~loc
+       ~code
+       expansion)
     ~f:(fun error -> ignore (report_unmuted t error : Error_sink.Reported.t))
 ;;
 
-let record_splice_failure t ~viewpoint ~loc ~code reported =
+let record_splice_failure ?step t ~viewpoint ~loc ~code reported =
   (* Read by instances, as [Already_reported], which they report. *)
   Option.iter
     (Splice_agreement.record_failure
+       ?step
        t.splice_agreement
        ~viewpoint
        ~loc
@@ -903,8 +963,8 @@ let record_splice_failure t ~viewpoint ~loc ~code reported =
     ~f:(fun old -> Error_sink.replace t.sinks.reports ~old ~by:reported)
 ;;
 
-let splice_body_status t ~viewpoint ~loc ~code =
-  Splice_agreement.body_status t.splice_agreement ~viewpoint ~loc ~code
+let splice_body_status ?step t ~viewpoint ~loc ~code =
+  Splice_agreement.body_status ?step t.splice_agreement ~viewpoint ~loc ~code
 ;;
 
 let fresh_self_id t =
@@ -1114,6 +1174,140 @@ let set_ensure_module_implicits t f = t.ensure_module_implicits <- f
 
 let ensure_module_implicits t scope =
   build_declaration (fun () -> t.ensure_module_implicits scope)
+;;
+
+let set_evaluate_sig_splice t f = t.evaluate_sig_splice <- f
+
+let evaluate_sig_splice t module_ (expr : Syntax.Expr.t) ~loc =
+  let splices = Hashtbl.find_multi t.sig_splices expr.loc in
+  let path = Module_scope.path module_ in
+  match
+    List.find splices ~f:(fun (entry : Sig_splice.t) ->
+      phys_equal entry.expr expr && Module_path.equal entry.module_ path)
+  with
+  | Some { state = Evaluated result; _ } -> result
+  | Some { state = Evaluating; _ } ->
+    Error
+      (Typecheck_error.create
+         ~loc
+         (Declaration_splice_failed
+            (Error.of_string "Signature splice depends on itself")))
+  | None ->
+    let entry : Sig_splice.t = { expr; module_ = path; state = Evaluating } in
+    Hashtbl.add_multi t.sig_splices ~key:expr.loc ~data:entry;
+    (match
+       build_declaration (fun () -> t.evaluate_sig_splice module_ expr ~loc)
+     with
+     | exception exn ->
+       Hashtbl.change t.sig_splices expr.loc ~f:(fun splices ->
+         match
+           List.filter (Option.value splices ~default:[]) ~f:(fun entry' ->
+             not (phys_equal entry entry'))
+         with
+         | [] -> None
+         | splices -> Some splices);
+       raise exn
+     | result ->
+       entry.state <- Evaluated result;
+       result)
+;;
+
+let set_evaluate_sig_macro_fn t f = t.evaluate_sig_macro_fn <- f
+
+let evaluate_sig_macro_fn t module_ kind (macro : Syntax.Macro.t) ~loc =
+  let entries = Hashtbl.find_multi t.sig_macros macro.loc in
+  let path = Module_scope.path module_ in
+  match
+    List.find entries ~f:(fun (entry : Sig_macro.t) ->
+      phys_equal entry.macro macro
+      && Sig_macro_kind.equal entry.kind kind
+      && Module_path.equal entry.module_ path)
+  with
+  | Some { state = Evaluated result; _ } -> result
+  | Some { state = Evaluating; _ } ->
+    Error
+      (Typecheck_error.create
+         ~loc
+         (Declaration_splice_failed
+            (Error.of_string "Signature macro depends on itself")))
+  | None ->
+    let entry : Sig_macro.t =
+      { macro; kind; module_ = path; state = Evaluating }
+    in
+    Hashtbl.add_multi t.sig_macros ~key:macro.loc ~data:entry;
+    (match
+       build_declaration (fun () ->
+         t.evaluate_sig_macro_fn module_ kind macro ~loc)
+     with
+     | exception exn ->
+       Hashtbl.change t.sig_macros macro.loc ~f:(fun entries ->
+         match
+           List.filter (Option.value entries ~default:[]) ~f:(fun entry' ->
+             not (phys_equal entry entry'))
+         with
+         | [] -> None
+         | entries -> Some entries);
+       raise exn
+     | result ->
+       entry.state <- Evaluated result;
+       result)
+;;
+
+let apply_sig_macro
+  (type a)
+  ?step
+  t
+  module_
+  (fn : Interpreter.Value.t)
+  ~(input_kind : a Generated_syntax.t)
+  ~(input : a)
+  ~loc
+  ~agreement_loc
+  ~code
+  ~relocate_origin
+  =
+  Result.map_error ~f:(Module_scope.within module_)
+  @@
+  match
+    build_declaration (fun () ->
+      at_compile_time
+        ~viewpoint:module_
+        ~loc
+        t
+        (fun ~reflect ->
+          Interpreter.apply_syntax
+            t.interpreter
+            ~viewpoint:(Module_scope.path module_)
+            fn
+            ~input_kind
+            ~input
+            ~output_kind:Generated_syntax.Sig_items
+            ~loc
+            ~reflect)
+        ~error:(fun error ->
+          Typecheck_error.create ~loc (Declaration_splice_failed error)))
+  with
+  | Error err ->
+    Option.iter agreement_loc ~f:(fun agreement_loc ->
+      record_splice_failure
+        t
+        ~viewpoint:module_
+        ~loc:agreement_loc
+        ~code:(Some code)
+        ?step
+        (Error_sink.Reported.assume Splice_error));
+    Error err
+  | Ok items ->
+    let items = Relocate.preserve_sig_items ~origin:relocate_origin items in
+    Option.iter agreement_loc ~f:(fun agreement_loc ->
+      record_splice
+        t
+        ~viewpoint:module_
+        ~loc:agreement_loc
+        ~code:(Some code)
+        ?step
+        (Sig_items items));
+    Ok items
 ;;
 
 let add_implicit_specialization t key (tl : Toplevel_binding.t) =

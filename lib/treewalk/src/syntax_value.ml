@@ -40,7 +40,11 @@ let constructor_refs =
        | Implicit_module _
        | Include _
        | Sealed_module (_, _, Interface_stub)
-       | Attribute _ -> ()
+       | Attribute _
+       | Apply _
+       | Include_apply _
+       | Default_apply _
+       | Apply_rest _ -> ()
      in
      List.iter
        (force Prelude.toplevels)
@@ -380,6 +384,7 @@ module Of_value = struct
       | Arrow_side
       | Member
       | Annotation
+      | Constrained_inner
       | Type_arg
       | Val_sig
   end
@@ -400,26 +405,41 @@ module Of_value = struct
              Arrow
                ( arg 0 (type_expr ~at:Arrow_side ~loc)
                , arg 1 (type_expr ~at:Arrow_side ~loc) )
+           | "Curried_arrow", 3 ->
+             Curried_arrow
+               ( arg 0 (type_expr ~at:Arrow_side ~loc)
+               , arg 1 (mode_expr ~loc)
+               , arg 2 (type_expr ~at:Arrow_side ~loc) )
            | "Implicit_arrow", 3 ->
              Implicit_arrow
                ( arg 0 (name Upper ~loc)
                , arg 1 (module_type ~loc)
                , arg 2 (type_expr ~at:Arrow_side ~loc) )
+           | "Package", 1 -> Package (arg 0 (module_type ~loc))
            | "Tuple", 1 -> Tuple (arg 0 (components ~min:0 (type_expr ~loc)))
            | "Code", 1 ->
              arg 0 (fun code : Type_expr.desc ->
                Code
-                 { inner = field "inner" (type_expr ~loc) code
+                 { inner = field "inner" (type_expr ~at:Arrow_side ~loc) code
                  ; context = field "context" (row ~labels:Lower ~loc) code
                  })
            | "Record", 1 -> Record (arg 0 (row ~labels:Label ~loc))
            | "Variant", 1 -> Variant (arg 0 (row ~labels:Label ~loc))
-           | "Mut", 1 -> Mut (arg 0 (type_expr ~loc))
-           | "Immut", 1 -> Immut (arg 0 (type_expr ~loc))
+           | "Mut", 1 -> Mut (arg 0 (type_expr ~at:Arrow_side ~loc))
+           | "Immut", 1 ->
+             let inner = arg 0 (type_expr ~at:Arrow_side ~loc) in
+             (match inner.txt with
+              | Write_mode _ ->
+                unexpected
+                  ~expected:
+                    "an `immut` context entry without a write mode `<- ...`"
+                  value
+              | _ -> Immut inner)
            | "Maybe_mut", 2 ->
-             Maybe_mut (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~loc))
+             Maybe_mut
+               (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~at:Arrow_side ~loc))
            | "Maybe_present", 2 ->
-             Maybe_present (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~loc))
+             Maybe_present (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~at ~loc))
            | "Recursive", 2 ->
              Recursive (arg 0 (type_expr ~loc), arg 1 (name Tyvar ~loc))
            | "Splice", 1 -> Splice (arg 0 (expr ~loc))
@@ -427,14 +447,21 @@ module Of_value = struct
              (match at with
               | Arrow_side ->
                 Moded (arg 0 (type_expr ~loc), arg 1 (mode_expr ~loc))
-              | Plain | Member | Annotation | Type_arg | Val_sig ->
+              | Plain
+              | Member
+              | Annotation
+              | Constrained_inner
+              | Type_arg
+              | Val_sig ->
                 unexpected
                   ~expected:
                     "a type without a mode: a mode is only on a function \
-                     type's argument or result"
+                     type's argument or result, a code type's value, or a \
+                     context entry"
                   value)
            | "Write_mode", 2 ->
-             Write_mode (arg 0 (type_expr ~loc), arg 1 (mode_expr ~loc))
+             Write_mode
+               (arg 0 (type_expr ~at:Arrow_side ~loc), arg 1 (mode_expr ~loc))
            | "Constrained", 2 ->
              (match at with
               | Annotation | Val_sig ->
@@ -473,12 +500,25 @@ module Of_value = struct
                  | [] ->
                    unexpected ~expected:"at least one mode constraint" value
                  | constraints ->
-                   Constrained (arg 0 (type_expr ~loc), constraints))
-              | Plain | Arrow_side | Member | Type_arg ->
+                   Constrained
+                     (arg 0 (type_expr ~at:Constrained_inner ~loc), constraints))
+              | Plain | Arrow_side | Member | Constrained_inner | Type_arg ->
                 unexpected
                   ~expected:
                     "a type without mode constraints: they are only on an \
                      annotation's type"
+                  value)
+           | "Bounded", 2 ->
+             (match at with
+              | Annotation | Val_sig | Constrained_inner ->
+                (match arg 1 (list (type_bound ~loc)) with
+                 | [] -> unexpected ~expected:"at least one type bound" value
+                 | bounds -> Bounded (arg 0 (type_expr ~loc), bounds))
+              | Plain | Arrow_side | Member | Type_arg ->
+                unexpected
+                  ~expected:
+                    "a type without a `where` bound: bounds are only on a \
+                     `val` or annotation's type"
                   value)
            | "Modality", 2 ->
              (match at with
@@ -487,13 +527,69 @@ module Of_value = struct
               | Val_sig ->
                 Modality
                   (arg 0 (type_expr ~at:Annotation ~loc), arg 1 (mode_expr ~loc))
-              | Plain | Arrow_side | Annotation ->
+              | Plain | Arrow_side | Annotation | Constrained_inner ->
                 unexpected
                   ~expected:
                     "a type without a modality: a modality is only on a type \
                      argument, a record field or a constructor's argument, as \
                      in [ptr[t @@ external]]"
                   value)
+           | _ -> raise Bad_arguments))
+
+  and bound_lock value ~loc : Type_expr.Bound.Lock.t Located.t =
+    Located.create
+      ~loc
+      (variant
+         Prelude_name.Stag.Type_expr.Bound_lock.t
+         value
+         ~f:(fun constructor args : Type_expr.Bound.Lock.t ->
+           let arg i read = Args.read args i read in
+           match constructor, Args.count args with
+           | "Closure", 1 -> Closure (arg 0 (option (mode_expr ~loc)))
+           | "Region", 0 -> Region
+           | "Exclave", 0 -> Exclave
+           | _ -> raise Bad_arguments))
+
+  and type_bound value ~loc : Type_expr.Bound.t =
+    Located.create
+      ~loc
+      (variant
+         Prelude_name.Stag.Type_expr.Bound.t
+         value
+         ~f:(fun constructor args : Type_expr.Bound.desc ->
+           let arg i read = Args.read args i read in
+           match constructor, Args.count args with
+           | "Row_bound", 1 ->
+             arg 0 (fun r : Type_expr.Bound.desc ->
+               Row_bound
+                 { lower = field "lower" (row ~labels:Lower ~loc) r
+                 ; upper = field "upper" (row ~labels:Lower ~loc) r
+                 ; except = field "except" (list (name Lower ~loc)) r
+                 ; locks = field "locks" (list (bound_lock ~loc)) r
+                 })
+           | "Presence_bound", 1 ->
+             arg 0 (fun r : Type_expr.Bound.desc ->
+               Presence_bound
+                 { lower = field "lower" (name Tyvar ~loc) r
+                 ; upper = field "upper" (name Tyvar ~loc) r
+                 })
+           | "Equal", 1 ->
+             arg 0 (fun r : Type_expr.Bound.desc ->
+               Equal
+                 { guard = field "guard" (option (name Tyvar ~loc)) r
+                 ; left = field "left" (type_expr ~loc) r
+                 ; right = field "right" (type_expr ~loc) r
+                 })
+           | "Assign", 1 ->
+             arg 0 (fun r : Type_expr.Bound.desc ->
+               Assign
+                 { guard = field "guard" (option (name Tyvar ~loc)) r
+                 ; name = field "name" (name Lower ~loc) r
+                 ; ty = field "ty" (type_expr ~loc) r
+                 ; inner = field "inner" (mode_expr ~loc) r
+                 ; outer = field "outer" (mode_expr ~loc) r
+                 ; locks = field "locks" (list (bound_lock ~loc)) r
+                 })
            | _ -> raise Bad_arguments))
 
   and mode_axis value : Mode_expr.Axis.t =
@@ -513,8 +609,10 @@ module Of_value = struct
       Prelude_name.Stag.Mode_expr.Atom.t
       value
       ~f:(fun constructor args : Mode_expr.Atom.t ->
-        match Args.count args with
-        | 0 -> Mode_expr.Atom.t_of_sexp (Atom constructor)
+        match
+          Args.count args, Mode_expr.Atom.of_constructor_name constructor
+        with
+        | 0, Some atom -> atom
         | _ -> raise Bad_arguments)
 
   and mode_term value ~loc : Mode_expr.Term.t =
@@ -526,6 +624,19 @@ module Of_value = struct
         match constructor, Args.count args with
         | "Mode", 1 -> Mode (arg 0 (mode_expr ~loc))
         | "Axis", 2 -> Axis (arg 0 mode_axis, arg 1 (mode_expr ~loc))
+        | "Axis_join", 2 ->
+          let axis = arg 0 mode_axis in
+          let modes = arg 1 (list (mode_expr ~loc)) in
+          if List.length modes < 2
+             || not
+                  (List.for_all modes ~f:(function
+                    | { txt = Var _; _ } -> true
+                    | _ -> false))
+          then
+            unexpected
+              ~expected:"at least two mode variables in Axis_join"
+              value
+          else Axis_join (axis, modes)
         | "Meet", 2 -> Meet (arg 0 (mode_term ~loc), arg 1 mode_atom)
         | "Meet_terms", 2 ->
           Meet_terms (arg 0 (mode_term ~loc), arg 1 (mode_term ~loc))
@@ -566,6 +677,12 @@ module Of_value = struct
            let arg i read = Args.read args i read in
            match constructor, Args.count args with
            | "Var", 1 -> Var (arg 0 mode_var)
+           | "Var_bounded", 2 ->
+             let var = arg 0 mode_var in
+             let bounds = arg 1 (list mode_var_bound) in
+             if List.is_empty bounds
+             then unexpected ~expected:"at least one inline mode bound" value
+             else Var_bounded (var, bounds)
            | "Atoms", 1 -> Atoms (arg 0 mode_atoms)
            | "Var_at", 2 ->
              let locality =
@@ -580,15 +697,16 @@ module Of_value = struct
            | "Meet_vars", 2 -> Meet_vars (arg 0 mode_var, arg 1 mode_var)
            | "Exclave", 1 -> Exclave (arg 0 (mode_expr ~loc))
            | "Bounded", 2 ->
-             Bounded (arg 0 (option (mode_expr ~loc)), arg 1 (list mode_bound))
+             let base = arg 0 (option (mode_expr ~loc)) in
+             let bounds = arg 1 (list mode_bound) in
+             if List.is_empty bounds
+             then unexpected ~expected:"at least one mode bound" value
+             else Bounded (base, bounds)
            | _ -> raise Bad_arguments))
 
   and mode_atoms value =
     let atoms = list mode_atom value in
-    if List.is_empty atoms
-       || List.contains_dup
-            (List.map atoms ~f:Mode_expr.Atom.axis)
-            ~compare:Mode_expr.Axis.compare
+    if List.is_empty atoms || Mode_expr.Atom.has_duplicate_axis atoms
     then unexpected ~expected:"atoms of distinct axes, at least one" value
     else atoms
 
@@ -603,6 +721,44 @@ module Of_value = struct
         | "At_least", 1 -> At_least (arg 0 mode_atoms)
         | _ -> raise Bad_arguments)
 
+  and named_mode_var value : Mode_expr.Var_name.t =
+    match mode_var value with
+    | Named _ as name -> name
+    | Anonymous -> unexpected ~expected:"a named mode variable" value
+
+  and mode_var_bound_target value : Mode_expr.Var_bound.Target.t =
+    variant
+      Prelude_name.Stag.Mode_expr.Var_bound.Target.t
+      value
+      ~f:(fun constructor args : Mode_expr.Var_bound.Target.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "Atoms", 1 -> Atoms (arg 0 mode_atoms)
+        | "Var", 1 -> Var (arg 0 named_mode_var)
+        | "Axis", 2 ->
+          let axis = arg 0 mode_axis in
+          let vars = arg 1 (list named_mode_var) in
+          if List.is_empty vars
+          then unexpected ~expected:"at least one named mode variable" value
+          else Axis (axis, vars)
+        | _ -> raise Bad_arguments)
+
+  and mode_var_bound value : Mode_expr.Var_bound.t =
+    variant
+      Prelude_name.Stag.Mode_expr.Var_bound.t
+      value
+      ~f:(fun constructor args : Mode_expr.Var_bound.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "At_most", 1 ->
+          let target = arg 0 mode_var_bound_target in
+          (match target with
+           | Axis (_, _ :: _ :: _) ->
+             unexpected ~expected:"a single variable for <= axis bound" value
+           | _ -> At_most target)
+        | "At_least", 1 -> At_least (arg 0 mode_var_bound_target)
+        | _ -> raise Bad_arguments)
+
   and row ~(labels : Ident_kind.t) value ~loc : Type_expr.row =
     Located.create
       ~loc
@@ -614,9 +770,14 @@ module Of_value = struct
            match constructor, Args.count args with
            | "Empty", 0 -> Empty
            | "Extend", 3 ->
+             let entry_at =
+               match labels with
+               | Lower -> Type_position.Arrow_side
+               | Upper | Label | Tyvar | Binder -> Type_position.Plain
+             in
              Extend
                ( arg 0 (name labels ~loc)
-               , arg 1 (type_expr ~loc)
+               , arg 1 (type_expr ~at:entry_at ~loc)
                , arg 2 (row ~labels ~loc) )
            | "Absent", 2 ->
              Absent (arg 0 (name labels ~loc), arg 1 (row ~labels ~loc))
@@ -795,7 +956,7 @@ module Of_value = struct
            | _ ->
              unexpected ~expected:"a type alias declaration in With_type" value)
         | "With_module", 2 ->
-          With_module (arg 0 (name Upper ~loc), arg 1 (decl_path Upper ~loc))
+          With_module (arg 0 (name Upper ~loc), arg 1 (decl_path Module ~loc))
         | _ -> raise Bad_arguments)
 
   and sig_item value ~loc : Module_type.Item.t =
@@ -822,7 +983,8 @@ module Of_value = struct
            | "Module", 2 ->
              Module (arg 0 (name Upper ~loc), arg 1 (module_type ~loc))
            | "Module_alias", 2 ->
-             Module_alias (arg 0 (name Upper ~loc), arg 1 (decl_path Upper ~loc))
+             Module_alias
+               (arg 0 (name Upper ~loc), arg 1 (decl_path Module ~loc))
            | "Implicit_module", 1 ->
              arg 0 (fun im : Module_type.Item.desc ->
                Implicit_module
@@ -836,7 +998,25 @@ module Of_value = struct
            | "Module_type", 2 ->
              Module_type (arg 0 (name Upper ~loc), arg 1 (module_type ~loc))
            | "Include", 1 -> Include (arg 0 (module_type ~loc))
-           | "Default_modality", 1 -> Default_modality (arg 0 (mode_expr ~loc))
+           | "Include_splice", 1 -> Include_splice (arg 0 (expr ~loc))
+           | "Apply", 2 -> Apply (arg 0 (macro ~loc), arg 1 (sig_item ~loc))
+           | "Include_apply", 2 ->
+             Include_apply (arg 0 (macro ~loc), arg 1 (list (sig_item ~loc)))
+           | "Default_apply", 1 -> Default_apply (arg 0 (macro ~loc))
+           | "Apply_rest", 1 -> Apply_rest (arg 0 (macro ~loc))
+           | _ -> raise Bad_arguments))
+
+  and macro value ~loc : Macro.t =
+    Located.create
+      ~loc
+      (variant
+         Prelude_name.Stag.Macro.t
+         value
+         ~f:(fun constructor args : Macro.desc ->
+           let arg i read = Args.read args i read in
+           match constructor, Args.count args with
+           | "Path", 1 -> Path (arg 0 (decl_path Lower ~loc))
+           | "Expr", 1 -> Expr (arg 0 (expr ~loc))
            | _ -> raise Bad_arguments))
 
   and module_expr value ~loc : Module_expr.t =
@@ -849,7 +1029,7 @@ module Of_value = struct
            let arg i read = Args.read args i read in
            match constructor, Args.count args with
            | "Struct", 1 -> Struct (arg 0 (list (toplevel ~loc)))
-           | "Path", 1 -> Path (arg 0 (decl_path Upper ~loc))
+           | "Path", 1 -> Path (arg 0 (decl_path Module ~loc))
            | "Apply", 2 ->
              Apply (arg 0 (module_expr ~loc), arg 1 (module_expr ~loc))
            | "Unpack", 2 ->
@@ -865,7 +1045,7 @@ module Of_value = struct
       ~f:(fun constructor args : Module_arg.t ->
         let arg i read = Args.read args i read in
         match constructor, Args.count args with
-        | "Arg_path", 1 -> Arg_path (arg 0 (decl_path Upper ~loc))
+        | "Arg_path", 1 -> Arg_path (arg 0 (decl_path Module ~loc))
         | "Arg_struct", 1 ->
           Arg_struct (Located.create ~loc (arg 0 (list (toplevel ~loc))))
         | _ -> raise Bad_arguments)
@@ -878,10 +1058,10 @@ module Of_value = struct
         let arg i read = Args.read args i read in
         match constructor, Args.count args with
         | "Implicit_struct", 1 -> Implicit_struct (arg 0 (list (toplevel ~loc)))
-        | "Implicit_alias", 1 -> Implicit_alias (arg 0 (decl_path Upper ~loc))
+        | "Implicit_alias", 1 -> Implicit_alias (arg 0 (decl_path Module ~loc))
         | "Implicit_apply", 1 ->
           arg 0 (fun apply : Implicit_module_rhs.t ->
-            let functor_ = field "functor_" (decl_path Upper ~loc) apply in
+            let functor_ = field "functor_" (decl_path Module ~loc) apply in
             let args =
               match field "args" (list (module_arg ~loc)) apply with
               | [] ->
@@ -910,7 +1090,7 @@ module Of_value = struct
                , arg 1 (annot ~loc) )
            | "App", 2 -> App (arg 0 (expr ~loc), arg 1 (expr ~loc))
            | "Implicit_app", 2 ->
-             Implicit_app (arg 0 (expr ~loc), arg 1 (decl_path Upper ~loc))
+             Implicit_app (arg 0 (expr ~loc), arg 1 (decl_path Module ~loc))
            | "Seq", 2 -> Seq (arg 0 (expr ~loc), arg 1 (expr ~loc))
            | "Let", 6 ->
              Let
@@ -1019,6 +1199,8 @@ module Of_value = struct
                (arg 0 (function
                  | Value.Sealed_expr sealed -> sealed
                  | value -> unexpected ~expected:"a Stag.Sealed_expr.t" value))
+           | "Apply_macro", 2 ->
+             Apply_macro (arg 0 (macro ~loc), arg 1 (expr ~loc))
            | _ -> raise Bad_arguments))
 
   and attribute value ~loc ~position : Attribute.t =
@@ -1082,9 +1264,46 @@ module Of_value = struct
                  })
            | "Module", 2 ->
              Module (arg 0 (name Upper ~loc), arg 1 (list (toplevel ~loc)))
-           | "Module_alias", 2 ->
+           | "Sealed_module", 3 ->
+             Sealed_module
+               ( arg 0 (name Upper ~loc)
+               , arg 1 (module_type ~loc)
+               , Struct (arg 2 (list (toplevel ~loc))) )
+           | "Module_alias", 3 ->
              Module_alias
-               (arg 0 (name Upper ~loc), None, arg 1 (decl_path Upper ~loc))
+               ( arg 0 (name Upper ~loc)
+               , arg 1 (option (module_type ~loc))
+               , arg 2 (decl_path Module ~loc) )
+           | "Module_type", 2 ->
+             Module_type (arg 0 (name Upper ~loc), arg 1 (module_type ~loc))
+           | "Functor", 1 ->
+             arg 0 (fun fn : Toplevel.desc ->
+               let name = field "name" (name Upper ~loc) fn in
+               let params =
+                 match field "params" (list (implicit_param ~loc)) fn with
+                 | [] ->
+                   unexpected
+                     ~expected:"at least one functor parameter in Functor"
+                     value
+                 | params -> params
+               in
+               let result = field "result" (option (module_type ~loc)) fn in
+               let body = field "body" (list (toplevel ~loc)) fn in
+               Functor { name; params; result; body })
+           | "Module_apply", 1 ->
+             arg 0 (fun apply : Toplevel.desc ->
+               let name = field "name" (name Upper ~loc) apply in
+               let mty = field "mty" (option (module_type ~loc)) apply in
+               let functor_ = field "functor_" (decl_path Module ~loc) apply in
+               let args =
+                 match field "args" (list (module_arg ~loc)) apply with
+                 | [] ->
+                   unexpected
+                     ~expected:"at least one functor argument in Module_apply"
+                     value
+                 | args -> args
+               in
+               Module_apply { name; mty; functor_; args })
            | "Implicit_module", 1 ->
              arg 0 (fun im : Toplevel.desc ->
                let name = field "name" (name Upper ~loc) im in
@@ -1137,9 +1356,15 @@ module Of_value = struct
                (arg 0 (toplevel ~loc), arg 1 (attribute ~loc ~position:Item))
            | "Attribute", 1 ->
              Attribute (arg 0 (attribute ~loc ~position:Floating))
+           | "Apply", 2 -> Apply (arg 0 (macro ~loc), arg 1 (toplevel ~loc))
+           | "Include_apply", 2 ->
+             Include_apply (arg 0 (macro ~loc), arg 1 (list (toplevel ~loc)))
+           | "Default_apply", 1 -> Default_apply (arg 0 (macro ~loc))
+           | "Apply_rest", 1 -> Apply_rest (arg 0 (macro ~loc))
            | _ -> raise Bad_arguments))
   ;;
 
+  let sig_items value ~loc = list (sig_item ~loc) value
   let program value ~loc = list (toplevel ~loc) value
 
   let run read value ~loc =
@@ -1175,6 +1400,16 @@ end
 module Expr = struct
   let to_value t = To_value.expr t
   let of_value = Of_value.(run expr)
+end
+
+module Sig_item = struct
+  let to_value t = To_value.sig_item t
+  let of_value = Of_value.(run sig_item)
+end
+
+module Sig_items = struct
+  let to_value ts = To_value.list To_value.sig_item ts
+  let of_value = Of_value.(run sig_items)
 end
 
 module Toplevel = struct

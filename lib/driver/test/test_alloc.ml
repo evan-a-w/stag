@@ -20,7 +20,7 @@ let pair (x : int) = (Box.make x, Box.make (Int.add x 1))
   [%expect
     {|
     val mk : int @ _ -> box[int] @ 'm0 with gc <= 'm0
-    val cell : int @ _ -> ptr[int @@ 'm1] @ 'm0 with portable <= 'm1 and nonportable gc <= 'm0
+    val cell : int @ _ -> ptr[int @@ 'm0] @ 'm1 with portable <= 'm0 and nonportable gc <= 'm1
     val adder : int @ _ -> int @ _ -> int @ _
     val wrap : 'a @ 'm0 -> option[box['a]] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
     val pair : int @ _ -> box[int] * box[int] @ 'm0 with gc <= 'm0
@@ -401,7 +401,7 @@ let letpoly (x : int) =
     val keep : ptr[box[int]]
     val f : (box[int] @ 'm0 -> int @ _) @ _ -> int @ _ with gc <= 'm0
     val use2 : unit @ _ -> int @ _
-    val inner : int @ _ -> (int @ _ -> box[int] @ 'm1) @ 'm0 with gc <= 'm1 and gc <= 'm0
+    val inner : int @ _ -> (int @ _ -> box[int] @ 'm0) @ 'm1 with gc <= 'm0 and gc <= 'm1
     val use : unit @ _ -> unit @ _
     val letpoly : int @ _ -> int @ _
     t.stag:2:19-29 Box in mk: heap
@@ -792,7 +792,7 @@ let bad (b : box[int] @ local) = let r = apply Box.make b in 0|}
     ----
     val mk : int @ _ -> box[int] @ 'm0 with gc <= 'm0
     val sum : box[int] @ _ -> int @ _
-    val f : box[int] @ 'm0 -> (unit @ _ -> box[int] @ 'm2) @ 'm1 with local <= 'm0 and provenance('m0) <= provenance('m2) and provenance('m0) <= provenance('m1) and nonportable <= 'm2 and nonportable gc <= 'm1
+    val f : box[int] @ 'm0 -> (unit @ _ -> box[int] @ 'm1) @ 'm2 with local <= 'm0 and provenance('m0) <= provenance('m1) and provenance('m0) <= provenance('m2) and nonportable <= 'm1 and nonportable gc <= 'm2
     t.stag:2:19-29 Box in mk: heap
     t.stag:4:31-99 Cell in f: heap
     t.stag:4:78-99 Closure in f: heap, caller's region if res is local
@@ -908,7 +908,7 @@ let%expect_test "multi-argument prim partial applications constrain later \
   [%expect
     {|
     ----
-    val bad_ptr : unit @ _ -> ptr[(int @ _ -> string @ 'm2) @@ 'm1] @ 'm0 with gc <= 'm1 and nonportable gc <= 'm2 and nonportable gc <= 'm0
+    val bad_ptr : unit @ _ -> ptr[(int @ _ -> string @ 'm0) @@ 'm1] @ 'm2 with nonportable gc <= 'm0 and gc <= 'm1 and nonportable gc <= 'm2
     t.stag:2:17-35 Partial_application in bad_ptr: heap
     t.stag:2:17-35 Partial_application in bad_ptr: heap
     t.stag:3:2-16 Pointer in bad_ptr: heap

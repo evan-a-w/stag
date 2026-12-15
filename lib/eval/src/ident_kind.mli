@@ -22,6 +22,7 @@ module Decl_path_kind : sig
   type t =
     | Lower
     | Upper
+    | Module
   [@@deriving sexp_of]
 
   val describe : t -> string

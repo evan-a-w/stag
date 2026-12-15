@@ -49,6 +49,27 @@ let run (T ((module I), t)) ?viewpoint expr ~level ~reflect =
   |> Or_error.map ~f:(fun value -> Value.T ((module I.Value), value))
 ;;
 
+let apply_syntax
+  (T ((module I), t))
+  ?viewpoint
+  (fn : Value.t)
+  ~input_kind
+  ~input
+  ~output_kind
+  ~loc
+  ~reflect
+  =
+  let (Value.T ((module V), fn)) = fn in
+  match Type_equal.Id.same_witness I.Value.type_id V.type_id with
+  | Some T ->
+    I.apply_syntax t ?viewpoint fn ~input_kind ~input ~output_kind ~loc ~reflect
+  | None ->
+    Or_error.error_s
+      [%message
+        "Interpreter.apply_syntax: function value is from a different \
+         interpreter"]
+;;
+
 let run_expect_test (T ((module I), t)) test ~on_expect =
   I.run_expect_test t test ~on_expect
 ;;

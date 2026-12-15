@@ -905,3 +905,113 @@ let n = .~(let _ = R.y in .<1>.)|}
     end
     |}]
 ;;
+
+let%expect_test "a .stagi with include .~e calling prelude checks dependents \
+                 without the library's implementation"
+  =
+  check
+    [ "lib/stag", "(library (name lib))"
+    ; "lib/m.stag", {|let k = 7
+let add1 x = Int.add x 1|}
+    ; ( "lib/m.stagi"
+      , {|include .~(Stag.Sig.const_vals (Stag.Sig_item.Val {`name = "k"; `mut_ = false; `ty = Stag.Type_expr.con "int" []}))
+val add1 : int -> int @@ const
+|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; "bin/main.stag", {|let res = Lib.M.add1 Lib.M.k|}
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (lib/m.stag)
+    module Lib : sig
+      module M : sig
+        val k : int
+        val add1 : int -> int
+      end
+    end
+    module Main : sig
+      val res : int
+    end
+    (the same as the whole program)
+    |}]
+;;
+
+let%expect_test "a .stagi with include .~e calling a stubbed library function \
+                 triggers fallback"
+  =
+  check
+    [ "gen/stag", "(library (name gen))"
+    ; ( "gen/gen.stagi"
+      , {|module Ops : sig
+  val mk : unit -> list[Stag.Sig_item.t] @@ const
+end|}
+      )
+    ; ( "gen/ops.stag"
+      , {|let mk (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Val {`name = "x"; `mut_ = false; `ty = Stag.Type_expr.con "int" []}]|}
+      )
+    ; "lib/stag", "(library (name lib) (libraries gen))"
+    ; "lib/m.stagi", {|include .~(Gen.Ops.mk ())|}
+    ; "lib/m.stag", {|let x = 1|}
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; "bin/main.stag", {|let y = Lib.M.x|}
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (gen/ops.stag lib/m.stag)
+    File "lib/m.stagi", line 1, characters 11-21:
+    1 | include .~(Gen.Ops.mk ())
+                   ^^^^^^^^^^
+    Error: The value Gen.Ops.mk is used at compile time, but Gen is checked by its interface only, without its code
+    As the whole program:
+    module Gen : sig
+      module Ops : sig
+        val mk : unit -> list[Stag.Module_type.Item.t]
+      end
+    end
+    module Lib : sig
+      module M : sig
+        val x : int
+      end
+    end
+    module Main : sig
+      val y : int
+    end
+    |}]
+;;
+
+let%expect_test "a .stagi with default %apply.Stag.Sig.const_vals checks \
+                 dependents without the library's implementation"
+  =
+  check
+    [ "lib/stag", "(library (name lib))"
+    ; "lib/m.stag", {|let k = 7
+let add1 x = Int.add x 1|}
+    ; ( "lib/m.stagi"
+      , {|default %apply.Stag.Sig.const_vals
+val k : int
+val add1 : int -> int
+|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; "bin/main.stag", {|let res = Lib.M.add1 Lib.M.k|}
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (lib/m.stag)
+    module Lib : sig
+      module M : sig
+        val k : int
+        val add1 : int -> int
+      end
+    end
+    module Main : sig
+      val res : int
+    end
+    (the same as the whole program)
+    |}]
+;;

@@ -173,6 +173,7 @@ let validate_ty (ctx : Context.t) ty =
   | Stag.Type_expr.Variant r -> check_row r
   | Stag.Type_expr.Modality *(t, _) -> validate_ty ctx t
   | Stag.Type_expr.Arrow *(_, _)
+  | Stag.Type_expr.Curried_arrow *(_, _, _)
   | Stag.Type_expr.Implicit_arrow *(_, _, _) ->
     raise (failure ctx.generator "functions have no sexp conversion")
   | Stag.Type_expr.Code *(_) ->
@@ -187,7 +188,9 @@ let validate_ty (ctx : Context.t) ty =
   | Stag.Type_expr.Splice _
   | Stag.Type_expr.Moded _
   | Stag.Type_expr.Write_mode _
-  | Stag.Type_expr.Constrained _ ->
+  | Stag.Type_expr.Constrained _
+  | Stag.Type_expr.Bounded _
+  | Stag.Type_expr.Package _ ->
     raise (failure ctx.generator "unsupported type")
 
 (* Collects unique free type variable names in [ty] in order of appearance. *)

@@ -306,10 +306,10 @@ let print_hover t file ~line ~character =
      | _ -> print_endline "unexpected hover")
 ;;
 
-let print_definition t file ~line ~character =
+let print_locations t method_ ~none file ~line ~character =
   printf "%d:%d " line character;
-  match position_request t "textDocument/definition" file ~line ~character with
-  | None | Some `Null -> print_endline "no definition"
+  match position_request t method_ file ~line ~character with
+  | None | Some `Null -> print_endline none
   | Some (`List locations) ->
     List.iter locations ~f:(fun json ->
       let { Lsp_types.Location.uri; range } =
@@ -320,4 +320,24 @@ let print_definition t file ~line ~character =
         (relativize t (Lsp.Uri.to_string uri))
         (print_range range))
   | Some json -> print_json t json
+;;
+
+let print_definition t file ~line ~character =
+  print_locations
+    t
+    "textDocument/definition"
+    ~none:"no definition"
+    file
+    ~line
+    ~character
+;;
+
+let print_declaration t file ~line ~character =
+  print_locations
+    t
+    "textDocument/declaration"
+    ~none:"no declaration"
+    file
+    ~line
+    ~character
 ;;

@@ -2,6 +2,14 @@ open! Import
 open Syntax
 module Namespace = Namespace
 
+module Default_macro_state = struct
+  type t =
+    | Pending
+    | Forcing
+    | Done of Interpreter.Value.t
+    | Failed of Error_sink.Reported.t
+end
+
 (* Members are named per namespace, and modules too. *)
 module Member_kind = struct
   type t =
@@ -75,6 +83,8 @@ type module_ =
   ; mutable instance : instance option
   ; mutable declared : declared option
   ; mutable compiled_seal : Compiled_sig.t option
+  ; macro_depth : int
+  ; macro_step : int list
   }
 
 and implicit_module_info =
@@ -181,11 +191,52 @@ and entry =
       }
   | Included of splice
 
+and default_macro =
+  { macro : Macro.t
+  ; loc : Loc.t
+  ; scope : t
+  ; step : int list
+  ; mutable state : Default_macro_state.t
+  }
+
+and splice_kind =
+  | Expr_splice of
+      { expr : Expr.t
+      ; defaults : default_macro list
+      ; depth : int
+      }
+  | Macro_apply of
+      { macro : Macro.t
+      ; item : Toplevel.t
+      ; defaults : default_macro list
+      ; depth : int
+      }
+  | Macro_include_apply of
+      { macro : Macro.t
+      ; items : Toplevel.t list
+      ; defaults : default_macro list
+      ; depth : int
+      }
+  | Macro_default_eval of default_macro
+  | Macro_default_apply of
+      { default : default_macro
+      ; rest_defaults : default_macro list
+      ; items : Toplevel.t list
+      ; depth : int
+      }
+  | Macro_apply_rest of
+      { macros : (Macro.t * Loc.t) list
+      ; items : Toplevel.t list
+      ; defaults : default_macro list
+      ; depth : int
+      }
+
 and splice =
-  { expr : Expr.t
+  { kind : splice_kind
   ; toplevel : Toplevel.t
   ; loc : Loc.t
   ; scope : t (* Where it is written, at its position. *)
+  ; step : int list
   ; into : into
   ; mutable state : state
   }
@@ -275,7 +326,59 @@ and application =
 module Splice = struct
   type nonrec t = splice
 
-  let expr (t : t) = t.expr
+  module Default_macro = struct
+    type t = default_macro
+
+    type state = Default_macro_state.t =
+      | Pending
+      | Forcing
+      | Done of Interpreter.Value.t
+      | Failed of Error_sink.Reported.t
+
+    let macro (t : t) = t.macro
+    let loc (t : t) = t.loc
+    let scope (t : t) = t.scope
+    let step (t : t) = t.step
+    let state (t : t) = t.state
+    let set_state (t : t) state = t.state <- state
+  end
+
+  module Kind = struct
+    type t = splice_kind =
+      | Expr_splice of
+          { expr : Expr.t
+          ; defaults : Default_macro.t list
+          ; depth : int
+          }
+      | Macro_apply of
+          { macro : Macro.t
+          ; item : Toplevel.t
+          ; defaults : Default_macro.t list
+          ; depth : int
+          }
+      | Macro_include_apply of
+          { macro : Macro.t
+          ; items : Toplevel.t list
+          ; defaults : Default_macro.t list
+          ; depth : int
+          }
+      | Macro_default_eval of Default_macro.t
+      | Macro_default_apply of
+          { default : Default_macro.t
+          ; rest_defaults : Default_macro.t list
+          ; items : Toplevel.t list
+          ; depth : int
+          }
+      | Macro_apply_rest of
+          { macros : (Macro.t * Loc.t) list
+          ; items : Toplevel.t list
+          ; defaults : Default_macro.t list
+          ; depth : int
+          }
+  end
+
+  let kind (t : t) = t.kind
+  let step (t : t) = t.step
   let toplevel (t : t) = t.toplevel
   let loc (t : t) = t.loc
   let module_ (t : t) = t.scope
@@ -527,7 +630,18 @@ let enter_segment ?viewer t segment =
 
 let enter ?viewer t name = enter_segment ?viewer t (Name name)
 
-let create ?alias ~path ~loc ~enclosing ~splice ~program ~warnings () =
+let create
+  ?alias
+  ?(macro_depth = 0)
+  ?(macro_step = [])
+  ~path
+  ~loc
+  ~enclosing
+  ~splice
+  ~program
+  ~warnings
+  ()
+  =
   { members = Member.Table.create ()
   ; modules = Module_path.Segment.Table.create ()
   ; entries = Queue.create ()
@@ -547,6 +661,8 @@ let create ?alias ~path ~loc ~enclosing ~splice ~program ~warnings () =
   ; instance = None
   ; declared = None
   ; compiled_seal = None
+  ; macro_depth
+  ; macro_step
   }
 ;;
 
@@ -670,35 +786,124 @@ let rec members (toplevel : Toplevel.t) : (Member.t * Name.t) list =
            in
            Some ((Member_kind.Module, arg_name.txt), arg_name))
      | Implicit_struct _ | Implicit_alias _ -> [])
-  | Expect_test _ | Bench _ | Include _ | Attribute _ -> []
+  | Expect_test _
+  | Bench _
+  | Include _
+  | Attribute _
+  | Apply _
+  | Include_apply _
+  | Default_apply _
+  | Apply_rest _ -> []
 ;;
 
-(* [toplevels] but those whose names, or type parameters, are taken by those
-   before them or by [taken], the members of the module [path] they are added
-   to, and with types' constructors and fields so taken left out, each reported. *)
-let rec unique_among ~path taken toplevels ~report =
-  List.filter_map toplevels ~f:(fun (written : Toplevel.t) ->
-    let error ~loc kind =
-      report (Typecheck_error.create ~loc kind);
-      None
+(* Checks [written]'s type/functor parameters and member uniqueness against
+   [is_taken], reporting violations via [report] and returning the filtered
+   toplevel (dropping duplicate constructors/fields on [Type] or duplicate
+   parameters on [Functor]/[Implicit_module]), or [None] if the item itself
+   should be dropped. *)
+let filter_written ~path ~is_taken ~report (written : Toplevel.t)
+  : Toplevel.t option
+  =
+  let error ~loc kind =
+    report (Typecheck_error.create ~loc kind);
+    None
+  in
+  let toplevel, _ = Toplevel.unattributed written in
+  let params_unique =
+    match toplevel.txt with
+    | Type decl ->
+      let type_name =
+        Canonical_name.to_string (member_string path decl.name.txt)
+      in
+      (match
+         Option.first_some
+           (Type_decl_check.abstract_unsized ~type_name decl)
+           (Type_decl_check.duplicate_param ~type_name decl)
+       with
+       | Some err ->
+         report err;
+         None
+       | None -> Some ())
+    | Let _
+    | Let_nonrec _
+    | Let_mut _
+    | Exception _
+    | External _
+    | Malformed_exception _
+    | Module _
+    | Sealed_module _
+    | Module_alias _
+    | Module_type _
+    | Module_splice _
+    | Functor _
+    | Module_apply _
+    | Expect_test _
+    | Bench _
+    | Include _
+    | Attributed _
+    | Attribute _
+    | Apply _
+    | Include_apply _
+    | Default_apply _
+    | Apply_rest _ -> Some ()
+    | Implicit_module { name; type_params; _ } ->
+      let seen = String.Hash_set.create () in
+      let dup =
+        List.find_map
+          type_params
+          ~f:(fun (param : Type_decl.Param.t Located.t) ->
+            let pname = Type_decl.Param.name param.txt in
+            if Hash_set.strict_add seen pname
+               |> Hash_set.Ok_or_duplicate.is_duplicate
+            then
+              Some
+                (Typecheck_error.create
+                   ~loc:param.loc
+                   (Duplicate_type_parameter
+                      { type_name = name.txt; param = pname }))
+            else None)
+      in
+      (match dup with
+       | Some err ->
+         report err;
+         None
+       | None -> Some ())
+  in
+  let%bind.Option () = params_unique in
+  let added = Member.Hash_set.create () in
+  let duplicates =
+    List.filter (members toplevel) ~f:(fun (member, _) ->
+      is_taken member
+      || Hash_set.strict_add added member
+         |> Hash_set.Ok_or_duplicate.is_duplicate)
+  in
+  let report_duplicate ((kind, name), (at : Name.t)) =
+    error ~loc:at.loc (Member_kind.duplicate kind (member_string path name))
+  in
+  match duplicates, toplevel.txt with
+  | ((_, (at : Name.t)) as duplicate) :: _, _
+    when phys_equal at (snd (List.hd_exn (members toplevel))) ->
+    report_duplicate duplicate
+  | _ :: _, Type decl ->
+    (* Kept without its duplicate constructors or fields. *)
+    List.iter duplicates ~f:(fun duplicate ->
+      ignore (report_duplicate duplicate : unit option));
+    let kept (name, _) =
+      not (List.exists duplicates ~f:(fun (_, at) -> phys_equal at name))
     in
-    let toplevel, _ = Toplevel.unattributed written in
-    let params_unique =
-      match toplevel.txt with
-      | Type decl ->
-        let type_name =
-          Canonical_name.to_string (member_string path decl.name.txt)
-        in
-        (match
-           Option.first_some
-             (Type_decl_check.abstract_unsized ~type_name decl)
-             (Type_decl_check.duplicate_param ~type_name decl)
-         with
-         | Some err ->
-           report err;
-           None
-         | None -> Some ())
-      | Let _
+    let rec kept_kind : Type_decl.Kind.t -> Type_decl.Kind.t = function
+      | Variant constructors -> Variant (List.filter constructors ~f:kept)
+      | Record fields -> Record (List.filter fields ~f:kept)
+      | Malformed kind -> Malformed (kept_kind kind)
+      | (Alias _ | Abstract | Abstract_unsized | Splice _) as kind -> kind
+    in
+    Some
+      (Toplevel.map_unattributed written ~f:(fun toplevel ->
+         { toplevel with
+           txt = Toplevel.Type { decl with kind = kept_kind decl.kind }
+         }))
+  | ( _ :: _
+    , ( Let _
       | Let_nonrec _
       | Let_mut _
       | Exception _
@@ -711,266 +916,90 @@ let rec unique_among ~path taken toplevels ~report =
       | Module_splice _
       | Functor _
       | Module_apply _
+      | Implicit_module _
       | Expect_test _
       | Bench _
       | Include _
       | Attributed _
-      | Attribute _ -> Some ()
-      | Implicit_module { name; type_params; _ } ->
-        let seen = String.Hash_set.create () in
-        let dup =
-          List.find_map
-            type_params
-            ~f:(fun (param : Type_decl.Param.t Located.t) ->
-              let pname = Type_decl.Param.name param.txt in
-              if Hash_set.strict_add seen pname
-                 |> Hash_set.Ok_or_duplicate.is_duplicate
-              then
-                Some
-                  (Typecheck_error.create
-                     ~loc:param.loc
-                     (Duplicate_type_parameter
-                        { type_name = name.txt; param = pname }))
-              else None)
-        in
-        (match dup with
-         | Some err ->
-           report err;
-           None
-         | None -> Some ())
+      | Attribute _
+      | Apply _
+      | Include_apply _
+      | Default_apply _
+      | Apply_rest _ ) ) ->
+    (* Their only member, if any, is their name. *)
+    assert false
+  | [], _ ->
+    let dedup_module_params sub_name params =
+      let seen = String.Hash_set.create () in
+      List.filter params ~f:(fun ((param : Name.t), _) ->
+        if Hash_set.strict_add seen param.txt
+           |> Hash_set.Ok_or_duplicate.is_duplicate
+        then (
+          ignore
+            (error
+               ~loc:param.loc
+               (Member_kind.duplicate
+                  Module
+                  (member_string
+                     (Module_path.child path (Name sub_name))
+                     param.txt))
+             : unit option);
+          false)
+        else true)
     in
-    let%bind.Option () = params_unique in
-    let added = Member.Hash_set.create () in
-    let duplicates =
-      List.filter (members toplevel) ~f:(fun (member, _) ->
-        Hash_set.mem taken member
-        || Hash_set.strict_add added member
-           |> Hash_set.Ok_or_duplicate.is_duplicate)
-    in
-    let report_duplicate ((kind, name), (at : Name.t)) =
-      error ~loc:at.loc (Member_kind.duplicate kind (member_string path name))
-    in
-    match duplicates, toplevel.txt with
-    | ((_, (at : Name.t)) as duplicate) :: _, _
-      when phys_equal at (snd (List.hd_exn (members toplevel))) ->
-      report_duplicate duplicate
-    | _ :: _, Type decl ->
-      (* Kept without its duplicate constructors or fields. *)
-      List.iter duplicates ~f:(fun duplicate ->
-        ignore (report_duplicate duplicate : unit option));
-      Hash_set.iter added ~f:(Hash_set.add taken);
-      let kept (name, _) =
-        not (List.exists duplicates ~f:(fun (_, at) -> phys_equal at name))
-      in
-      let rec kept_kind : Type_decl.Kind.t -> Type_decl.Kind.t = function
-        | Variant constructors -> Variant (List.filter constructors ~f:kept)
-        | Record fields -> Record (List.filter fields ~f:kept)
-        | Malformed kind -> Malformed (kept_kind kind)
-        | (Alias _ | Abstract | Abstract_unsized | Splice _) as kind -> kind
-      in
-      Some
-        (Toplevel.map_unattributed written ~f:(fun toplevel ->
+    Some
+      (Toplevel.map_unattributed written ~f:(fun toplevel ->
+         match toplevel.txt with
+         | Functor { name; params; result; body } ->
            { toplevel with
-             txt = Toplevel.Type { decl with kind = kept_kind decl.kind }
-           }))
-    | ( _ :: _
-      , ( Let _
-        | Let_nonrec _
-        | Let_mut _
-        | Exception _
-        | External _
-        | Malformed_exception _
-        | Module _
-        | Sealed_module _
-        | Module_alias _
-        | Module_type _
-        | Module_splice _
-        | Functor _
-        | Module_apply _
-        | Implicit_module _
-        | Expect_test _
-        | Bench _
-        | Include _
-        | Attributed _
-        | Attribute _ ) ) ->
-      (* Their only member, if any, is their name. *)
-      assert false
-    | [], _ ->
-      Hash_set.iter added ~f:(Hash_set.add taken);
-      Some
-        (Toplevel.map_unattributed written ~f:(fun toplevel ->
-           match toplevel.txt with
-           | Module (name, toplevels) ->
-             { toplevel with
-               txt =
-                 Toplevel.Module
-                   ( name
-                   , unique_among
-                       ~path:(Module_path.child path (Name name.txt))
-                       (Member.Hash_set.create ())
-                       toplevels
-                       ~report )
-             }
-           | Sealed_module (_, _, Interface_stub) -> toplevel
-           | Sealed_module (name, mty, Struct toplevels) ->
-             { toplevel with
-               txt =
-                 Toplevel.Sealed_module
-                   ( name
-                   , mty
-                   , Struct
-                       (unique_among
-                          ~path:(Module_path.child path (Name name.txt))
-                          (Member.Hash_set.create ())
-                          toplevels
-                          ~report) )
-             }
-           | Functor { name; params; result; body } ->
-             let params =
-               List.filter params ~f:(fun ((param : Name.t), _) ->
-                 match
-                   List.find params ~f:(fun ((other : Name.t), _) ->
-                     String.equal other.txt param.txt)
-                 with
-                 | Some (first, _) when not (phys_equal first param) ->
-                   ignore
-                     (error
-                        ~loc:param.loc
-                        (Member_kind.duplicate
-                           Module
-                           (member_string
-                              (Module_path.child path (Name name.txt))
-                              param.txt))
-                      : unit option);
-                   false
-                 | Some _ | None -> true)
-             in
-             { toplevel with
-               txt =
-                 Toplevel.Functor
-                   { name
-                   ; params
-                   ; result
-                   ; body =
-                       unique_among
-                         ~path:(Module_path.child path (Name name.txt))
-                         (Member.Hash_set.of_list
-                            (List.map params ~f:(fun ((param : Name.t), _) ->
-                               Member_kind.Module, param.txt)))
-                         body
-                         ~report
-                   }
-             }
-           | Module_apply { name; mty; functor_; args } ->
-             { toplevel with
-               txt =
-                 Toplevel.Module_apply
-                   { name
-                   ; mty
-                   ; functor_
-                   ; args =
-                       List.mapi args ~f:(fun i (arg : Module_arg.t) ->
-                         match arg with
-                         | Arg_path _ -> arg
-                         | Arg_struct toplevels ->
-                           Arg_struct
-                             { toplevels with
-                               txt =
-                                 unique_among
-                                   ~path:
-                                     (Module_path.child
-                                        path
-                                        (Struct_arg (name.txt, i)))
-                                   (Member.Hash_set.create ())
-                                   toplevels.txt
-                                   ~report
-                             })
-                   }
-             }
-           | Implicit_module { name; type_params; implicit_params; mty; rhs } ->
-             let implicit_params =
-               List.filter implicit_params ~f:(fun ((param : Name.t), _) ->
-                 match
-                   List.find implicit_params ~f:(fun ((other : Name.t), _) ->
-                     String.equal other.txt param.txt)
-                 with
-                 | Some (first, _) when not (phys_equal first param) ->
-                   ignore
-                     (error
-                        ~loc:param.loc
-                        (Member_kind.duplicate
-                           Module
-                           (member_string
-                              (Module_path.child path (Name name.txt))
-                              param.txt))
-                      : unit option);
-                   false
-                 | Some _ | None -> true)
-             in
-             let rhs : Implicit_module_rhs.t =
-               match rhs with
-               | Implicit_struct body ->
-                 Implicit_struct
-                   (unique_among
-                      ~path:(Module_path.child path (Name name.txt))
-                      (Member.Hash_set.of_list
-                         (List.map
-                            implicit_params
-                            ~f:(fun ((param : Name.t), _) ->
-                              Member_kind.Module, param.txt)))
-                      body
-                      ~report)
-               | Implicit_alias _ as rhs -> rhs
-               | Implicit_apply { functor_; args } ->
-                 Implicit_apply
-                   { functor_
-                   ; args =
-                       List.mapi args ~f:(fun i (arg : Module_arg.t) ->
-                         match arg with
-                         | Arg_path _ -> arg
-                         | Arg_struct toplevels ->
-                           Arg_struct
-                             { toplevels with
-                               txt =
-                                 unique_among
-                                   ~path:
-                                     (Module_path.child
-                                        path
-                                        (Struct_arg (name.txt, i)))
-                                   (Member.Hash_set.create ())
-                                   toplevels.txt
-                                   ~report
-                             })
-                   }
-             in
-             { toplevel with
-               txt =
-                 Toplevel.Implicit_module
-                   { name; type_params; implicit_params; mty; rhs }
-             }
-           | Let _
-           | Let_nonrec _
-           | Let_mut _
-           | Type _
-           | Exception _
-           | External _
-           | Malformed_exception _
-           | Module_alias _
-           | Module_type _
-           | Module_splice _
-           | Expect_test _
-           | Bench _
-           | Include _
-           | Attributed _
-           | Attribute _ -> toplevel)))
+             txt =
+               Toplevel.Functor
+                 { name
+                 ; params = dedup_module_params name.txt params
+                 ; result
+                 ; body
+                 }
+           }
+         | Implicit_module { name; type_params; implicit_params; mty; rhs } ->
+           { toplevel with
+             txt =
+               Toplevel.Implicit_module
+                 { name
+                 ; type_params
+                 ; implicit_params =
+                     dedup_module_params name.txt implicit_params
+                 ; mty
+                 ; rhs
+                 }
+           }
+         | Let _
+         | Let_nonrec _
+         | Let_mut _
+         | Type _
+         | Exception _
+         | External _
+         | Malformed_exception _
+         | Module _
+         | Sealed_module _
+         | Module_alias _
+         | Module_type _
+         | Module_splice _
+         | Module_apply _
+         | Expect_test _
+         | Bench _
+         | Include _
+         | Attributed _
+         | Attribute _
+         | Apply _
+         | Include_apply _
+         | Default_apply _
+         | Apply_rest _ -> toplevel))
 ;;
 
-let unique module_ toplevels ~report =
-  unique_among
-    ~path:module_.path
-    (Member.Hash_set.of_list (Hashtbl.keys module_.members))
-    toplevels
-    ~report
+let rec in_instance_module (module_ : module_) =
+  Option.is_some module_.instance
+  || Option.exists module_.enclosing ~f:(fun enclosing ->
+    in_instance_module enclosing.module_)
 ;;
 
 (* [scope], for the signature of its module [name]: as in OCaml, a module isn't
@@ -984,6 +1013,8 @@ let submodule
   ?program
   ?add
   ?(segment : Module_path.segment option)
+  ?(macro_depth = 0)
+  ?(macro_step = [])
   (scope : t)
   (name : Name.t)
   ~splice
@@ -992,6 +1023,8 @@ let submodule
   let module_ =
     create
       ?alias
+      ~macro_depth
+      ~macro_step
       ~path:(Module_path.child scope.module_.path segment)
       ~loc:name.loc
       ~enclosing:(Some scope)
@@ -1038,20 +1071,57 @@ let applied (path : Decl_path.t) args : Decl_path.t =
    declarations return, which may name any of them. *)
 let rec register
   ?(before_checks = Fn.id)
+  ?(depth = 0)
+  ?(step = [])
+  ?(outer_defaults = [])
+  ?report
   module_
   toplevels
   ~parent
   ~generated_by
   =
+  let report =
+    Option.value report ~default:(fun error ->
+      ignore (module_.program.report error : Error_sink.Reported.t))
+  in
   let declarations = Queue.create () in
-  register_into ~declarations module_ toplevels ~parent ~generated_by;
+  register_into
+    ~declarations
+    ~depth
+    ~step
+    ~outer_defaults
+    ~report
+    module_
+    toplevels
+    ~parent
+    ~generated_by;
   let checks =
     Queue.to_list declarations |> List.map ~f:(fun declare -> declare ())
   in
   before_checks ();
   List.iter checks ~f:(fun check -> check ())
 
-and register_into ~declarations module_ toplevels ~parent ~generated_by =
+and register_into
+  ~declarations
+  ?(depth = 0)
+  ?(step = [])
+  ?(outer_defaults = [])
+  ~report
+  module_
+  toplevels
+  ~parent
+  ~generated_by
+  =
+  let report_for_module error =
+    if not (in_instance_module module_) then report error
+  in
+  let is_taken (member : Member.t) =
+    Hashtbl.mem module_.members member
+    ||
+    match member, module_.instance with
+    | (Module, name), Some inst -> Hashtbl.mem inst.params name
+    | _ -> false
+  in
   let prefix, into, warnings =
     match parent with
     | None -> [], module_.entries, module_.warnings
@@ -1062,35 +1132,461 @@ and register_into ~declarations module_ toplevels ~parent ~generated_by =
         } -> prefix, into, warnings
     | Some _ -> raise_s [%message "Module_scope.register: not an include"]
   in
-  ignore
-    (List.fold toplevels ~init:warnings ~f:(fun warnings written ->
-       let toplevel, attributes = Toplevel.unattributed written in
-       let scope =
-         { module_
-         ; position = At (prefix @ [ Queue.length into ])
-         ; warnings = Attribute.apply_warnings attributes warnings
-         ; hidden = None
-         ; layer = None
-         ; hooks = None
-         }
-       in
-       let splice (expr : Expr.t) ~expansion ~into =
+  let enqueue_include_splice ~kind ~toplevel ~loc ~scope ~step =
+    let splice =
+      { kind
+      ; toplevel
+      ; loc
+      ; scope
+      ; step
+      ; into = Into_include (Queue.create ())
+      ; state = Pending
+      }
+    in
+    Queue.enqueue into (Included splice);
+    Queue.enqueue module_.includes splice
+  in
+  let is_plain_default_item (written : Toplevel.t) =
+    let tl, attrs = Toplevel.unattributed written in
+    let has_warning_attr =
+      List.exists attrs ~f:(fun a -> Option.is_some (Attribute.warning_spec a))
+    in
+    if has_warning_attr
+    then false
+    else (
+      match tl.txt with
+      | Attribute _
+      | Default_apply _
+      | Apply_rest _
+      | Apply _
+      | Include_apply _
+      | Include _ -> false
+      | _ -> true)
+  in
+  let rec collect_apply_rest acc = function
+    | written :: rest ->
+      let tl, _ = Toplevel.unattributed written in
+      (match tl.txt with
+       | Apply_rest m -> collect_apply_rest ((m, written.loc) :: acc) rest
+       | _ -> List.rev acc, written :: rest)
+    | [] -> List.rev acc, []
+  in
+  let rec collect_plain_batch acc = function
+    | written :: rest when is_plain_default_item written ->
+      collect_plain_batch (written :: acc) rest
+    | rest -> List.rev acc, rest
+  in
+  let register_written ~scope ~written ~next_step =
+    match
+      filter_written
+        ~path:module_.path
+        ~is_taken
+        ~report:report_for_module
+        written
+    with
+    | None -> ()
+    | Some written ->
+      let toplevel, attributes = Toplevel.unattributed written in
+      let splice (expr : Expr.t) ~expansion ~into =
+        let loc =
+          match expansion with
+          | None -> toplevel.loc
+          | Some _ -> { toplevel.loc with stop = expr.loc.stop }
+        in
+        { kind = Expr_splice { expr; defaults = []; depth }
+        ; toplevel
+        ; loc
+        ; scope
+        ; step = next_step
+        ; into
+        ; state = Pending
+        }
+      in
+      Queue.enqueue into (Written { toplevel = written; scope; generated_by });
+      List.iter (members toplevel) ~f:(fun (member, _) ->
+        Hashtbl.add_exn module_.members ~key:member ~data:parent);
+      (match toplevel.txt with
+       | Module (name, toplevels) ->
+         let module_ =
+           submodule
+             ~macro_depth:depth
+             ~macro_step:next_step
+             scope
+             name
+             ~splice:None
+         in
+         register_into
+           ~declarations
+           ~depth
+           ~step:next_step
+           ~report
+           module_
+           toplevels
+           ~parent:None
+           ~generated_by
+       | Sealed_module (name, mty, body) ->
+         let module_ =
+           submodule
+             ~macro_depth:depth
+             ~macro_step:next_step
+             scope
+             name
+             ~splice:None
+         in
+         module_.seal <- Some (Written_seal (mty, unrecursive scope name));
+         (match body with
+          | Struct toplevels ->
+            register_into
+              ~declarations
+              ~depth
+              ~step:next_step
+              ~report
+              module_
+              toplevels
+              ~parent:None
+              ~generated_by
+          | Interface_stub ->
+            module_.declared <- Some { kind = Interface; populated = false })
+       | Module_alias (name, mty, target) ->
+         let module_ =
+           submodule
+             scope
+             name
+             ~splice:None
+             ~alias:
+               { target
+               ; from = scope
+               ; state = Unresolved
+               ; viewed = false
+               ; implied = Unknown
+               ; through = []
+               ; through_views = []
+               ; through_params = Module_path.Set.empty
+               }
+         in
+         module_.seal
+         <- Option.map mty ~f:(fun mty ->
+              Written_seal (mty, unrecursive scope name))
+       | Functor { name; params; result; body } ->
+         functor_module
+           ~declarations
+           ~depth
+           ~step:next_step
+           ~report
+           scope
+           name
+           ~params
+           ~result
+           ~body
+           ~generated_by
+       | Module_apply { name; mty; functor_ = target; args } ->
+         let args =
+           List.mapi args ~f:(fun i (arg : Module_arg.t) ->
+             match arg with
+             | Arg_path path -> path.txt
+             | Arg_struct toplevels ->
+               let arg_step = if depth = 0 then [] else i :: next_step in
+               let module_ =
+                 submodule
+                   ~macro_depth:depth
+                   ~macro_step:arg_step
+                   scope
+                   name
+                   ~segment:(Struct_arg (name.txt, i))
+                   ~splice:None
+               in
+               register_into
+                 ~declarations
+                 ~depth
+                 ~step:arg_step
+                 ~report
+                 module_
+                 toplevels.txt
+                 ~parent:None
+                 ~generated_by;
+               Decl_path.Resolved_module module_.path)
+         in
+         let module_ =
+           submodule
+             scope
+             name
+             ~splice:None
+             ~alias:
+               { target = { target with txt = applied target.txt args }
+               ; from = scope
+               ; state = Unresolved
+               ; viewed = false
+               ; implied = Unknown
+               ; through = []
+               ; through_views = []
+               ; through_params = Module_path.Set.empty
+               }
+         in
+         module_.seal
+         <- Option.map mty ~f:(fun mty ->
+              Written_seal (mty, unrecursive scope name))
+       | Module_type (name, mty) ->
+         (* As in OCaml, a module type isn't recursive: its own name in it is
+            the enclosing modules'. *)
+         Hashtbl.set
+           module_.module_types
+           ~key:name.txt
+           ~data:
+             ( name.loc
+             , mty
+             , { scope with hidden = Some (Member Module_type, name.txt) } )
+       | Module_splice (name, expr, expansion) ->
+         ignore
+           (submodule
+              ~macro_depth:depth
+              ~macro_step:next_step
+              scope
+              name
+              ~splice:
+                (Some (splice expr ~expansion ~into:(Into_module name.txt)))
+            : module_)
+       | Type ({ kind = Splice e; _ } as decl) ->
+         let splice =
+           { kind = Expr_splice { expr = e.txt; defaults = []; depth }
+           ; toplevel
+           ; loc = e.loc
+           ; scope
+           ; step = next_step
+           ; into = Into_type decl
+           ; state = Pending
+           }
+         in
+         Hashtbl.add_exn module_.definitions ~key:decl.name.txt ~data:splice;
+         Queue.enqueue module_.includes splice
+       | Implicit_module { name; type_params; implicit_params; mty; rhs } ->
+         let info : implicit_module_info =
+           { type_params
+           ; fallback =
+               List.exists attributes ~f:(fun a ->
+                 String.equal a.name.txt "implicit.fallback")
+           ; implicit_params
+           ; mty
+           ; rhs = Some rhs
+           ; compiled_item = None
+           ; decl_scope = unrecursive scope name
+           }
+         in
+         let register_params sub =
+           if not (List.is_empty implicit_params)
+           then (
+             register_into
+               ~declarations
+               ~depth
+               ~step:next_step
+               ~report
+               sub
+               (List.map implicit_params ~f:param_toplevel)
+               ~parent:None
+               ~generated_by;
+             List.iter implicit_params ~f:(fun (param, _) ->
+               (Hashtbl.find_exn sub.modules (Name param.txt)).declared
+               <- Some { kind = Param; populated = false }))
+         in
+         let sub =
+           submodule
+             ~macro_depth:depth
+             ~macro_step:next_step
+             scope
+             name
+             ~splice:None
+         in
+         sub.implicit_module <- Some info;
+         sub.seal
+         <- Option.map mty ~f:(fun mty ->
+              Written_seal (mty, unrecursive scope name));
+         register_params sub;
+         (match rhs with
+          | Implicit_struct body ->
+            register_into
+              ~declarations
+              ~depth
+              ~step:next_step
+              ~report
+              sub
+              body
+              ~parent:None
+              ~generated_by
+          | Implicit_alias target ->
+            let from =
+              if List.is_empty implicit_params
+              then scope
+              else
+                { (at_end ~viewer:scope.module_.program sub) with
+                  hidden = Some (Module, name.txt)
+                }
+            in
+            sub.alias
+            <- Some
+                 { target
+                 ; from
+                 ; state = Unresolved
+                 ; viewed = false
+                 ; implied = Unknown
+                 ; through = []
+                 ; through_views = []
+                 ; through_params = Module_path.Set.empty
+                 }
+          | Implicit_apply { functor_ = target; args } ->
+            let args =
+              List.mapi args ~f:(fun i (arg : Module_arg.t) ->
+                match arg with
+                | Arg_path path -> path.txt
+                | Arg_struct toplevels ->
+                  let arg_step = if depth = 0 then [] else i :: next_step in
+                  let arg_mod =
+                    submodule
+                      ~macro_depth:depth
+                      ~macro_step:arg_step
+                      scope
+                      name
+                      ~segment:(Struct_arg (name.txt, i))
+                      ~splice:None
+                  in
+                  register_into
+                    ~declarations
+                    ~depth
+                    ~step:arg_step
+                    ~report
+                    arg_mod
+                    toplevels.txt
+                    ~parent:None
+                    ~generated_by;
+                  Decl_path.Resolved_module arg_mod.path)
+            in
+            let from =
+              if List.is_empty implicit_params
+              then scope
+              else
+                { (at_end ~viewer:scope.module_.program sub) with
+                  hidden = Some (Module, name.txt)
+                }
+            in
+            sub.alias
+            <- Some
+                 { target = { target with txt = applied target.txt args }
+                 ; from
+                 ; state = Unresolved
+                 ; viewed = false
+                 ; implied = Unknown
+                 ; through = []
+                 ; through_views = []
+                 ; through_params = Module_path.Set.empty
+                 })
+       | Let _
+       | Let_nonrec _
+       | Let_mut _
+       | Type _
+       | Exception _
+       | External _
+       | Malformed_exception _
+       | Expect_test _
+       | Bench _
+       | Include _
+       | Attributed _
+       | Attribute _
+       | Apply _
+       | Include_apply _
+       | Default_apply _
+       | Apply_rest _ -> ());
+      (* Declared once its module is, which its signature's check needs. *)
+      Queue.enqueue declarations (fun () ->
+        module_.program.declare scope written ~generated_by)
+  in
+  let rec loop warnings local_default item_idx = function
+    | [] -> ()
+    | written :: tail ->
+      let toplevel, attributes = Toplevel.unattributed written in
+      let effective_defaults = Option.to_list local_default @ outer_defaults in
+      let next_step = if depth = 0 then [] else item_idx :: step in
+      let scope =
+        { module_
+        ; position = At (prefix @ [ Queue.length into ])
+        ; warnings = Attribute.apply_warnings attributes warnings
+        ; hidden = None
+        ; layer = None
+        ; hooks = None
+        }
+      in
+      (match toplevel.txt with
+       | Attribute attribute ->
+         let warnings = Attribute.apply_warnings [ attribute ] warnings in
+         loop warnings local_default (item_idx + 1) tail
+       | Default_apply macro ->
+         let dm : default_macro =
+           { macro
+           ; loc = written.loc
+           ; scope
+           ; step = next_step
+           ; state = Pending
+           }
+         in
+         enqueue_include_splice
+           ~kind:(Macro_default_eval dm)
+           ~toplevel:written
+           ~loc:written.loc
+           ~scope
+           ~step:next_step;
+         loop warnings (Some dm) (item_idx + 1) tail
+       | Apply_rest _ ->
+         let macros, remaining = collect_apply_rest [] (written :: tail) in
+         let loc = snd (List.hd_exn macros) in
+         enqueue_include_splice
+           ~kind:
+             (Macro_apply_rest
+                { macros
+                ; items = remaining
+                ; defaults = effective_defaults
+                ; depth
+                })
+           ~toplevel:written
+           ~loc
+           ~scope
+           ~step:next_step
+       | Apply (macro, inner) ->
+         let item =
+           List.fold attributes ~init:inner ~f:(fun acc attr ->
+             { acc with txt = Toplevel.Attributed (acc, attr) })
+         in
+         enqueue_include_splice
+           ~kind:
+             (Macro_apply { macro; item; defaults = effective_defaults; depth })
+           ~toplevel:written
+           ~loc:written.loc
+           ~scope
+           ~step:next_step;
+         loop warnings local_default (item_idx + 1) tail
+       | Include_apply (macro, block_items) ->
+         enqueue_include_splice
+           ~kind:
+             (Macro_include_apply
+                { macro
+                ; items = block_items
+                ; defaults = effective_defaults
+                ; depth
+                })
+           ~toplevel:written
+           ~loc:written.loc
+           ~scope
+           ~step:next_step;
+         loop warnings local_default (item_idx + 1) tail
+       | Include (expr, expansion) ->
          let loc =
            match expansion with
            | None -> toplevel.loc
            | Some _ -> { toplevel.loc with stop = expr.loc.stop }
          in
-         { expr; toplevel; loc; scope; into; state = Pending }
-       in
-       match toplevel.txt with
-       | Attribute attribute -> Attribute.apply_warnings [ attribute ] warnings
-       | Include (expr, expansion) ->
-         let splice =
-           splice expr ~expansion ~into:(Into_include (Queue.create ()))
-         in
-         Queue.enqueue into (Included splice);
-         Queue.enqueue module_.includes splice;
-         warnings
+         enqueue_include_splice
+           ~kind:(Expr_splice { expr; defaults = effective_defaults; depth })
+           ~toplevel
+           ~loc
+           ~scope
+           ~step:next_step;
+         loop warnings local_default (item_idx + 1) tail
        | Let _
        | Let_nonrec _
        | Let_mut _
@@ -1109,269 +1605,42 @@ and register_into ~declarations module_ toplevels ~parent ~generated_by =
        | Module_apply _
        | Implicit_module _
        | Attributed _ ->
-         Queue.enqueue
-           into
-           (Written { toplevel = written; scope; generated_by });
-         List.iter (members toplevel) ~f:(fun (member, _) ->
-           Hashtbl.add_exn module_.members ~key:member ~data:parent);
-         (match toplevel.txt with
-          | Module (name, toplevels) ->
-            let module_ = submodule scope name ~splice:None in
-            register_into
-              ~declarations
-              module_
-              toplevels
-              ~parent:None
-              ~generated_by
-          | Sealed_module (name, mty, body) ->
-            let module_ = submodule scope name ~splice:None in
-            module_.seal <- Some (Written_seal (mty, unrecursive scope name));
-            (match body with
-             | Struct toplevels ->
-               register_into
-                 ~declarations
-                 module_
-                 toplevels
-                 ~parent:None
-                 ~generated_by
-             | Interface_stub ->
-               module_.declared <- Some { kind = Interface; populated = false })
-          | Module_alias (name, mty, target) ->
-            let module_ =
-              submodule
-                scope
-                name
-                ~splice:None
-                ~alias:
-                  { target
-                  ; from = scope
-                  ; state = Unresolved
-                  ; viewed = false
-                  ; implied = Unknown
-                  ; through = []
-                  ; through_views = []
-                  ; through_params = Module_path.Set.empty
-                  }
+         (match effective_defaults with
+          | default :: rest_defaults ->
+            let batch, remaining =
+              if is_plain_default_item written
+              then collect_plain_batch [ written ] tail
+              else [ written ], tail
             in
-            module_.seal
-            <- Option.map mty ~f:(fun mty ->
-                 Written_seal (mty, unrecursive scope name))
-          | Functor { name; params; result; body } ->
-            functor_module
-              ~declarations
-              scope
-              name
-              ~params
-              ~result
-              ~body
-              ~generated_by
-          | Module_apply { name; mty; functor_ = target; args } ->
-            let args =
-              List.mapi args ~f:(fun i (arg : Module_arg.t) ->
-                match arg with
-                | Arg_path path -> path.txt
-                | Arg_struct toplevels ->
-                  let module_ =
-                    submodule
-                      scope
-                      name
-                      ~segment:(Struct_arg (name.txt, i))
-                      ~splice:None
-                  in
-                  register_into
-                    ~declarations
-                    module_
-                    toplevels.txt
-                    ~parent:None
-                    ~generated_by;
-                  Decl_path.Resolved_module module_.path)
-            in
-            let module_ =
-              submodule
-                scope
-                name
-                ~splice:None
-                ~alias:
-                  { target = { target with txt = applied target.txt args }
-                  ; from = scope
-                  ; state = Unresolved
-                  ; viewed = false
-                  ; implied = Unknown
-                  ; through = []
-                  ; through_views = []
-                  ; through_params = Module_path.Set.empty
-                  }
-            in
-            module_.seal
-            <- Option.map mty ~f:(fun mty ->
-                 Written_seal (mty, unrecursive scope name))
-          | Module_type (name, mty) ->
-            (* As in OCaml, a module type isn't recursive: its own name in it is
-               the enclosing modules'. *)
-            Hashtbl.set
-              module_.module_types
-              ~key:name.txt
-              ~data:
-                ( name.loc
-                , mty
-                , { scope with hidden = Some (Member Module_type, name.txt) } )
-          | Module_splice (name, expr, expansion) ->
-            ignore
-              (submodule
-                 scope
-                 name
-                 ~splice:
-                   (Some (splice expr ~expansion ~into:(Into_module name.txt)))
-               : module_)
-          | Type ({ kind = Splice e; _ } as decl) ->
-            let splice =
-              { expr = e.txt
-              ; toplevel
-              ; loc = e.loc
-              ; scope
-              ; into = Into_type decl
-              ; state = Pending
-              }
-            in
-            Hashtbl.add_exn module_.definitions ~key:decl.name.txt ~data:splice;
-            Queue.enqueue module_.includes splice
-          | Implicit_module { name; type_params; implicit_params; mty; rhs } ->
-            let seen_params = String.Hash_set.create () in
-            let implicit_params =
-              List.filter implicit_params ~f:(fun ((param : Name.t), _) ->
-                Hash_set.strict_add seen_params param.txt
-                |> Hash_set.Ok_or_duplicate.is_ok)
-            in
-            let info : implicit_module_info =
-              { type_params
-              ; fallback =
-                  List.exists attributes ~f:(fun a ->
-                    String.equal a.name.txt "implicit.fallback")
-              ; implicit_params
-              ; mty
-              ; rhs = Some rhs
-              ; compiled_item = None
-              ; decl_scope = unrecursive scope name
-              }
-            in
-            let register_params sub =
-              if not (List.is_empty implicit_params)
-              then (
-                register_into
-                  ~declarations
-                  sub
-                  (List.map implicit_params ~f:param_toplevel)
-                  ~parent:None
-                  ~generated_by;
-                List.iter implicit_params ~f:(fun (param, _) ->
-                  (Hashtbl.find_exn sub.modules (Name param.txt)).declared
-                  <- Some { kind = Param; populated = false }))
-            in
-            let sub = submodule scope name ~splice:None in
-            sub.implicit_module <- Some info;
-            sub.seal
-            <- Option.map mty ~f:(fun mty ->
-                 Written_seal (mty, unrecursive scope name));
-            register_params sub;
-            (match rhs with
-             | Implicit_struct body ->
-               register_into ~declarations sub body ~parent:None ~generated_by
-             | Implicit_alias target ->
-               let from =
-                 if List.is_empty implicit_params
-                 then scope
-                 else
-                   { (at_end ~viewer:scope.module_.program sub) with
-                     hidden = Some (Module, name.txt)
-                   }
-               in
-               sub.alias
-               <- Some
-                    { target
-                    ; from
-                    ; state = Unresolved
-                    ; viewed = false
-                    ; implied = Unknown
-                    ; through = []
-                    ; through_views = []
-                    ; through_params = Module_path.Set.empty
-                    }
-             | Implicit_apply { functor_ = target; args } ->
-               let args =
-                 List.mapi args ~f:(fun i (arg : Module_arg.t) ->
-                   match arg with
-                   | Arg_path path -> path.txt
-                   | Arg_struct toplevels ->
-                     let arg_mod =
-                       submodule
-                         scope
-                         name
-                         ~segment:(Struct_arg (name.txt, i))
-                         ~splice:None
-                     in
-                     register_into
-                       ~declarations
-                       arg_mod
-                       toplevels.txt
-                       ~parent:None
-                       ~generated_by;
-                     Decl_path.Resolved_module arg_mod.path)
-               in
-               let from =
-                 if List.is_empty implicit_params
-                 then scope
-                 else
-                   { (at_end ~viewer:scope.module_.program sub) with
-                     hidden = Some (Module, name.txt)
-                   }
-               in
-               sub.alias
-               <- Some
-                    { target = { target with txt = applied target.txt args }
-                    ; from
-                    ; state = Unresolved
-                    ; viewed = false
-                    ; implied = Unknown
-                    ; through = []
-                    ; through_views = []
-                    ; through_params = Module_path.Set.empty
-                    })
-          | Let _
-          | Let_nonrec _
-          | Let_mut _
-          | Type _
-          | Exception _
-          | External _
-          | Malformed_exception _
-          | Expect_test _
-          | Bench _
-          | Include _
-          | Attributed _
-          | Attribute _ -> ());
-         (* Declared once its module is, which its signature's check needs. *)
-         Queue.enqueue declarations (fun () ->
-           module_.program.declare scope written ~generated_by);
-         warnings)
-     : Warning.Settings.t)
+            enqueue_include_splice
+              ~kind:
+                (Macro_default_apply
+                   { default; rest_defaults; items = batch; depth })
+              ~toplevel:written
+              ~loc:default.loc
+              ~scope
+              ~step:next_step;
+            loop warnings local_default (item_idx + 1) remaining
+          | [] ->
+            register_written ~scope ~written ~next_step;
+            loop warnings local_default (item_idx + 1) tail))
+  in
+  loop warnings None 0 toplevels
 
-and functor_module ~declarations scope name ~params ~result ~body ~generated_by =
-  let seen_params = String.Hash_set.create () in
-  let params =
-    List.filter params ~f:(fun ((param : Name.t), _) ->
-      if Hash_set.mem seen_params param.txt
-      then false
-      else (
-        Hash_set.add seen_params param.txt;
-        true))
-  in
-  let functor_ = submodule scope name ~splice:None in
-  let param_members =
-    Member.Hash_set.of_list
-      (List.map params ~f:(fun ((param : Name.t), _) ->
-         Member_kind.Module, param.txt))
-  in
-  let body =
-    unique_among ~path:functor_.path param_members body ~report:ignore
+and functor_module
+  ~declarations
+  ~depth
+  ~step
+  ~report
+  scope
+  name
+  ~params
+  ~result
+  ~body
+  ~generated_by
+  =
+  let functor_ =
+    submodule ~macro_depth:depth ~macro_step:step scope name ~splice:None
   in
   functor_.functor_ <- Some { params; result; body; compiled = None };
   functor_.seal
@@ -1379,6 +1648,9 @@ and functor_module ~declarations scope name ~params ~result ~body ~generated_by 
        Written_seal (result, unrecursive scope name));
   register_into
     ~declarations
+    ~depth
+    ~step
+    ~report
     functor_
     (List.map params ~f:param_toplevel)
     ~parent:None
@@ -1387,14 +1659,23 @@ and functor_module ~declarations scope name ~params ~result ~body ~generated_by 
   List.iter params ~f:(fun (param, _) ->
     (Hashtbl.find_exn functor_.modules (Name param.txt)).declared
     <- Some { kind = Param; populated = false });
-  register_into ~declarations functor_ body ~parent:None ~generated_by
+  register_into
+    ~declarations
+    ~depth
+    ~step
+    ~report
+    functor_
+    body
+    ~parent:None
+    ~generated_by
 ;;
 
 let add t toplevels =
   register
     t.module_
-    (unique t.module_ toplevels ~report:(fun error ->
-       ignore (t.module_.program.report error : Error_sink.Reported.t)))
+    toplevels
+    ~report:(fun error ->
+      ignore (t.module_.program.report error : Error_sink.Reported.t))
     ~parent:None
     ~generated_by:None
 ;;
@@ -1557,7 +1838,23 @@ let force (splice : splice) : Forced.t =
             Member.Hash_set.of_list (Hashtbl.keys in_module.members)
           in
           Hash_set.remove taken type_member;
-          (match unique_among ~path:in_module.path taken toplevels ~report with
+          let kept =
+            List.filter_map toplevels ~f:(fun tl ->
+              match
+                filter_written
+                  ~path:in_module.path
+                  ~is_taken:(Hash_set.mem taken)
+                  ~report
+                  tl
+              with
+              | None -> None
+              | Some tl ->
+                let unattr, _ = Toplevel.unattributed tl in
+                List.iter (members unattr) ~f:(fun (m, _) ->
+                  Hash_set.add taken m);
+                Some tl)
+          in
+          (match kept with
            | [] ->
              (match !dropped with
               | Some reported -> failed reported
@@ -1580,9 +1877,23 @@ let force (splice : splice) : Forced.t =
                      ~data:(Some splice)));
              done_ toplevels)
         | Into_include _ ->
-          let toplevels = unique in_module toplevels ~report in
+          let outer_defaults, depth =
+            match splice.kind with
+            | Macro_default_eval _ -> [], 0
+            | Expr_splice { defaults; depth; _ }
+            | Macro_apply { defaults; depth; _ }
+            | Macro_include_apply { defaults; depth; _ } -> defaults, depth + 1
+            | Macro_apply_rest { macros; defaults; depth; _ } ->
+              defaults, depth + List.length macros
+            | Macro_default_apply { rest_defaults; depth; _ } ->
+              rest_defaults, depth + 1
+          in
           register
             ~before_checks:(fun () -> splice.state <- Done toplevels)
+            ~depth
+            ~step:splice.step
+            ~outer_defaults
+            ~report
             in_module
             toplevels
             ~parent:(Some splice)
@@ -1590,9 +1901,20 @@ let force (splice : splice) : Forced.t =
           Forced
         | Into_module name ->
           let module_ = Hashtbl.find_exn in_module.modules (Name name) in
-          let toplevels = unique module_ toplevels ~report in
+          let depth =
+            match splice.kind with
+            | Expr_splice { depth; _ } -> depth + 1
+            | Macro_apply { depth; _ }
+            | Macro_include_apply { depth; _ }
+            | Macro_default_apply { depth; _ }
+            | Macro_apply_rest { depth; _ } -> depth + 1
+            | Macro_default_eval _ -> 0
+          in
           register
             ~before_checks:(fun () -> splice.state <- Done toplevels)
+            ~depth
+            ~step:splice.step
+            ~report
             module_
             toplevels
             ~parent:None
@@ -2678,7 +3000,13 @@ let instantiate
        then (
          match body_kind with
          | `Struct body ->
-           register instance body ~parent:None ~generated_by:None
+           register
+             ~depth:functor_.macro_depth
+             ~step:functor_.macro_step
+             instance
+             body
+             ~parent:None
+             ~generated_by:None
          | `Alias target ->
            let from = at_end ~viewer:program instance in
            instance.alias
@@ -2699,14 +3027,27 @@ let instantiate
                match arg with
                | Arg_path path -> path.txt
                | Arg_struct toplevels ->
+                 let arg_step =
+                   if functor_.macro_depth = 0
+                   then []
+                   else i :: functor_.macro_step
+                 in
                  let arg_mod =
                    submodule
+                     ~macro_depth:functor_.macro_depth
+                     ~macro_step:arg_step
                      from
                      (Located.create ~loc:functor_.loc (last_name functor_))
                      ~segment:(Struct_arg (last_name functor_, i))
                      ~splice:None
                  in
-                 register arg_mod toplevels.txt ~parent:None ~generated_by:None;
+                 register
+                   ~depth:functor_.macro_depth
+                   ~step:arg_step
+                   arg_mod
+                   toplevels.txt
+                   ~parent:None
+                   ~generated_by:None;
                  Decl_path.Resolved_module arg_mod.path)
            in
            instance.alias
@@ -5417,7 +5758,11 @@ let iter ?(within_instance = fun _ ~f -> f ()) t ~f ~instances_only =
          | Module_type _
          | Include _
          | Attributed _
-         | Attribute _ -> ()))
+         | Attribute _
+         | Apply _
+         | Include_apply _
+         | Default_apply _
+         | Apply_rest _ -> ()))
   and iter_view module_ =
     if is_view ~viewer:(viewer_of t) module_
     then
@@ -6446,7 +6791,7 @@ let force_body_splice (splice : splice) =
             (Hashtbl.find body.definitions decl.name.txt)
             ~f:force_if_pending
         | Into_include _ ->
-          Queue.iter body.includes ~f:(fun (s : splice) ->
+          List.iter (Queue.to_list body.includes) ~f:(fun (s : splice) ->
             match s.into with
             | Into_include _ when Loc.equal s.loc splice.loc ->
               force_if_pending s

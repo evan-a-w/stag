@@ -216,7 +216,7 @@ and mode_desc (g : Mode_expr.desc) (w : Mode_expr.desc) : Mode_expr.desc option 
     let* base = option mode_expr base base' in
     let+ bounds = same (List.equal Mode_expr.Bound.equal) bounds bounds' in
     Mode_expr.Bounded (base, bounds)
-  | (Var _ | Atoms _ | Var_at _ | Meet_vars _), _ ->
+  | (Var _ | Var_bounded _ | Atoms _ | Var_at _ | Meet_vars _), _ ->
     same Mode_expr.equal_desc g w
   | (Exclave _ | Bounded _), _ -> None
 
@@ -229,6 +229,10 @@ and mode_term (term : Mode_expr.Term.t) (term' : Mode_expr.Term.t) =
     let* axis = same Mode_expr.Axis.equal axis axis' in
     let+ m = mode_expr m m' in
     Mode_expr.Term.Axis (axis, m)
+  | Axis_join (axis, ms), Axis_join (axis', ms') ->
+    let* axis = same Mode_expr.Axis.equal axis axis' in
+    let+ ms = list mode_expr ms ms' in
+    Mode_expr.Term.Axis_join (axis, ms)
   | Meet (t, atom), Meet (t', atom') ->
     let* atom = same Mode_expr.Atom.equal atom atom' in
     let+ t = mode_term t t' in
@@ -248,6 +252,7 @@ and mode_term (term : Mode_expr.Term.t) (term' : Mode_expr.Term.t) =
     Mode_expr.Term.Const_if_static t
   | ( ( Mode _
       | Axis _
+      | Axis_join _
       | Meet _
       | Meet_terms _
       | Release _
@@ -591,6 +596,10 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
          && Option.equal Syntax.Sealed_ty.equal sealed_ty ty' ->
     let+ e = expr e e' in
     Expr.In_viewpoint { viewpoint; sealed_ty; expr = e }
+  | Apply_macro (m, e), Apply_macro (m', e') ->
+    let* m = macro m m' in
+    let+ e = expr e e' in
+    Expr.Apply_macro (m, e)
   | Antiquote i, Antiquote i' when Int.equal i i' -> Some (Expr.Antiquote i)
   | ( ( Lit _
       | Var _
@@ -637,9 +646,22 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Pack _
       | Let_module _
       | In_viewpoint _
+      | Apply_macro _
       | Antiquote _
       | Error )
     , _ ) -> None
+
+and macro g w = located macro_desc g w
+
+and macro_desc (g : Macro.desc) (w : Macro.desc) =
+  match g, w with
+  | Path p, Path p' ->
+    let+ p = decl_path p p' in
+    Macro.Path p
+  | Expr e, Expr e' ->
+    let+ e = expr e e' in
+    Macro.Expr e
+  | (Path _ | Expr _), _ -> None
 
 and module_expr g w = located module_expr_desc g w
 
@@ -784,9 +806,23 @@ and sig_item_desc (g : Module_type.Item.desc) (w : Module_type.Item.desc) =
   | Include s, Include s' ->
     let+ s = module_type s s' in
     Module_type.Item.Include s
-  | Default_modality m, Default_modality m' ->
-    let+ m = mode_expr m m' in
-    Module_type.Item.Default_modality m
+  | Include_splice e, Include_splice e' ->
+    let+ e = expr e e' in
+    Module_type.Item.Include_splice e
+  | Apply (m, item), Apply (m', item') ->
+    let* m = macro m m' in
+    let+ item = sig_item item item' in
+    Module_type.Item.Apply (m, item)
+  | Include_apply (m, items), Include_apply (m', items') ->
+    let* m = macro m m' in
+    let+ items = list sig_item items items' in
+    Module_type.Item.Include_apply (m, items)
+  | Default_apply m, Default_apply m' ->
+    let+ m = macro m m' in
+    Module_type.Item.Default_apply m
+  | Apply_rest m, Apply_rest m' ->
+    let+ m = macro m m' in
+    Module_type.Item.Apply_rest m
   | ( ( Type _
       | Val _
       | Exception _
@@ -795,7 +831,11 @@ and sig_item_desc (g : Module_type.Item.desc) (w : Module_type.Item.desc) =
       | Implicit_module _
       | Module_type _
       | Include _
-      | Default_modality _ )
+      | Include_splice _
+      | Apply _
+      | Include_apply _
+      | Default_apply _
+      | Apply_rest _ )
     , _ ) -> None
 
 and toplevel g w = located toplevel_desc g w
@@ -966,6 +1006,20 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
   | Attribute a, Attribute a' ->
     let+ a = attribute a a' in
     Toplevel.Attribute a
+  | Apply (m, t), Apply (m', t') ->
+    let* m = macro m m' in
+    let+ t = toplevel t t' in
+    Toplevel.Apply (m, t)
+  | Include_apply (m, ts), Include_apply (m', ts') ->
+    let* m = macro m m' in
+    let+ ts = toplevels ts ts' in
+    Toplevel.Include_apply (m, ts)
+  | Default_apply m, Default_apply m' ->
+    let+ m = macro m m' in
+    Toplevel.Default_apply m
+  | Apply_rest m, Apply_rest m' ->
+    let+ m = macro m m' in
+    Toplevel.Apply_rest m
   | ( ( Let _
       | Let_nonrec _
       | Let_mut _
@@ -985,9 +1039,392 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
       | Expect_test _
       | Bench _
       | Attributed _
-      | Attribute _ )
+      | Attribute _
+      | Apply _
+      | Include_apply _
+      | Default_apply _
+      | Apply_rest _ )
     , _ ) -> None
 
 and toplevels gs ws = list toplevel gs ws
 
+module Preserve = struct
+  module Expr_key = struct
+    type t = Expr.t [@@deriving compare, sexp_of]
+  end
+
+  module Expr_map = Map.Make_plain (Expr_key)
+
+  module Type_expr_key = struct
+    type t = Type_expr.t [@@deriving compare, sexp_of]
+  end
+
+  module Type_expr_map = Map.Make_plain (Type_expr_key)
+
+  module Pattern_key = struct
+    type t = Pattern.t [@@deriving compare, sexp_of]
+  end
+
+  module Pattern_map = Map.Make_plain (Pattern_key)
+
+  module Sig_item_key = struct
+    type t = Module_type.Item.t [@@deriving compare, sexp_of]
+  end
+
+  module Sig_item_map = Map.Make_plain (Sig_item_key)
+
+  module Toplevel_key = struct
+    type t = Toplevel.t [@@deriving compare, sexp_of]
+  end
+
+  module Toplevel_map = Map.Make_plain (Toplevel_key)
+
+  type item_locs =
+    { name_loc : Loc.t
+    ; item_loc : Loc.t
+    }
+
+  type pool =
+    { mutable exprs : Expr.t Expr_map.t
+    ; mutable type_exprs : Type_expr.t Type_expr_map.t
+    ; mutable patterns : Pattern.t Pattern_map.t
+    ; mutable sig_items : Module_type.Item.t Sig_item_map.t
+    ; mutable toplevels : Toplevel.t Toplevel_map.t
+    ; val_names : item_locs String.Table.t
+    ; let_names : item_locs String.Table.t
+    ; type_names : item_locs String.Table.t
+    ; exception_names : item_locs String.Table.t
+    ; module_names : item_locs String.Table.t
+    ; module_type_names : item_locs String.Table.t
+    }
+
+  let create_pool () =
+    { exprs = Expr_map.empty
+    ; type_exprs = Type_expr_map.empty
+    ; patterns = Pattern_map.empty
+    ; sig_items = Sig_item_map.empty
+    ; toplevels = Toplevel_map.empty
+    ; val_names = String.Table.create ()
+    ; let_names = String.Table.create ()
+    ; type_names = String.Table.create ()
+    ; exception_names = String.Table.create ()
+    ; module_names = String.Table.create ()
+    ; module_type_names = String.Table.create ()
+    }
+  ;;
+
+  let add_first map key data =
+    if Map.mem map key then map else Map.set map ~key ~data
+  ;;
+
+  let add_name table ~item_loc (n : Name.t) =
+    if not (Hashtbl.mem table n.txt)
+    then Hashtbl.set table ~key:n.txt ~data:{ name_loc = n.loc; item_loc }
+  ;;
+
+  let collect_visitor pool =
+    let default =
+      Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:false
+    in
+    { default with
+      expr =
+        (fun v () _ e ->
+          pool.exprs <- add_first pool.exprs e e;
+          Traverse.expr v () e)
+    ; type_expr =
+        (fun v () ty ->
+          pool.type_exprs <- add_first pool.type_exprs ty ty;
+          Traverse.type_expr v () ty)
+    ; pattern =
+        (fun v () p ->
+          pool.patterns <- add_first pool.patterns p p;
+          Traverse.pattern v () p)
+    ; toplevel =
+        (fun v () tl ->
+          pool.toplevels <- add_first pool.toplevels tl tl;
+          Traverse.toplevel v () tl)
+    }
+  ;;
+
+  (* Only top-level declarations of [origin] populate name-fallback tables so a
+     synthesized top-level item never steals a nested module's location. *)
+  let rec collect_top_toplevel_names pool (tl : Toplevel.t) =
+    let item_loc = tl.loc in
+    match tl.txt with
+    | Attributed (inner, _) | Apply (_, inner) ->
+      collect_top_toplevel_names pool inner
+    | Include_apply (_, items) ->
+      List.iter items ~f:(collect_top_toplevel_names pool)
+    | Let (n, _, _, _, _)
+    | Let_nonrec (n, _, _, _, _)
+    | Let_mut (n, _, _)
+    | External { name = n; _ } -> add_name pool.let_names ~item_loc n
+    | Type d -> add_name pool.type_names ~item_loc d.name
+    | Exception (n, _) | Malformed_exception (n, _) ->
+      add_name pool.exception_names ~item_loc n
+    | Module (n, _)
+    | Sealed_module (n, _, _)
+    | Module_alias (n, _, _)
+    | Functor { name = n; _ }
+    | Module_apply { name = n; _ }
+    | Module_splice (n, _, _)
+    | Implicit_module { name = n; _ } -> add_name pool.module_names ~item_loc n
+    | Module_type (n, _) -> add_name pool.module_type_names ~item_loc n
+    | Expect_test _
+    | Bench _
+    | Include _
+    | Attribute _
+    | Default_apply _
+    | Apply_rest _ -> ()
+  ;;
+
+  let rec collect_top_sig_item pool (item : Module_type.Item.t) =
+    let item_loc = item.loc in
+    pool.sig_items <- add_first pool.sig_items item item;
+    match item.txt with
+    | Val { name; _ } -> add_name pool.val_names ~item_loc name
+    | Type d -> add_name pool.type_names ~item_loc d.name
+    | Exception (n, _) -> add_name pool.exception_names ~item_loc n
+    | Module (n, _) | Module_alias (n, _) | Implicit_module { name = n; _ } ->
+      add_name pool.module_names ~item_loc n
+    | Module_type (n, _) -> add_name pool.module_type_names ~item_loc n
+    | Apply (_, inner) -> collect_top_sig_item pool inner
+    | Include_apply (_, items) -> List.iter items ~f:(collect_top_sig_item pool)
+    | Include _ | Include_splice _ | Default_apply _ | Apply_rest _ -> ()
+  ;;
+
+  let apply_visitor pool =
+    let default =
+      Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:false
+    in
+    { default with
+      expr =
+        (fun v () _ e ->
+          match Map.find pool.exprs e with
+          | Some orig -> Option.value (expr e orig) ~default:e
+          | None -> Traverse.expr v () e)
+    ; type_expr =
+        (fun v () ty ->
+          match Map.find pool.type_exprs ty with
+          | Some orig -> Option.value (type_expr ty orig) ~default:ty
+          | None -> Traverse.type_expr v () ty)
+    ; pattern =
+        (fun v () p ->
+          match Map.find pool.patterns p with
+          | Some orig -> Option.value (pattern p orig) ~default:p
+          | None -> Traverse.pattern v () p)
+    ; toplevel =
+        (fun v () tl ->
+          match Map.find pool.toplevels tl with
+          | Some orig -> Option.value (toplevel tl orig) ~default:tl
+          | None -> Traverse.toplevel v () tl)
+    }
+  ;;
+
+  let relocate_name_and_loc table ~default_loc (n : Name.t) =
+    match Hashtbl.find table n.txt with
+    | Some { name_loc; item_loc } -> { n with loc = name_loc }, item_loc
+    | None -> n, default_loc
+  ;;
+
+  let rec preserve_top_toplevel_names pool (tl : Toplevel.t) =
+    let default_loc = tl.loc in
+    let txt, loc =
+      match tl.txt with
+      | Attributed (inner, a) ->
+        let inner = preserve_top_toplevel_names pool inner in
+        Toplevel.Attributed (inner, a), inner.loc
+      | Apply (m, inner) ->
+        let inner = preserve_top_toplevel_names pool inner in
+        Toplevel.Apply (m, inner), inner.loc
+      | Let (n, ips, bs, a, e) ->
+        let n, loc = relocate_name_and_loc pool.let_names ~default_loc n in
+        Toplevel.Let (n, ips, bs, a, e), loc
+      | Let_nonrec (n, ips, bs, a, e) ->
+        let n, loc = relocate_name_and_loc pool.let_names ~default_loc n in
+        Toplevel.Let_nonrec (n, ips, bs, a, e), loc
+      | Let_mut (n, a, e) ->
+        let n, loc = relocate_name_and_loc pool.let_names ~default_loc n in
+        Toplevel.Let_mut (n, a, e), loc
+      | External { name; ty; symbol } ->
+        let name, loc =
+          relocate_name_and_loc pool.let_names ~default_loc name
+        in
+        Toplevel.External { name; ty; symbol }, loc
+      | Type d ->
+        let name, loc =
+          relocate_name_and_loc pool.type_names ~default_loc d.name
+        in
+        Toplevel.Type { d with name }, loc
+      | Exception (n, args) ->
+        let n, loc =
+          relocate_name_and_loc pool.exception_names ~default_loc n
+        in
+        Toplevel.Exception (n, args), loc
+      | Malformed_exception (n, args) ->
+        let n, loc =
+          relocate_name_and_loc pool.exception_names ~default_loc n
+        in
+        Toplevel.Malformed_exception (n, args), loc
+      | Module (n, body) ->
+        let n, loc = relocate_name_and_loc pool.module_names ~default_loc n in
+        Toplevel.Module (n, body), loc
+      | Sealed_module (n, mty, body) ->
+        let n, loc = relocate_name_and_loc pool.module_names ~default_loc n in
+        Toplevel.Sealed_module (n, mty, body), loc
+      | Module_alias (n, mty, target) ->
+        let n, loc = relocate_name_and_loc pool.module_names ~default_loc n in
+        Toplevel.Module_alias (n, mty, target), loc
+      | Functor { name; params; result; body } ->
+        let name, loc =
+          relocate_name_and_loc pool.module_names ~default_loc name
+        in
+        Toplevel.Functor { name; params; result; body }, loc
+      | Module_apply { name; mty; functor_; args } ->
+        let name, loc =
+          relocate_name_and_loc pool.module_names ~default_loc name
+        in
+        Toplevel.Module_apply { name; mty; functor_; args }, loc
+      | Module_splice (n, e, exp) ->
+        let n, loc = relocate_name_and_loc pool.module_names ~default_loc n in
+        Toplevel.Module_splice (n, e, exp), loc
+      | Implicit_module { name; type_params; implicit_params; mty; rhs } ->
+        let name, loc =
+          relocate_name_and_loc pool.module_names ~default_loc name
+        in
+        ( Toplevel.Implicit_module
+            { name; type_params; implicit_params; mty; rhs }
+        , loc )
+      | Module_type (n, mty) ->
+        let n, loc =
+          relocate_name_and_loc pool.module_type_names ~default_loc n
+        in
+        Toplevel.Module_type (n, mty), loc
+      | ( Expect_test _
+        | Bench _
+        | Include _
+        | Attribute _
+        | Include_apply _
+        | Default_apply _
+        | Apply_rest _ ) as desc -> desc, default_loc
+    in
+    { txt; loc }
+  ;;
+
+  let preserve_toplevel pool av (tl : Toplevel.t) =
+    match Map.find pool.toplevels tl with
+    | Some orig -> Option.value (toplevel tl orig) ~default:tl
+    | None ->
+      let tl = Traverse.Root.toplevel av () tl in
+      preserve_top_toplevel_names pool tl
+  ;;
+
+  let rec preserve_sig_item pool v (item : Module_type.Item.t) =
+    match Map.find pool.sig_items item with
+    | Some orig -> Option.value (sig_item item orig) ~default:item
+    | None ->
+      (match item.txt with
+       | Apply (m, inner) ->
+         let m = Traverse.macro v () m in
+         let inner = preserve_sig_item pool v inner in
+         { txt = Module_type.Item.Apply (m, inner); loc = inner.loc }
+       | Include_apply (m, items) ->
+         let m = Traverse.macro v () m in
+         let items = List.map items ~f:(preserve_sig_item pool v) in
+         { item with txt = Module_type.Item.Include_apply (m, items) }
+       | Val _
+       | Type _
+       | Exception _
+       | Module _
+       | Module_alias _
+       | Implicit_module _
+       | Module_type _
+       | Include _
+       | Include_splice _
+       | Default_apply _
+       | Apply_rest _ ->
+         let item = Traverse.sig_item v () item in
+         let default_loc = item.loc in
+         let txt, loc =
+           match item.txt with
+           | Val { name; mut_; ty } ->
+             let name, loc =
+               relocate_name_and_loc pool.val_names ~default_loc name
+             in
+             Module_type.Item.Val { name; mut_; ty }, loc
+           | Type d ->
+             let name, loc =
+               relocate_name_and_loc pool.type_names ~default_loc d.name
+             in
+             Module_type.Item.Type { d with name }, loc
+           | Exception (n, args) ->
+             let n, loc =
+               relocate_name_and_loc pool.exception_names ~default_loc n
+             in
+             Module_type.Item.Exception (n, args), loc
+           | Module (n, mty) ->
+             let n, loc =
+               relocate_name_and_loc pool.module_names ~default_loc n
+             in
+             Module_type.Item.Module (n, mty), loc
+           | Module_alias (n, target) ->
+             let n, loc =
+               relocate_name_and_loc pool.module_names ~default_loc n
+             in
+             Module_type.Item.Module_alias (n, target), loc
+           | Implicit_module
+               { name; type_params; implicit_params; mty; fallback } ->
+             let name, loc =
+               relocate_name_and_loc pool.module_names ~default_loc name
+             in
+             ( Module_type.Item.Implicit_module
+                 { name; type_params; implicit_params; mty; fallback }
+             , loc )
+           | Module_type (n, mty) ->
+             let n, loc =
+               relocate_name_and_loc pool.module_type_names ~default_loc n
+             in
+             Module_type.Item.Module_type (n, mty), loc
+           | ( Include _
+             | Include_splice _
+             | Apply _
+             | Include_apply _
+             | Default_apply _
+             | Apply_rest _ ) as desc -> desc, default_loc
+         in
+         { txt; loc })
+  ;;
+
+  let sig_items ~origin generated =
+    let pool = create_pool () in
+    let cv = collect_visitor pool in
+    List.iter origin ~f:(fun item ->
+      collect_top_sig_item pool item;
+      ignore (Traverse.sig_item cv () item : Module_type.Item.t));
+    let av = apply_visitor pool in
+    List.map generated ~f:(preserve_sig_item pool av)
+  ;;
+
+  let toplevels ~origin generated =
+    let pool = create_pool () in
+    let cv = collect_visitor pool in
+    List.iter origin ~f:(fun tl ->
+      collect_top_toplevel_names pool tl;
+      ignore (Traverse.Root.toplevel cv () tl : Toplevel.t));
+    let av = apply_visitor pool in
+    List.map generated ~f:(preserve_toplevel pool av)
+  ;;
+
+  let expr ~origin generated =
+    let pool = create_pool () in
+    let cv = collect_visitor pool in
+    ignore (Traverse.Root.expr cv () origin : Expr.t);
+    let av = apply_visitor pool in
+    Traverse.Root.expr av () generated
+  ;;
+end
+
 let toplevels ~written generated = toplevels generated written
+let preserve_sig_items = Preserve.sig_items
+let preserve_toplevels = Preserve.toplevels
+let preserve_expr = Preserve.expr

@@ -9,3 +9,19 @@ val toplevels
   :  written:Syntax.Toplevel.t list
   -> Syntax.Toplevel.t list
   -> Syntax.Toplevel.t list option
+
+(** Best-effort location preservation for macro outputs: any sub-node in
+    [generated] that matches an untouched sub-node in [origin] inherits its
+    original [Loc.t], while newly synthesized nodes keep their existing [Loc.t]
+    (the macro site). *)
+val preserve_sig_items
+  :  origin:Syntax.Module_type.Item.t list
+  -> Syntax.Module_type.Item.t list
+  -> Syntax.Module_type.Item.t list
+
+val preserve_toplevels
+  :  origin:Syntax.Toplevel.t list
+  -> Syntax.Toplevel.t list
+  -> Syntax.Toplevel.t list
+
+val preserve_expr : origin:Syntax.Expr.t -> Syntax.Expr.t -> Syntax.Expr.t

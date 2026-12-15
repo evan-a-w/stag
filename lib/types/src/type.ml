@@ -3895,6 +3895,7 @@ let side_variances ?(opaque = fun _ -> None) ~con start =
         | Some args -> con_args variance ~declared:None args
         | None -> ty variance target)
     | TVar _ -> ()
+    | TCon (_, []) -> ()
     | TCon (name, args) -> con_args variance ~declared:(con name) args
     | TArrow (arg, res, modes) ->
       let contravariant = Variance.compose ~outer:variance Contravariant in
@@ -4389,9 +4390,9 @@ module Printer = struct
   let effective t (side : Arrow_modes.Side.t) : Arrow_modes.Side.t =
     match Arrow_modes.Side.var side, t.modes, t.counting with
     | Some var, Some modes, None ->
-      (match Mode_printing.side modes var with
-       | `Name _ | `Anonymous | `Inline _ -> side
-       | `Atoms atoms ->
+      (match Mode_printing.atoms modes var with
+       | None -> side
+       | Some atoms ->
          let point axis =
            List.Assoc.find atoms axis ~equal:Mode.Axis.Any.equal
            |> Option.value ~default:0
@@ -4508,9 +4509,14 @@ module Printer = struct
     ;;
   end
 
-  (* How a side is written after its [@]. *)
+  (* How a side is written after its [@]. [polarity] is this occurrence's
+     variance as threaded through the printer (e.g. [Invariant] inside
+     [TCode.inner], row/presence bounds, or [TImplicit] parameters); it is
+     joined with [t.side_polarities] so occurrences outside [side_variances]'s
+     traversal can never weaken a variable's polarity. *)
   let mode_text
     ?(curried = Arrow_modes.default_const)
+    ~(polarity : Variance.t)
     ~crossing
     t
     side
@@ -4543,12 +4549,15 @@ module Printer = struct
            ~polarity:
              (match position with
               | `Arg | `Res ->
-                Hashtbl.find t.side_polarities (Mode.Var.id var)
-                |> Option.value ~default:Variance.Invariant
-              | `Code -> Invariant);
+                Variance.join
+                  polarity
+                  (Hashtbl.find t.side_polarities (Mode.Var.id var)
+                   |> Option.value ~default:Variance.Invariant)
+              | `Code -> Invariant)
+           ~bindable:true;
          Written "_"
        | Some modes, None ->
-         (match Mode_printing.side modes var with
+         (match Mode_printing.side modes var ~bindable:true with
           | `Anonymous
             when (not t.signature)
                  && crossing_applies t ~crossing ~position
@@ -4581,18 +4590,49 @@ module Printer = struct
               | `Arg | `Code -> `Mode_arg
               | `Res -> `Res_at)
            ~reads_access:(not (crosses_access_checked t ~crossing ~position ty))
-           ~polarity:Invariant;
+           ~polarity:Invariant
+           ~bindable:false;
          at (Written "_")
        | Some modes, None ->
-         (match Mode_printing.side modes var with
+         (match Mode_printing.side modes var ~bindable:false with
           | `Anonymous -> at (Written "_")
           | `Name name -> at (Var_name name)
           | `Atoms _ | `Inline _ -> assert false))
   ;;
 
-  let mode_side ?curried ~crossing t side ~ty ~position =
+  let mode_side_present
+    ?(curried = Arrow_modes.default_const)
+    ~crossing
+    t
+    side
+    ~ty
+    ~position
+    =
+    match effective t side with
+    | Fixed const ->
+      not
+        (List.is_empty
+           (side_atoms
+              ~access:(not (crosses_access t ~crossing ~position ty))
+              const
+              ~curried))
+    | Var var ->
+      (match t.modes, t.counting with
+       | Some modes, None ->
+         not
+           (Mode_printing.is_anonymous modes var
+            && (not t.signature)
+            && crossing_applies t ~crossing ~position
+            && t.crosses ty)
+       | None, _ | Some _, Some _ -> true)
+    | Var_at _ -> true
+  ;;
+
+  let mode_side ?curried ~(polarity : Variance.t) ~crossing t side ~ty ~position
+    =
     match
-      Mode_text.to_string (mode_text ?curried ~crossing t side ~ty ~position)
+      Mode_text.to_string
+        (mode_text ?curried ~polarity ~crossing t side ~ty ~position)
     with
     | None -> ""
     | Some text -> " @ " ^ text
@@ -4619,23 +4659,70 @@ module Printer = struct
     | None, (Fixed _ | Var _ | Var_at _), _ -> false
   ;;
 
+  let held_mode_const_atoms
+    ~(default : Mode_arg.Const.t)
+    ({ stage; provenance } : Mode_arg.Const.t)
+    =
+    match
+      axis_atom Stage stage ~default:(Some default.stage)
+      @ axis_atom Provenance provenance ~default:(Some default.provenance)
+    with
+    | [] -> None
+    | atoms -> Some (String.concat ~sep:" " atoms)
+  ;;
+
+  let mode_arg_of_atoms atoms : Mode_arg.Const.t =
+    let point axis =
+      List.Assoc.find atoms axis ~equal:Mode.Axis.Any.equal
+      |> Option.value ~default:0
+    in
+    { stage = Mode.Stage.of_index_exn (point (T Stage))
+    ; provenance = Mode.Provenance.of_index_exn (point (T Provenance))
+    }
+  ;;
+
+  (* Pure check of whether [held_mode ~default t held] will emit a mode, without
+     counting or naming variables. *)
+  let held_mode_present
+    ?(default = Mode_arg.Const.default)
+    t
+    (held : Mode_arg.t)
+    =
+    match held, Mode_arg.known held, t.modes with
+    | Fixed const, _, _ | Var _, Some const, None ->
+      Option.is_some (held_mode_const_atoms ~default const)
+    | Var var, _, Some modes ->
+      (match t.counting with
+       | Some _ -> true
+       | None ->
+         (match Mode_printing.atoms modes var with
+          | None -> true
+          | Some atoms ->
+            Option.is_some
+              (held_mode_const_atoms ~default (mode_arg_of_atoms atoms))))
+    | Var var, None, None ->
+      (Mode.Provenance.equal (Mode.Var.lower var).provenance External
+       && not (Mode.Provenance.equal default.provenance External))
+      || Mode.Provenance.equal (Mode.Var.upper var).provenance Static
+      || t.name_mode_args
+      || t.declaration
+  ;;
+
   (* A mode argument, unless [default] ([ptr[t]]'s [nonportable gc]). *)
-  let held_mode ?(default = Mode_arg.Const.default) t (held : Mode_arg.t) =
+  let held_mode
+    ?(default = Mode_arg.Const.default)
+    ~bindable
+    t
+    (held : Mode_arg.t)
+    =
     let atom provenance =
       Some
         (Sexp.to_string (Mode.Provenance.sexp_of_t provenance)
          |> String.lowercase)
     in
-    let const_atoms ({ stage; provenance } : Mode_arg.Const.t) =
-      match
-        axis_atom Stage stage ~default:(Some default.stage)
-        @ axis_atom Provenance provenance ~default:(Some default.provenance)
-      with
-      | [] -> None
-      | atoms -> Some (String.concat ~sep:" " atoms)
-    in
     match held, Mode_arg.known held, t.modes with
-    | Fixed const, _, _ | Var _, Some const, None -> const_atoms const
+    | Fixed const, _, _ | Var _, Some const, None ->
+      held_mode_const_atoms ~default const
     | Var var, _, Some modes ->
       (match t.counting with
        | Some _ ->
@@ -4644,22 +4731,16 @@ module Printer = struct
            var
            ~side:`Mode_arg
            ~reads_access:false
-           ~polarity:Invariant;
+           ~polarity:Invariant
+           ~bindable;
          Some "_"
        | None ->
-         (match Mode_printing.side modes var with
+         (match Mode_printing.side modes var ~bindable with
           | `Anonymous -> Some "_"
           | `Name name -> Some name
           | `Inline _ -> assert false
           | `Atoms atoms ->
-            let point axis =
-              List.Assoc.find atoms axis ~equal:Mode.Axis.Any.equal
-              |> Option.value ~default:0
-            in
-            const_atoms
-              { stage = Mode.Stage.of_index_exn (point (T Stage))
-              ; provenance = Mode.Provenance.of_index_exn (point (T Provenance))
-              }))
+            held_mode_const_atoms ~default (mode_arg_of_atoms atoms)))
     | Var var, None, None ->
       if Mode.Provenance.equal (Mode.Var.lower var).provenance External
          && not (Mode.Provenance.equal default.provenance External)
@@ -4672,8 +4753,8 @@ module Printer = struct
   ;;
 
   (* A mode argument other than [ptr]'s, which is always written. *)
-  let mode_arg_to_string t (mode : Mode_arg.t) =
-    match held_mode t mode, mode with
+  let mode_arg_to_string ~bindable t (mode : Mode_arg.t) =
+    match held_mode ~bindable t mode, mode with
     | Some printed, _ -> printed
     | None, Fixed _ -> "gc"
     | None, Var var ->
@@ -4780,7 +4861,7 @@ module Printer = struct
   let rec ty_to_string
     ?curried
     ?captured
-    ?(polarity = Variance.Covariant)
+    ~(polarity : Variance.t)
     ?(on_spine = false)
     ?(crossing = Crossing_position.Exact)
     t
@@ -4827,7 +4908,7 @@ module Printer = struct
            canonical)
 
   and abbreviated
-    ?(polarity = Variance.Covariant)
+    ~(polarity : Variance.t)
     ?(crossing = Crossing_position.Exact)
     t
     ~prec
@@ -4842,7 +4923,7 @@ module Printer = struct
   and structure
     ?(curried = Arrow_modes.default_const)
     ?(captured = [])
-    ?(polarity = Variance.Covariant)
+    ~(polarity : Variance.t)
     ?(on_spine = false)
     ?(crossing = Crossing_position.Exact)
     t
@@ -4864,7 +4945,7 @@ module Printer = struct
             row
             ~label:(fun name -> "`" ^ name)
             ~context:true
-        | AMode mode -> mode_arg_to_string t mode
+        | AMode mode -> mode_arg_to_string ~bindable:true t mode
       in
       let formatted_args =
         match
@@ -4874,14 +4955,12 @@ module Printer = struct
           (match List.rev args with
            | AMode mode :: ATy last :: rev_prefix ->
              let prefix = List.map (List.rev rev_prefix) ~f:print_arg in
+             let prec = if held_mode_present ~default t mode then 1 else 0 in
+             let last_ty = ty_to_string ~polarity:Invariant t ~prec last in
              let last =
-               match held_mode ~default t mode with
-               | None -> ty_to_string ~polarity:Invariant t ~prec:0 last
-               | Some mode ->
-                 sprintf
-                   "%s @@ %s"
-                   (ty_to_string ~polarity:Invariant t ~prec:1 last)
-                   mode
+               match held_mode ~default ~bindable:true t mode with
+               | None -> last_ty
+               | Some mode -> sprintf "%s @@ %s" last_ty mode
              in
              prefix @ [ last ]
            | _ -> List.map args ~f:print_arg)
@@ -4893,15 +4972,24 @@ module Printer = struct
         (String.concat ~sep:", " formatted_args)
     | TArrow (arg, res, modes) ->
       let arg_polarity = Variance.compose ~outer:polarity Contravariant in
-      let ty1 =
+      let arg_str =
         ty_to_string
           ~polarity:arg_polarity
           ~crossing:(Crossing_position.off_spine crossing)
           t
           ~prec:1
           arg
-        ^ mode_side t modes.arg ~crossing ~ty:arg ~position:`Arg
       in
+      let arg_mode =
+        mode_side
+          ~polarity:arg_polarity
+          t
+          modes.arg
+          ~crossing
+          ~ty:arg
+          ~position:`Arg
+      in
+      let ty1 = arg_str ^ arg_mode in
       let res_is_arrow =
         match canonical_ty res with
         | TArrow _ -> true
@@ -5029,8 +5117,22 @@ module Printer = struct
                 | Var _, Fixed _ -> false))
       in
       let compute_res_mode ~bracketed =
+        let res_polarity =
+          if curried_mode_candidate
+             && curry_requires_local
+             && not (Variance.equal polarity Covariant)
+          then Variance.Invariant
+          else polarity
+        in
         match
-          ( mode_text ~curried ~crossing t modes.res ~ty:res ~position:`Res
+          ( mode_text
+              ~curried
+              ~polarity:res_polarity
+              ~crossing
+              t
+              modes.res
+              ~ty:res
+              ~position:`Res
           , global )
         with
         | _ when bare -> None
@@ -5109,20 +5211,24 @@ module Printer = struct
                 ~prec:2)
          |> String.concat ~sep:" * ")
     | TCode { inner; context; mode } ->
-      let mode = mode_side t mode ~crossing ~ty:inner ~position:`Code in
-      let inner =
+      let prec =
+        if mode_side_present ~crossing t mode ~ty:inner ~position:`Code
+        then 1
+        else 0
+      in
+      let inner_str =
         ty_to_string
-          ~polarity
+          ~polarity:Invariant
           ~crossing:(Crossing_position.off_spine crossing)
           t
-          ~prec:(if String.is_empty mode then 0 else 1)
+          ~prec
           inner
       in
-      sprintf
-        "<%s%s>%s"
-        inner
-        mode
-        (row_to_string t context ~label:Fn.id ~context:true)
+      let mode_str =
+        mode_side ~polarity:Invariant t mode ~crossing ~ty:inner ~position:`Code
+      in
+      let context_str = row_to_string t context ~label:Fn.id ~context:true in
+      sprintf "<%s%s>%s" inner_str mode_str context_str
     | TRecord { row; _ } -> record_to_string t row
     | TVariant { row; _ } -> variant_to_string t row
     | TPackage pkg -> package_to_string ~polarity t pkg
@@ -5175,13 +5281,17 @@ module Printer = struct
             | [] -> qualified
             | params ->
               List.map params ~f:(function
-                | ATy ty -> ty_to_string t ~prec:0 ty
+                | ATy ty -> ty_to_string ~polarity:Invariant t ~prec:0 ty
                 | ARow row -> record_to_string t row
-                | AMode mode -> mode_arg_to_string t mode ^ " : mode")
+                | AMode mode ->
+                  mode_arg_to_string ~bindable:false t mode ^ " : mode")
               |> String.concat ~sep:", "
               |> sprintf "%s[%s]" qualified
           in
-          sprintf " with type %s = %s" head (ty_to_string t ~prec:0 rhs)))
+          sprintf
+            " with type %s = %s"
+            head
+            (ty_to_string ~polarity:Invariant t ~prec:0 rhs)))
     |> String.concat ~sep:""
 
   and implicit_sig_to_string t (param : implicit_sig) =
@@ -5223,7 +5333,7 @@ module Printer = struct
     match
       Member_modality.to_string modality ~param:(fun index ->
         match List.nth params index with
-        | Some (AMode mode) -> mode_arg_to_string t mode
+        | Some (AMode mode) -> mode_arg_to_string ~bindable:false t mode
         | Some (ATy _ | ARow _) | None -> "?")
     with
     | None -> printed
@@ -5256,15 +5366,20 @@ module Printer = struct
             | [] -> name
             | params ->
               List.map params ~f:(function
-                | ATy ty -> ty_to_string t ~prec:0 ty
+                | ATy ty -> ty_to_string ~polarity:Invariant t ~prec:0 ty
                 | ARow row -> record_to_string t row
-                | AMode mode -> mode_arg_to_string t mode ^ " : mode")
+                | AMode mode ->
+                  mode_arg_to_string ~bindable:false t mode ^ " : mode")
               |> String.concat ~sep:", "
               |> sprintf "%s[%s]" name
           in
           match kind with
           | PAbstract -> sprintf "type %s" head
-          | PAlias ty -> sprintf "type %s = %s" head (ty_to_string t ~prec:0 ty)
+          | PAlias ty ->
+            sprintf
+              "type %s = %s"
+              head
+              (ty_to_string ~polarity:Invariant t ~prec:0 ty)
           | PVariant [] -> sprintf "type %s = |" head
           | PVariant ctors ->
             let ctors =
@@ -5273,7 +5388,9 @@ module Printer = struct
                 | [] -> cname
                 | args ->
                   List.map2_exn args modalities ~f:(fun arg modality ->
-                    let printed = ty_to_string t ~prec:0 arg in
+                    let printed =
+                      ty_to_string ~polarity:Invariant t ~prec:0 arg
+                    in
                     let printed =
                       match canonical_ty arg with
                       | TTuple _ | TArrow _ -> "(" ^ printed ^ ")"
@@ -5291,8 +5408,8 @@ module Printer = struct
                 let printed =
                   match modality, canonical_ty fty with
                   | (Meet _ | Param _), TArrow _ ->
-                    "(" ^ ty_to_string t ~prec:0 fty ^ ")"
-                  | _ -> ty_to_string t ~prec:0 fty
+                    "(" ^ ty_to_string ~polarity:Invariant t ~prec:0 fty ^ ")"
+                  | _ -> ty_to_string ~polarity:Invariant t ~prec:0 fty
                 in
                 sprintf
                   "%s : %s"
@@ -5317,7 +5434,7 @@ module Printer = struct
        | args ->
          let args =
            List.map2_exn args modalities ~f:(fun arg modality ->
-             let printed = ty_to_string t ~prec:0 arg in
+             let printed = ty_to_string ~polarity:Invariant t ~prec:0 arg in
              let printed =
                match canonical_ty arg with
                | TTuple _ | TArrow _ -> "(" ^ printed ^ ")"
@@ -5353,7 +5470,11 @@ module Printer = struct
                    Builtin_type.Kind.equal
                    (Builtin_type.find_kind name)
                    (Some Unit) -> tag
-          | _ -> sprintf "%s of %s" tag (ty_to_string t ~prec:0 ty))
+          | _ ->
+            sprintf
+              "%s of %s"
+              tag
+              (ty_to_string ~polarity:Invariant t ~prec:0 ty))
     in
     let entries = String.concat entries ~sep:" | " in
     match entries, tail with
@@ -5378,10 +5499,11 @@ module Printer = struct
            var
            ~side:`Arg
            ~reads_access:true
-           ~polarity:Invariant;
+           ~polarity:Invariant
+           ~bindable:false;
          "_"
        | Some modes, None ->
-         (match Mode_printing.side modes var with
+         (match Mode_printing.side modes var ~bindable:false with
           | `Anonymous -> "_"
           | `Name name -> name
           | `Atoms _ | `Inline _ -> assert false))
@@ -5395,10 +5517,11 @@ module Printer = struct
            var
            ~side:`Mode_arg
            ~reads_access:true
-           ~polarity:Invariant;
+           ~polarity:Invariant
+           ~bindable:false;
          at "_"
        | Some modes, None ->
-         (match Mode_printing.side modes var with
+         (match Mode_printing.side modes var ~bindable:false with
           | `Anonymous -> at "_"
           | `Name name -> at name
           | `Atoms _ | `Inline _ -> assert false))
@@ -5421,7 +5544,7 @@ module Printer = struct
 
   (* [guard] is [None] for an assignment made whatever the presences. *)
   and assign_to_string t guard (assign : assign_constraint) =
-    let ty = ty_to_string t ~prec:1 assign.ty in
+    let ty = ty_to_string ~polarity:Invariant t ~prec:1 assign.ty in
     let inner = mode_atom_string t assign.inner in
     let outer = mode_atom_string t assign.outer in
     let locks = locks_suffix t assign.locks in
@@ -5437,6 +5560,7 @@ module Printer = struct
       locks
 
   and row_bound_to_string t lower (bound : bound) =
+    let row_str = row_to_string t bound.row ~label:Fn.id ~context:true in
     let except =
       if Set.is_empty bound.shadowed
       then ""
@@ -5445,12 +5569,8 @@ module Printer = struct
           " except [%s]"
           (String.concat ~sep:"; " (Set.to_list bound.shadowed))
     in
-    sprintf
-      "%s <= %s%s%s"
-      lower
-      (row_to_string t bound.row ~label:Fn.id ~context:true)
-      except
-      (locks_suffix t bound.locks)
+    let locks = locks_suffix t bound.locks in
+    sprintf "%s <= %s%s%s" lower row_str except locks
 
   and row_var_name t var =
     let first_appearance = not (Hashtbl.mem t.names var.id) in
@@ -5534,11 +5654,9 @@ module Printer = struct
       uppers @ lowers @ equalities)
 
   and equality t presence ty1 ty2 =
-    sprintf
-      "%s => %s = %s"
-      presence
-      (ty_to_string t ~prec:0 ty1)
-      (ty_to_string t ~prec:0 ty2)
+    let s1 = ty_to_string ~polarity:Invariant t ~prec:0 ty1 in
+    let s2 = ty_to_string ~polarity:Invariant t ~prec:0 ty2 in
+    sprintf "%s => %s = %s" presence s1 s2
 
   and record_to_string t row =
     row_to_string t row ~label:(fun name -> "`" ^ name) ~context:false
@@ -5568,30 +5686,62 @@ module Printer = struct
         ~entry:(fun name ty ~mode ~assigned_presence ~assigned ->
           let relation = t.relation in
           t.relation <- Mode_relation.of_row relation ~context;
+          let unconstrained_write_summary (entry_modes : Entry_modes.t) =
+            Option.is_none t.modes
+            &&
+            match assigned_presence, entry_modes.write with
+            | PVar _, Var var ->
+              Mode.Const.equal (Mode.Var.lower var) Mode.Const.min
+              && Mode.Const.equal (Mode.Var.upper var) Mode.Const.max
+            | _ -> false
+          in
+          let has_read =
+            match context, mode with
+            | true, Some (entry_modes : Entry_modes.t) ->
+              mode_side_present
+                ~crossing:Exact
+                t
+                entry_modes.read
+                ~ty
+                ~position:`Code
+            | false, _ | true, None -> false
+          in
+          let has_write =
+            match context, mode, assigned_presence with
+            | true, Some (entry_modes : Entry_modes.t), (Present | PVar _) ->
+              (not (unconstrained_write_summary entry_modes))
+              && not (reads_back_as_one t entry_modes.read entry_modes.write)
+            | _ -> false
+          in
+          let ty_str =
+            ty_to_string
+              ~polarity:Invariant
+              t
+              ~prec:(if has_read || has_write then 1 else 0)
+              ty
+          in
           let read_mode, write_mode =
             match context, mode with
             | true, Some (entry_modes : Entry_modes.t) ->
               let read =
-                mode_side t entry_modes.read ~crossing:Exact ~ty ~position:`Code
+                mode_side
+                  ~polarity:Invariant
+                  t
+                  entry_modes.read
+                  ~crossing:Exact
+                  ~ty
+                  ~position:`Code
               in
               let write =
                 match assigned_presence with
                 | Absent -> ""
                 | Present | PVar _ ->
-                  let unconstrained_summary =
-                    Option.is_none t.modes
-                    &&
-                    match assigned_presence, entry_modes.write with
-                    | PVar _, Var var ->
-                      Mode.Const.equal (Mode.Var.lower var) Mode.Const.min
-                      && Mode.Const.equal (Mode.Var.upper var) Mode.Const.max
-                    | _ -> false
-                  in
-                  if unconstrained_summary
+                  if unconstrained_write_summary entry_modes
                   then ""
                   else (
                     let write =
                       mode_text
+                        ~polarity:Invariant
                         t
                         entry_modes.write
                         ~crossing:Exact
@@ -5609,17 +5759,8 @@ module Printer = struct
               read, write
             | false, _ | true, None -> "", ""
           in
-          let ty =
-            ty_to_string
-              t
-              ~prec:
-                (if String.is_empty read_mode && String.is_empty write_mode
-                 then 0
-                 else 1)
-              ty
-          in
           t.relation <- relation;
-          sprintf "%s : %s%s%s%s" name assigned ty read_mode write_mode)
+          sprintf "%s : %s%s%s%s" name assigned ty_str read_mode write_mode)
     in
     "{" ^ String.concat ~sep:"; " (entries @ Option.to_list tail) ^ "}"
   ;;
@@ -5648,8 +5789,8 @@ module Printer = struct
          let this =
            sprintf
              "%s = %s"
-             (ty_to_string t ~prec:0 ty1)
-             (ty_to_string t ~prec:0 ty2)
+             (ty_to_string ~polarity:Invariant t ~prec:0 ty1)
+             (ty_to_string ~polarity:Invariant t ~prec:0 ty2)
          in
          this :: bounds t
        | Absent -> bounds t)
@@ -5713,6 +5854,7 @@ module Printer = struct
     eliding ~side_polarities t ~render:(fun t ->
       Hashtbl.clear t.introduced;
       ty_to_string
+        ~polarity:Covariant
         ~on_spine:true
         ~crossing:(if t.exact then Exact else Spine)
         t
@@ -5735,7 +5877,9 @@ module Printer = struct
       | None -> package_sig_to_string ~polarity:Covariant t pkg)
   ;;
 
-  let mode_arg t mode = eliding t ~render:(fun t -> mode_arg_to_string t mode)
+  let mode_arg t mode =
+    eliding t ~render:(fun t -> mode_arg_to_string ~bindable:false t mode)
+  ;;
 
   let declaration t name params =
     eliding t ~render:(fun t ->
@@ -5744,9 +5888,9 @@ module Printer = struct
       | [] -> t.type_name name
       | params ->
         List.map params ~f:(function
-          | ATy ty -> ty_to_string t ~prec:0 ty
+          | ATy ty -> ty_to_string ~polarity:Invariant t ~prec:0 ty
           | ARow row -> record_to_string t row
-          | AMode mode -> mode_arg_to_string t mode ^ " : mode")
+          | AMode mode -> mode_arg_to_string ~bindable:false t mode ^ " : mode")
         |> String.concat ~sep:", "
         |> sprintf "%s[%s]" (t.type_name name))
   ;;
@@ -5764,8 +5908,9 @@ module Printer = struct
       t.recursive <- Some (body, name);
       let printed =
         match abbreviation t ty with
-        | Some (var, abbreviation) -> abbreviated t ~prec:0 var abbreviation
-        | None -> structure t ~prec:0 body
+        | Some (var, abbreviation) ->
+          abbreviated ~polarity:Invariant t ~prec:0 var abbreviation
+        | None -> structure ~polarity:Invariant t ~prec:0 body
       in
       t.recursive <- None;
       printed)
@@ -5786,14 +5931,14 @@ module Printer = struct
        | TVar v ->
          Hash_set.add t.decl_param_ids v.id;
          var_name t v
-       | _ -> ty_to_string t ~prec:0 ty)
+       | _ -> ty_to_string ~polarity:Invariant t ~prec:0 ty)
     | ARow row ->
       (match canonical_row row with
        | RVar v ->
          Hash_set.add t.decl_param_ids v.id;
          ".." ^ var_name t v
        | _ -> record_to_string t row)
-    | AMode mode -> mode_arg_to_string t mode ^ " : mode"
+    | AMode mode -> mode_arg_to_string ~bindable:false t mode ^ " : mode"
   ;;
 
   let weak t = t.weak || Option.exists t.modes ~f:Mode_printing.weak

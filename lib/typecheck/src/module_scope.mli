@@ -11,28 +11,83 @@ open! Import
     declaration. *)
 type t [@@deriving sexp_of]
 
-(** A declaration splice: [module M = .~e], or [include .~e]. *)
+(** A declaration splice: [module M = .~e], [include .~e], or a macro expansion. *)
 module Splice : sig
   type scope := t
   type t
 
-  (** [e], which generates the declarations, or for the definition of a type
-      [type t = .~e], the definition, a [Stag.Type_decl.Kind.t]. *)
-  val expr : t -> Syntax.Expr.t
+  (** A positional [default %apply.M] directive, evaluated at most once. *)
+  module Default_macro : sig
+    type t
 
-  (** The [Module_splice], [Include] or [Type] it is. *)
+    type state =
+      | Pending
+      | Forcing
+      | Done of Interpreter.Value.t
+      | Failed of Error_sink.Reported.t
+
+    val macro : t -> Syntax.Macro.t
+    val loc : t -> Loc.t
+    val scope : t -> scope
+    val step : t -> int list
+    val state : t -> state
+    val set_state : t -> state -> unit
+  end
+
+  module Kind : sig
+    type t =
+      | Expr_splice of
+          { expr : Syntax.Expr.t
+          ; defaults : Default_macro.t list
+          ; depth : int
+          }
+      | Macro_apply of
+          { macro : Syntax.Macro.t
+          ; item : Syntax.Toplevel.t
+          ; defaults : Default_macro.t list
+          ; depth : int
+          }
+      | Macro_include_apply of
+          { macro : Syntax.Macro.t
+          ; items : Syntax.Toplevel.t list
+          ; defaults : Default_macro.t list
+          ; depth : int
+          }
+      | Macro_default_eval of Default_macro.t
+      | Macro_default_apply of
+          { default : Default_macro.t
+          ; rest_defaults : Default_macro.t list
+          ; items : Syntax.Toplevel.t list
+          ; depth : int
+          }
+      | Macro_apply_rest of
+          { macros : (Syntax.Macro.t * Loc.t) list
+          ; items : Syntax.Toplevel.t list
+          ; defaults : Default_macro.t list
+          ; depth : int
+          }
+  end
+
+  val kind : t -> Kind.t
+
+  (** Deterministic macro-expansion path distinguishing splices that share a
+      source location and macro expression. *)
+  val step : t -> int list
+
+  (** The [Module_splice], [Include], [Type], or macro toplevel it is. *)
   val toplevel : t -> Syntax.Toplevel.t
 
   (** That of [toplevel], up to the end of [expr] if it has an expansion; for a
-      type's definition, of [.~e]. *)
+      type's definition, of [.~e]; for a default macro application, of the
+      [default %apply] directive. *)
   val loc : t -> Loc.t
-
-  (** Of a type's definition: it generates that type, defined. *)
-  val defines_type : t -> bool
 
   (** Where the splice is written, where [expr] is checked: for an include, just
       before it. *)
   val module_ : t -> scope
+
+  (** Of a type's definition: it generates that type, defined. *)
+  val defines_type : t -> bool
 
   (** What it generated, once it has. *)
   val generated : t -> Syntax.Toplevel.t list option

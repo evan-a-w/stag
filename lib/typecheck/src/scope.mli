@@ -74,6 +74,7 @@ type t =
   ; in_functor_specialization : bool
   ; generated : Generated.t option
   ; syntax_splice : Syntax_splice.t option
+  ; macro_depth : int
   ; locks : Env.Lock.t list (** Innermost first. *)
   ; params : Param.t list
   (** Of the functions being checked: their modes are decided by each use of

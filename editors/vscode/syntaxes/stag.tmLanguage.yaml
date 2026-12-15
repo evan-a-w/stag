@@ -94,6 +94,8 @@ repository:
         captures:
           '1': { name: keyword.other.extension.inline.stag }
           '2': { name: punctuation.accessor.root.stag }
+      - name: keyword.other.extension.apply.stag
+        match: '%%?apply{{not_ident}}'
       - name: meta.expect.stag
         begin: '(\[)(%expect){{not_ident}}'
         beginCaptures:
@@ -451,7 +453,7 @@ repository:
 
   type-application:
     name: entity.name.type.stag
-    match: '\b[a-z_]{{ident_char}}*(?=\[)'
+    match: '\b(?:[a-z]{{ident_char}}*|_{{ident_char}}+)(?=\[)'
 
   field:
     match: '(\.)(?!(?:{{keywords}}|let%(?:expect_test|bench)|(?:module|include|end)%inline){{not_ident}})([a-z_]{{ident_char}}*)'

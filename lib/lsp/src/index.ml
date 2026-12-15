@@ -15,11 +15,39 @@ module Span = struct
   ;;
 end
 
+module File_key = struct
+  type t = Loc.File.t [@@deriving compare, equal, hash, sexp_of]
+
+  include functor Hashable.Make_plain
+end
+
+module Decl_key = struct
+  module Namespace = struct
+    type t =
+      | Value
+      | Type
+      | Member
+      | Module
+      | Module_type
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  type t =
+    { namespace : Namespace.t
+    ; name : Canonical_name.t
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include functor Hashable.Make_plain
+end
+
 module Target = struct
   type t =
     | Loc of Loc.t
     | Local of Typed.Ident.t
     | Value of Canonical_name.t
+    | Module of Canonical_name.t
+    | Member of Canonical_name.t
 end
 
 module Label = struct
@@ -41,6 +69,7 @@ module Entry = struct
     ; label : Label.t option
     ; ty : Type.ty option
     ; target : Target.t option
+    ; decl_key : Decl_key.t option
     }
 end
 
@@ -56,9 +85,13 @@ type t =
   { entries : Entry.t Queue.t String.Table.t
   ; locals : Loc.t Typed.Ident.Table.t
   ; values : Loc.t Canonical_name.Table.t
+  ; modules : Loc.t Canonical_name.Table.t
+  ; members : Loc.t Canonical_name.Table.t
+  ; sig_decls : Loc.t Decl_key.Table.t
   ; functions : Int.Hash_set.t String.Table.t
   ; splices : Span.Hash_set.t
   ; self_paths : Module_path.t Int.Table.t
+  ; module_self_paths : Module_path.t Int.Table.t
   ; of_prelude : bool
   }
 
@@ -75,7 +108,7 @@ module Syntax_at = struct
     ; unpacks : (Syntax.Name.t * bool) option Span.Table.t
     ; local_modules : (Syntax.Name.t * Canonical_name.t option) Queue.t
     ; references : Name_reference.t Span.Table.t
-    ; known_files : Loc.File.t list
+    ; known_files : File_key.Hash_set.t
     (** Of the program and [create]'s prelude, in which declarations are found. *)
     }
 
@@ -113,7 +146,7 @@ module Syntax_at = struct
   let declaration t loc =
     let%bind.Option reference = Hashtbl.find t.references (Span.of_loc loc) in
     Option.some_if
-      (List.mem t.known_files reference.declaration.file ~equal:Loc.File.equal)
+      (Hash_set.mem t.known_files reference.declaration.file)
       (Target.Loc reference.declaration)
   ;;
 
@@ -233,6 +266,9 @@ module Syntax_at = struct
       Queue.enqueue t.local_modules (name, mty_target);
       module_expr t ~bound_as:(Some (name, Option.is_some mty_target)) mod_expr;
       recurse body
+    | Apply_macro (m, inner) ->
+      recurse (Syntax.Macro.to_expr m);
+      recurse inner
 
   and module_expr t ~bound_as (m : Syntax.Module_expr.t) =
     match m.txt with
@@ -286,6 +322,13 @@ module Syntax_at = struct
     | Expect_test _
     | Bench _
     | Attribute _ -> ()
+    | Apply (m, inner) ->
+      expr t (Syntax.Macro.to_expr m);
+      local_struct_item t inner
+    | Include_apply (m, items) ->
+      expr t (Syntax.Macro.to_expr m);
+      List.iter items ~f:(local_struct_item t)
+    | Default_apply m | Apply_rest m -> expr t (Syntax.Macro.to_expr m)
   ;;
 end
 
@@ -394,12 +437,18 @@ let add_binder t (name : Syntax.Name.t) ~label ~ty ~ident =
     ignore
       (Hashtbl.add t.locals ~key:ident ~data:name.loc : [ `Ok | `Duplicate ]));
   if is_arrow ty then add_function t name.loc;
+  let decl_key =
+    match (label : Value_name.t) with
+    | Toplevel name -> Some { Decl_key.namespace = Value; name }
+    | Local _ -> None
+  in
   add
     t
     { loc = name.loc
     ; label = Some (Label.Value label)
     ; ty = Some ty
     ; target = Some (Loc name.loc)
+    ; decl_key
     }
 ;;
 
@@ -441,7 +490,14 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
   let recurse = pattern t ~syntax ~program in
   let at table = Hashtbl.find table (Span.of_loc p.loc) in
   let typed () =
-    add t { loc = p.loc; label = None; ty = Some p.ty; target = None }
+    add
+      t
+      { loc = p.loc
+      ; label = None
+      ; ty = Some p.ty
+      ; target = None
+      ; decl_key = None
+      }
   in
   match p.desc with
   | Var ident ->
@@ -475,6 +531,7 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
         ; label = Some (Label.Member constructor.name)
         ; ty = Some p.ty
         ; target = Syntax_at.declaration syntax path.loc
+        ; decl_key = Some { namespace = Member; name = constructor.name }
         });
     List.iter ps ~f:recurse
   | Record fields ->
@@ -482,12 +539,14 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
     let paths = at syntax.fields |> Option.value ~default:[] in
     List.iter fields ~f:(fun (field, p) ->
       Option.iter (field_path paths field) ~f:(fun path ->
+        let name = Typed.Field_ref.name field in
         add
           t
           { loc = path.loc
-          ; label = Some (Label.Member (Typed.Field_ref.name field))
+          ; label = Some (Label.Member name)
           ; ty = Some p.ty
           ; target = Syntax_at.declaration syntax path.loc
+          ; decl_key = Some { namespace = Member; name }
           });
       recurse p)
   | Poly_record { fields; rest } ->
@@ -515,6 +574,7 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
             Some (Label.Value (Local (Syntax.Decl_path.to_string path.txt)))
         ; ty = Some p.ty
         ; target
+        ; decl_key = None
         });
     List.iter args ~f:recurse
 ;;
@@ -539,46 +599,60 @@ let package_slot_label syntax loc ~index ~slot_kinds =
 let rec expr t ~syntax ~program (e : Typed.Expr.t) =
   let recurse = expr t ~syntax ~program in
   let at table = Hashtbl.find table (Span.of_loc e.loc) in
-  let typed ?label ?target () =
-    add t { loc = e.loc; label; ty = Some e.ty; target }
+  let typed ?label ?target ?decl_key () =
+    add t { loc = e.loc; label; ty = Some e.ty; target; decl_key }
   in
   let fields paths fields =
     List.iter
       fields
       ~f:(fun ((field : Typed.Field_ref.t), (value : Typed.Expr.t)) ->
         Option.iter (field_path paths field) ~f:(fun path ->
+          let name = Typed.Field_ref.name field in
           add
             t
             { loc = path.loc
-            ; label = Some (Label.Member (Typed.Field_ref.name field))
+            ; label = Some (Label.Member name)
             ; ty = Some value.ty
             ; target = Syntax_at.declaration syntax path.loc
+            ; decl_key = Some { namespace = Member; name }
             }))
   in
   let var_target : Typed.Var_ref.t -> _ = function
     | Bound binder | Persistent binder ->
       (match binder with
-       | Local ident -> Label.Value ident.name, Some (Target.Local ident)
+       | Local ident -> Label.Value ident.name, Some (Target.Local ident), None
        | Toplevel ident ->
-         ( Label.Value (Toplevel (Typed.Toplevel_ident.name ident))
-         , Some (Value (Typed.Toplevel_ident.name ident)) ))
+         let name = Typed.Toplevel_ident.name ident in
+         ( Label.Value (Toplevel name)
+         , Some (Value name)
+         , Some { Decl_key.namespace = Value; name } ))
     | By_symbol ident ->
-      ( Label.Value (Toplevel (Typed.Toplevel_ident.name ident))
-      , Some (Value (Typed.Toplevel_ident.name ident)) )
-    | Free name -> Label.Value (Local name), None
-    | Prim prim -> Label.Builtin (Sexp.to_string (Prim.sexp_of_t prim)), None
+      let name = Typed.Toplevel_ident.name ident in
+      ( Label.Value (Toplevel name)
+      , Some (Value name)
+      , Some { Decl_key.namespace = Value; name } )
+    | Free name -> Label.Value (Local name), None, None
+    | Prim prim ->
+      Label.Builtin (Sexp.to_string (Prim.sexp_of_t prim)), None, None
     | Intrinsic intrinsic ->
-      Label.Builtin (Intrinsic.public_name intrinsic), None
+      Label.Builtin (Intrinsic.public_name intrinsic), None, None
   in
   (match e.desc with
    | Var (var, _) ->
-     let label, target = var_target var in
+     let label, target, decl_key = var_target var in
      if is_arrow e.ty then add_function t e.loc;
-     typed ~label ?target ()
+     typed ~label ?target ?decl_key ()
    | Let { ident; args; body; _ } ->
      (match at syntax.Syntax_at.unpacks with
       | Some bound_opt ->
-        add t { loc = e.loc; label = None; ty = Some body.ty; target = None };
+        add
+          t
+          { loc = e.loc
+          ; label = None
+          ; ty = Some body.ty
+          ; target = None
+          ; decl_key = None
+          };
         Option.iter bound_opt ~f:(fun (name, has_named_mty) ->
           ignore
             (Hashtbl.add t.locals ~key:ident ~data:name.loc
@@ -591,6 +665,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
               ; label = Some (Label.Module (name.txt, None))
               ; ty = Some body.ty
               ; target = Some (Loc name.loc)
+              ; decl_key = None
               })
       | None ->
         typed ();
@@ -607,8 +682,15 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
    | Assign (var, _, value) ->
      typed ();
      Option.iter (at syntax.assigned) ~f:(fun path ->
-       let label, target = var_target var in
-       add t { loc = path.loc; label = Some label; ty = Some value.ty; target })
+       let label, target, decl_key = var_target var in
+       add
+         t
+         { loc = path.loc
+         ; label = Some label
+         ; ty = Some value.ty
+         ; target
+         ; decl_key
+         })
    | Fun { args; _ } ->
      typed ();
      Option.iter (at syntax.funs) ~f:(fun bindings ->
@@ -626,6 +708,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
          ; label = Some (Label.Member constructor.name)
          ; ty = Some e.ty
          ; target = Syntax_at.declaration syntax path.loc
+         ; decl_key = Some { namespace = Member; name = constructor.name }
          })
    | Record { fields = record; record = _ }
    | Record_update { fields = record; record = _; expr = _ } ->
@@ -635,12 +718,14 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      Option.iter (at syntax.fields) ~f:(fun paths ->
        Option.iter (field_path paths field) ~f:(fun path ->
+         let name = Typed.Field_ref.name field in
          add
            t
            { loc = path.loc
-           ; label = Some (Label.Member (Typed.Field_ref.name field))
+           ; label = Some (Label.Member name)
            ; ty = Some e.ty
            ; target = Syntax_at.declaration syntax path.loc
+           ; decl_key = Some { namespace = Member; name }
            }))
    | Match { cases; exception_cases; _ } ->
      typed ();
@@ -664,6 +749,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
              Some (Label.Value (Local (Syntax.Decl_path.to_string path.txt)))
          ; ty = Some content_ty
          ; target = package_target pkg
+         ; decl_key = None
          })
    | Package_addr { pkg; index; slot_kinds; content_ty }
    | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
@@ -675,6 +761,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
        ; label
        ; ty = Some content_ty
        ; target = package_target pkg
+       ; decl_key = None
        }
    | Dynamic_exn_construct { source; _ } ->
      typed ();
@@ -694,6 +781,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
              Some (Label.Value (Local (Syntax.Decl_path.to_string path.txt)))
          ; ty = Some e.ty
          ; target
+         ; decl_key = None
          })
    | Fresh_exn _
    | Lit _
@@ -723,7 +811,66 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
    | Pack _
    | Error _ -> typed ());
   match e.desc with
-  | Toplevel_splice { code; expansion = _ } -> recurse code
+  | Toplevel_splice { code; expansion } ->
+    recurse code;
+    let splice_loc = e.loc in
+    let let_at_splice =
+      Hashtbl.find syntax.Syntax_at.lets (Span.of_loc splice_loc)
+    in
+    let matches_binder (binder : Syntax.Binder.t) (ident : Typed.Ident.t) =
+      match binder, ident.name with
+      | Name n, Local s -> String.equal n.txt s
+      | Wildcard _, _ | Name _, Toplevel _ -> false
+    in
+    let rec walk_inside (sub : Typed.Expr.t) =
+      if Loc.File.equal sub.loc.file splice_loc.file
+         && sub.loc.start.#offset >= splice_loc.start.#offset
+         && sub.loc.stop.#offset <= splice_loc.stop.#offset
+         && not (Loc.equal sub.loc splice_loc)
+      then recurse sub
+      else (
+        if Loc.equal sub.loc splice_loc
+        then (
+          match sub.desc, let_at_splice with
+          | Let { ident; args; _ }, Some (name, bindings)
+            when matches_binder name ident ->
+            local_binders
+              t
+              program
+              (name :: List.map bindings ~f:fst)
+              (ident :: args)
+          | Let_mut { ident; _ }, Some (name, _) when matches_binder name ident
+            -> local_binders t program [ name ] [ ident ]
+          | Fun { args; _ }, Some (name, [])
+            when matches_binder name (Nonempty_list.hd args) ->
+            local_binders t program [ name ] [ Nonempty_list.hd args ]
+          | Match { cases; exception_cases; _ }, Some (name, []) ->
+            let rec find_var (p : Typed.Pattern.t) =
+              match p.desc with
+              | Var ident when matches_binder name ident ->
+                local_binders t program [ name ] [ ident ]
+              | Or (p, q) ->
+                find_var p;
+                find_var q
+              | Deref p -> find_var p
+              | Tuple ps | Array { items = ps; open_ = _ } | Construct (_, ps)
+                -> List.iter ps ~f:find_var
+              | Poly_variant (_, p) -> Option.iter p ~f:find_var
+              | Record fields -> List.iter fields ~f:(fun (_, p) -> find_var p)
+              | Poly_record { fields; rest } ->
+                (match rest with
+                 | Bind ident when matches_binder name ident ->
+                   local_binders t program [ name ] [ ident ]
+                 | Bind _ | Closed | Open -> ());
+                List.iter fields ~f:(fun (_, p) -> find_var p)
+              | Dynamic_exception { args; _ } -> List.iter args ~f:find_var
+              | Any | Lit _ | Error _ | Var _ -> ()
+            in
+            List.iter (cases @ exception_cases) ~f:(fun (p, _) -> find_var p)
+          | _ -> ());
+        List.iter (Typed.Expr.sub_exprs sub) ~f:walk_inside)
+    in
+    walk_inside expansion
   | Pack _
   | Package_get _
   | Package_get_mut _
@@ -779,7 +926,19 @@ let rec sig_value_decls t ~prefix (mty : Syntax.Module_type.t) =
       | Module_alias _
       | Module_type _
       | Include _
-      | Default_modality _ -> ())
+      | Include_splice _
+      | Default_apply _
+      | Apply_rest _ -> ()
+      | Apply (_, inner) ->
+        sig_value_decls
+          t
+          ~prefix
+          (Located.create ~loc:inner.loc (Syntax.Module_type.Sig [ inner ]))
+      | Include_apply (_, items) ->
+        sig_value_decls
+          t
+          ~prefix
+          (Located.create ~loc:mty.loc (Syntax.Module_type.Sig items)))
   | With (mty, _) -> sig_value_decls t ~prefix mty
   | Functor ((param, param_mty), result) ->
     sig_value_decls
@@ -793,6 +952,7 @@ let rec sig_value_decls t ~prefix (mty : Syntax.Module_type.t) =
 (* The declarations of [toplevels], in the module [prefix], by canonical name. *)
 let rec declarations
   t
+  ~record_entries
   ~up_to_date
   ~values
   ~prefix
@@ -804,6 +964,33 @@ let rec declarations
   let set table (name : Syntax.Name.t) =
     Hashtbl.set table ~key:(canonical name) ~data:name.loc
   in
+  let is_written (loc : Loc.t) = loc.start.#offset < loc.stop.#offset in
+  let record_module (name : Syntax.Name.t) =
+    if not (Loc.is_none name.loc) then set t.modules name;
+    if record_entries && is_written name.loc
+    then
+      add
+        t
+        { loc = name.loc
+        ; label = None
+        ; ty = None
+        ; target = Some (Loc name.loc)
+        ; decl_key = Some { namespace = Module; name = canonical name }
+        }
+  in
+  let record_member (name : Syntax.Name.t) =
+    set t.members name;
+    if record_entries && is_written name.loc
+    then
+      add
+        t
+        { loc = name.loc
+        ; label = None
+        ; ty = None
+        ; target = Some (Loc name.loc)
+        ; decl_key = Some { namespace = Member; name = canonical name }
+        }
+  in
   let rec item (toplevel : Syntax.Toplevel.t) =
     match toplevel.txt with
     | Attributed (toplevel, _) -> item toplevel
@@ -814,39 +1001,61 @@ let rec declarations
     | Let_mut (name, _, _) ->
       set t.values name;
       Hashtbl.set values ~key:(canonical name) ~data:(name, [])
-    | Type _ | Exception _ | Malformed_exception _ -> ()
+    | Type decl ->
+      let rec decl_kind : Syntax.Type_decl.Kind.t -> unit = function
+        | Variant constructors ->
+          List.iter constructors ~f:(fun (ctor, _) -> record_member ctor)
+        | Record fields ->
+          List.iter fields ~f:(fun (field, _) -> record_member field)
+        | Malformed kind -> decl_kind kind
+        | Alias _ | Abstract | Abstract_unsized | Splice _ -> ()
+      in
+      decl_kind decl.kind
+    | Exception (name, _) -> record_member name
+    | Malformed_exception _ -> ()
     | External { name; ty = _; symbol = _ } ->
       set t.values name;
       Hashtbl.set values ~key:(canonical name) ~data:(name, [])
     | Module (name, toplevels) ->
+      record_module name;
       declarations
         t
+        ~record_entries
         ~up_to_date
         ~values
         ~prefix:(Module_path.child prefix (Name name.txt))
         toplevels
     | Sealed_module (name, _, body) ->
-      declarations
-        t
-        ~up_to_date
-        ~values
-        ~prefix:(Module_path.child prefix (Name name.txt))
-        (Syntax.Sealed_body.toplevels body)
+      (match body with
+       | Struct toplevels ->
+         record_module name;
+         declarations
+           t
+           ~record_entries
+           ~up_to_date
+           ~values
+           ~prefix:(Module_path.child prefix (Name name.txt))
+           toplevels
+       | Interface_stub -> ())
     | Functor { name; params; result = _; body } ->
+      record_module name;
       let prefix = Module_path.child prefix (Name name.txt) in
       List.iter params ~f:(fun (param, mty) ->
         sig_value_decls
           t
           ~prefix:(Module_path.child prefix (Name param.txt))
           mty);
-      declarations t ~up_to_date ~values ~prefix body
+      declarations t ~record_entries ~up_to_date ~values ~prefix body
+    | Module_alias (name, _, _) -> record_module name
     | Module_apply { name; args; _ } ->
+      record_module name;
       List.iteri args ~f:(fun i arg ->
         match arg with
         | Arg_path _ -> ()
         | Arg_struct toplevels ->
           declarations
             t
+            ~record_entries
             ~up_to_date
             ~values
             ~prefix:(Module_path.child prefix (Struct_arg (name.txt, i)))
@@ -855,6 +1064,7 @@ let rec declarations
       Hash_set.add t.splices (splice_span toplevel);
       declarations
         t
+        ~record_entries
         ~up_to_date
         ~values
         ~prefix:(Module_path.child prefix (Name name.txt))
@@ -863,12 +1073,22 @@ let rec declarations
       Hash_set.add t.splices (splice_span toplevel);
       declarations
         t
+        ~record_entries
         ~up_to_date
         ~values
         ~prefix
         (up_to_date_expansion ~up_to_date toplevel)
+    | Apply (_, inner) ->
+      Hash_set.add t.splices (Span.of_loc toplevel.loc);
+      declarations t ~record_entries ~up_to_date ~values ~prefix [ inner ]
+    | Include_apply (_, items) ->
+      Hash_set.add t.splices (Span.of_loc toplevel.loc);
+      declarations t ~record_entries ~up_to_date ~values ~prefix items
+    | Default_apply _ | Apply_rest _ ->
+      Hash_set.add t.splices (Span.of_loc toplevel.loc)
     | Implicit_module { name; type_params = _; implicit_params; mty = _; rhs }
       ->
+      record_module name;
       let sub_prefix = Module_path.child prefix (Name name.txt) in
       List.iter implicit_params ~f:(fun (param, param_mty) ->
         sig_value_decls
@@ -877,7 +1097,13 @@ let rec declarations
           param_mty);
       (match rhs with
        | Implicit_struct toplevels ->
-         declarations t ~up_to_date ~values ~prefix:sub_prefix toplevels
+         declarations
+           t
+           ~record_entries
+           ~up_to_date
+           ~values
+           ~prefix:sub_prefix
+           toplevels
        | Implicit_alias _ -> ()
        | Implicit_apply { args; _ } ->
          List.iteri args ~f:(fun i arg ->
@@ -886,13 +1112,220 @@ let rec declarations
            | Arg_struct toplevels ->
              declarations
                t
+               ~record_entries
                ~up_to_date
                ~values
                ~prefix:(Module_path.child prefix (Struct_arg (name.txt, i)))
                toplevels.txt))
-    | Expect_test _ | Bench _ | Module_alias _ | Module_type _ -> ()
+    | Expect_test _ | Bench _ | Module_type _ -> ()
   in
   List.iter toplevels ~f:item
+;;
+
+let rec collect_sig_mty ~known_files table ~prefix (mty : Syntax.Module_type.t) =
+  let add namespace (name : Syntax.Name.t) =
+    if (not (Loc.is_none name.loc)) && Hash_set.mem known_files name.loc.file
+    then
+      Hashtbl.set
+        table
+        ~key:
+          { Decl_key.namespace; name = Canonical_name.create prefix name.txt }
+        ~data:name.loc
+  in
+  match mty.txt with
+  | Sig items ->
+    List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+      match item.txt with
+      | Val { name; _ } -> add Value name
+      | Type decl ->
+        add Type decl.name;
+        let rec decl_kind : Syntax.Type_decl.Kind.t -> unit = function
+          | Variant constructors ->
+            List.iter constructors ~f:(fun (ctor, _) -> add Member ctor)
+          | Record fields ->
+            List.iter fields ~f:(fun (field, _) -> add Member field)
+          | Malformed kind -> decl_kind kind
+          | Alias _ | Abstract | Abstract_unsized | Splice _ -> ()
+        in
+        decl_kind decl.kind
+      | Exception (name, _) -> add Member name
+      | Module (name, sub_mty) ->
+        add Module name;
+        collect_sig_mty
+          ~known_files
+          table
+          ~prefix:(Module_path.child prefix (Name name.txt))
+          sub_mty
+      | Module_alias (name, _) -> add Module name
+      | Implicit_module
+          { name
+          ; type_params = _
+          ; implicit_params
+          ; mty = sub_mty
+          ; fallback = _
+          } ->
+        add Module name;
+        let sub_prefix = Module_path.child prefix (Name name.txt) in
+        List.iter implicit_params ~f:(fun (param, param_mty) ->
+          collect_sig_mty
+            ~known_files
+            table
+            ~prefix:(Module_path.child sub_prefix (Name param.txt))
+            param_mty);
+        collect_sig_mty ~known_files table ~prefix:sub_prefix sub_mty
+      | Module_type (name, _) -> add Module_type name
+      | Include sub_mty -> collect_sig_mty ~known_files table ~prefix sub_mty
+      | Apply (_, inner) ->
+        collect_sig_mty
+          ~known_files
+          table
+          ~prefix
+          (Located.create ~loc:inner.loc (Syntax.Module_type.Sig [ inner ]))
+      | Include_apply (_, items) ->
+        collect_sig_mty
+          ~known_files
+          table
+          ~prefix
+          (Located.create ~loc:mty.loc (Syntax.Module_type.Sig items))
+      | Include_splice _ | Default_apply _ | Apply_rest _ -> ())
+  | With (sub_mty, _) -> collect_sig_mty ~known_files table ~prefix sub_mty
+  | Functor ((param, param_mty), result) ->
+    collect_sig_mty
+      ~known_files
+      table
+      ~prefix:(Module_path.child prefix (Name param.txt))
+      param_mty;
+    collect_sig_mty ~known_files table ~prefix result
+  | Path _ -> ()
+;;
+
+(* Walks signatures nested in [toplevels], visiting bodies before sealing
+   signatures so outer signatures override inner inline ones. *)
+let rec collect_sig_toplevels
+  ~known_files
+  ~up_to_date
+  table
+  ~prefix
+  (toplevels : Syntax.Toplevel.t list)
+  =
+  List.iter toplevels ~f:(fun (toplevel : Syntax.Toplevel.t) ->
+    match toplevel.txt with
+    | Attributed (inner, _) ->
+      collect_sig_toplevels ~known_files ~up_to_date table ~prefix [ inner ]
+    | Module (name, members) ->
+      collect_sig_toplevels
+        ~known_files
+        ~up_to_date
+        table
+        ~prefix:(Module_path.child prefix (Name name.txt))
+        members
+    | Sealed_module (name, mty, body) ->
+      let sub_prefix = Module_path.child prefix (Name name.txt) in
+      collect_sig_toplevels
+        ~known_files
+        ~up_to_date
+        table
+        ~prefix:sub_prefix
+        (Syntax.Sealed_body.toplevels body);
+      collect_sig_mty ~known_files table ~prefix:sub_prefix mty
+    | Module_alias (name, Some mty, _) ->
+      collect_sig_mty
+        ~known_files
+        table
+        ~prefix:(Module_path.child prefix (Name name.txt))
+        mty
+    | Functor { name; params; result; body } ->
+      let sub_prefix = Module_path.child prefix (Name name.txt) in
+      collect_sig_toplevels
+        ~known_files
+        ~up_to_date
+        table
+        ~prefix:sub_prefix
+        body;
+      List.iter params ~f:(fun (param, param_mty) ->
+        collect_sig_mty
+          ~known_files
+          table
+          ~prefix:(Module_path.child sub_prefix (Name param.txt))
+          param_mty);
+      Option.iter
+        result
+        ~f:(collect_sig_mty ~known_files table ~prefix:sub_prefix)
+    | Module_apply { name; mty; args; _ } ->
+      List.iteri args ~f:(fun i arg ->
+        match arg with
+        | Arg_path _ -> ()
+        | Arg_struct members ->
+          collect_sig_toplevels
+            ~known_files
+            ~up_to_date
+            table
+            ~prefix:(Module_path.child prefix (Struct_arg (name.txt, i)))
+            members.txt);
+      Option.iter
+        mty
+        ~f:
+          (collect_sig_mty
+             ~known_files
+             table
+             ~prefix:(Module_path.child prefix (Name name.txt)))
+    | Implicit_module { name; type_params = _; implicit_params; mty; rhs } ->
+      let sub_prefix = Module_path.child prefix (Name name.txt) in
+      (match rhs with
+       | Implicit_struct members ->
+         collect_sig_toplevels
+           ~known_files
+           ~up_to_date
+           table
+           ~prefix:sub_prefix
+           members
+       | Implicit_alias _ -> ()
+       | Implicit_apply { args; _ } ->
+         List.iteri args ~f:(fun i arg ->
+           match arg with
+           | Arg_path _ -> ()
+           | Arg_struct members ->
+             collect_sig_toplevels
+               ~known_files
+               ~up_to_date
+               table
+               ~prefix:(Module_path.child prefix (Struct_arg (name.txt, i)))
+               members.txt));
+      List.iter implicit_params ~f:(fun (param, param_mty) ->
+        collect_sig_mty
+          ~known_files
+          table
+          ~prefix:(Module_path.child sub_prefix (Name param.txt))
+          param_mty);
+      Option.iter mty ~f:(collect_sig_mty ~known_files table ~prefix:sub_prefix)
+    | Module_splice (name, _, _) ->
+      collect_sig_toplevels
+        ~known_files
+        ~up_to_date
+        table
+        ~prefix:(Module_path.child prefix (Name name.txt))
+        (up_to_date_expansion ~up_to_date toplevel)
+    | Include _ ->
+      collect_sig_toplevels
+        ~known_files
+        ~up_to_date
+        table
+        ~prefix
+        (up_to_date_expansion ~up_to_date toplevel)
+    | Apply (_, inner) ->
+      collect_sig_toplevels ~known_files ~up_to_date table ~prefix [ inner ]
+    | Include_apply (_, items) ->
+      collect_sig_toplevels ~known_files ~up_to_date table ~prefix items
+    | Default_apply _ | Apply_rest _ -> ()
+    | Let _
+    | Let_nonrec _
+    | Let_mut _
+    | Type _
+    | Exception _
+    | External _
+    | Malformed_exception _
+    | Module_alias (_, None, _)
+    | Module_type _ | Expect_test _ | Bench _ | Attribute _ -> ())
 ;;
 
 module Sig_target = struct
@@ -1100,6 +1533,23 @@ let rec sig_mty
   | Path _ -> ()
 
 and sig_items t ~has_implementation ~sig_items ~prefix items =
+  sig_items_loop t ~has_implementation ~sig_items ~prefix items
+
+and sig_items_loop t ~has_implementation ~sig_items ~prefix items =
+  let add_sig_entry namespace (name : Syntax.Name.t) ~target =
+    let canonical = Canonical_name.create prefix name.txt in
+    add
+      t
+      { loc = name.loc
+      ; label = None
+      ; ty = None
+      ; target = Option.some_if has_implementation (target canonical)
+      ; decl_key =
+          Option.some_if
+            has_implementation
+            { Decl_key.namespace; name = canonical }
+      }
+  in
   List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
     match item.txt with
     | Val { name; _ } ->
@@ -1111,8 +1561,13 @@ and sig_items t ~has_implementation ~sig_items ~prefix items =
         ; ty =
             Option.bind sig_items ~f:(fun items -> find_sig_val items name.txt)
         ; target = Option.some_if has_implementation (Target.Value canonical)
+        ; decl_key =
+            Option.some_if
+              has_implementation
+              { Decl_key.namespace = Value; name = canonical }
         }
     | Module (name, mty) ->
+      add_sig_entry Module name ~target:(fun cn -> Target.Module cn);
       let sub_target =
         Option.bind sig_items ~f:(fun items ->
           find_sig_module_or_functor items name.txt)
@@ -1123,6 +1578,8 @@ and sig_items t ~has_implementation ~sig_items ~prefix items =
         ~target:sub_target
         ~prefix:(Module_path.child prefix (Name name.txt))
         mty
+    | Module_alias (name, _) ->
+      add_sig_entry Module name ~target:(fun cn -> Target.Module cn)
     | Module_type (name, mty) ->
       let sub_target =
         Option.bind sig_items ~f:(fun items ->
@@ -1136,6 +1593,7 @@ and sig_items t ~has_implementation ~sig_items ~prefix items =
         mty
     | Implicit_module
         { name; type_params = _; implicit_params; mty; fallback = _ } ->
+      add_sig_entry Module name ~target:(fun cn -> Target.Module cn);
       let sub_prefix = Module_path.child prefix (Name name.txt) in
       let implicit_sig =
         Option.bind sig_items ~f:(fun items ->
@@ -1161,8 +1619,25 @@ and sig_items t ~has_implementation ~sig_items ~prefix items =
         ~target:(Option.bind sig_body ~f:implicit_mty_target)
         ~prefix:sub_prefix
         mty
-    | Type _ | Exception _ | Module_alias _ | Include _ | Default_modality _ ->
-      ())
+    | Type decl ->
+      let rec decl_kind : Syntax.Type_decl.Kind.t -> unit = function
+        | Variant constructors ->
+          List.iter constructors ~f:(fun (ctor, _) ->
+            add_sig_entry Member ctor ~target:(fun cn -> Target.Member cn))
+        | Record fields ->
+          List.iter fields ~f:(fun (field, _) ->
+            add_sig_entry Member field ~target:(fun cn -> Target.Member cn))
+        | Malformed kind -> decl_kind kind
+        | Alias _ | Abstract | Abstract_unsized | Splice _ -> ()
+      in
+      decl_kind decl.kind
+    | Exception (name, _) ->
+      add_sig_entry Member name ~target:(fun cn -> Target.Member cn)
+    | Apply (_, inner) ->
+      sig_items_loop t ~has_implementation ~sig_items ~prefix [ inner ]
+    | Include_apply (_, items) ->
+      sig_items_loop t ~has_implementation ~sig_items ~prefix items
+    | Include _ | Include_splice _ | Default_apply _ | Apply_rest _ -> ())
 ;;
 
 let rec sig_vals
@@ -1319,7 +1794,15 @@ let rec sig_vals
     | External _
     | Malformed_exception _
     | Module_alias (_, None, _)
-    | Module_splice _ | Include _ | Expect_test _ | Bench _ | Attribute _ -> ())
+    | Module_splice _
+    | Include _
+    | Expect_test _
+    | Bench _
+    | Attribute _
+    | Default_apply _
+    | Apply_rest _ -> ()
+    | Apply (_, inner) -> sig_vals t ~sig_items ~prefix [ inner ]
+    | Include_apply (_, items) -> sig_vals t ~sig_items ~prefix items)
 ;;
 
 let enter_module (prefix : Module_path.t) name =
@@ -1365,58 +1848,71 @@ let unapply_path (path : Module_path.t) =
 ;;
 
 let collect_self_paths ~of_prelude (signature : Signature.t) =
-  let table = Int.Table.create () in
+  let display = Int.Table.create () in
+  let real = Int.Table.create () in
   let root =
     if of_prelude then Module_path.prelude [] else Module_path.program []
   in
-  let add_self (self : Module_path.t) ~prefix =
+  let add_self ~is_real (self : Module_path.t) ~prefix =
     match self with
     | { root = Self id; segments = [] } ->
-      Hashtbl.set table ~key:id ~data:prefix
+      Hashtbl.set display ~key:id ~data:prefix;
+      if is_real then Hashtbl.set real ~key:id ~data:prefix
     | { root = Self _ | Program | Prelude | Local _; segments = _ } -> ()
   in
-  let rec walk_items ~prefix (items : Signature.t) =
+  let rec walk_items ~is_real ~prefix (items : Signature.t) =
     List.iter items ~f:(function
       | Signature.Item.Module { name; items; implementation = _ } ->
-        walk_items ~prefix:(Module_path.child prefix (Name name)) items
+        walk_items ~is_real ~prefix:(Module_path.child prefix (Name name)) items
       | Functor { name; params; items; implementation = _ } ->
         let prefix = Module_path.child prefix (Name name) in
         List.iter params ~f:(fun (param, param_items) ->
-          walk_items ~prefix:(Module_path.child prefix (Name param)) param_items);
-        walk_items ~prefix items
+          walk_items
+            ~is_real
+            ~prefix:(Module_path.child prefix (Name param))
+            param_items);
+        walk_items ~is_real ~prefix items
       | Module_type { name; body } ->
-        walk_mty ~prefix:(Module_path.child prefix (Name name)) body
+        walk_mty
+          ~is_real:false
+          ~prefix:(Module_path.child prefix (Name name))
+          body
       | Module_functor { name; params; result } ->
         walk_mty
+          ~is_real
           ~prefix:(Module_path.child prefix (Name name))
           (Functor { params; result })
       | Implicit_module { name; implicit_params; body; _ } ->
         let prefix = Module_path.child prefix (Name name) in
         List.iter implicit_params ~f:(fun (param, param_self, param_mty) ->
           let param_prefix = Module_path.child prefix (Name param) in
-          add_self param_self ~prefix:param_prefix;
-          walk_implicit_mty ~prefix:param_prefix param_mty);
-        walk_implicit_mty ~prefix body
-      | Value { scheme; _ } -> register_implicit_self_paths table scheme
+          add_self ~is_real param_self ~prefix:param_prefix;
+          walk_implicit_mty ~is_real ~prefix:param_prefix param_mty);
+        walk_implicit_mty ~is_real ~prefix body
+      | Value { scheme; _ } -> register_implicit_self_paths display scheme
       | Type _ | Exception _ | Module_alias _ -> ())
-  and walk_implicit_mty ~prefix (imty : Signature.Implicit_module_type.t) =
+  and walk_implicit_mty
+    ~is_real
+    ~prefix
+    (imty : Signature.Implicit_module_type.t)
+    =
     match imty with
-    | Anonymous mty -> walk_mty ~prefix mty
+    | Anonymous mty -> walk_mty ~is_real ~prefix mty
     | Named _ | Include_bundle _ -> ()
-  and walk_mty ~prefix (mty : Signature.Module_type.t) =
+  and walk_mty ~is_real ~prefix (mty : Signature.Module_type.t) =
     match mty with
     | Sig { self; items } ->
-      add_self self ~prefix;
-      walk_items ~prefix items
+      add_self ~is_real self ~prefix;
+      walk_items ~is_real ~prefix items
     | Functor { params; result } ->
       List.iter params ~f:(fun (param, param_self, param_mty) ->
         let param_prefix = Module_path.child prefix (Name param) in
-        add_self param_self ~prefix:param_prefix;
-        walk_mty ~prefix:param_prefix param_mty);
-      walk_mty ~prefix result
+        add_self ~is_real param_self ~prefix:param_prefix;
+        walk_mty ~is_real ~prefix:param_prefix param_mty);
+      walk_mty ~is_real ~prefix result
   in
-  walk_items ~prefix:root signature;
-  table
+  walk_items ~is_real:true ~prefix:root signature;
+  display, real
 ;;
 
 let create
@@ -1437,80 +1933,166 @@ let create
   let root = Module_path.program [] in
   let files = List.concat_map groups ~f:(files ~prefix:root) in
   let interfaces = List.concat_map groups ~f:(group_interfaces ~prefix:root) in
+  let file_of (loc : Loc.t) = if Loc.is_none loc then [] else [ loc.file ] in
+  let mty_file (mty : Syntax.Module_type.t) = file_of mty.loc in
   let rec toplevel_files (toplevel : Syntax.Toplevel.t) =
-    toplevel.loc.file
-    ::
-    (match toplevel.txt with
-     | Module (_, members) -> List.concat_map members ~f:toplevel_files
-     | Sealed_module (_, mty, Struct members) ->
-       mty.loc.file :: List.concat_map members ~f:toplevel_files
-     | Sealed_module (_, mty, Interface_stub) -> [ mty.loc.file ]
-     | Module_alias (_, Some mty, _) | Module_type (_, mty) -> [ mty.loc.file ]
-     | Functor { params; result; body = members; _ } ->
-       List.map params ~f:(fun (_, mty) -> mty.loc.file)
-       @ Option.to_list (Option.map result ~f:(fun mty -> mty.loc.file))
-       @ List.concat_map members ~f:toplevel_files
-     | Module_apply { mty; args; _ } ->
-       Option.to_list (Option.map mty ~f:(fun mty -> mty.loc.file))
-       @ List.concat_map args ~f:(function
-         | Arg_path _ -> []
-         | Arg_struct toplevels ->
-           List.concat_map toplevels.txt ~f:toplevel_files)
-     | Implicit_module { implicit_params; mty; rhs; _ } ->
-       List.map implicit_params ~f:(fun (_, mty) -> mty.loc.file)
-       @ Option.to_list (Option.map mty ~f:(fun mty -> mty.loc.file))
-       @
-         (match rhs with
-         | Implicit_struct members -> List.concat_map members ~f:toplevel_files
-         | Implicit_alias _ -> []
-         | Implicit_apply { args; _ } ->
-           List.concat_map args ~f:(function
-             | Arg_path _ -> []
-             | Arg_struct toplevels ->
-               List.concat_map toplevels.txt ~f:toplevel_files))
-     | Attributed (toplevel, _) -> toplevel_files toplevel
-     | Let _
-     | Let_nonrec _
-     | Let_mut _
-     | Type _
-     | Exception _
-     | External _
-     | Malformed_exception _
-     | Module_alias (_, None, _)
-     | Module_splice _ | Include _ | Expect_test _ | Bench _ | Attribute _ -> [])
+    match toplevel.txt with
+    | Sealed_module (_, mty, Interface_stub) -> mty_file mty
+    | Module (_, members) ->
+      file_of toplevel.loc @ List.concat_map members ~f:toplevel_files
+    | Sealed_module (_, mty, Struct members) ->
+      file_of toplevel.loc
+      @ mty_file mty
+      @ List.concat_map members ~f:toplevel_files
+    | Module_alias (_, Some mty, _) | Module_type (_, mty) ->
+      file_of toplevel.loc @ mty_file mty
+    | Functor { params; result; body = members; _ } ->
+      file_of toplevel.loc
+      @ List.concat_map params ~f:(fun (_, mty) -> mty_file mty)
+      @ Option.value_map result ~default:[] ~f:mty_file
+      @ List.concat_map members ~f:toplevel_files
+    | Module_apply { mty; args; _ } ->
+      file_of toplevel.loc
+      @ Option.value_map mty ~default:[] ~f:mty_file
+      @ List.concat_map args ~f:(function
+        | Arg_path _ -> []
+        | Arg_struct toplevels ->
+          List.concat_map toplevels.txt ~f:toplevel_files)
+    | Implicit_module { implicit_params; mty; rhs; _ } ->
+      file_of toplevel.loc
+      @ List.concat_map implicit_params ~f:(fun (_, mty) -> mty_file mty)
+      @ Option.value_map mty ~default:[] ~f:mty_file
+      @
+        (match rhs with
+        | Implicit_struct members -> List.concat_map members ~f:toplevel_files
+        | Implicit_alias _ -> []
+        | Implicit_apply { args; _ } ->
+          List.concat_map args ~f:(function
+            | Arg_path _ -> []
+            | Arg_struct toplevels ->
+              List.concat_map toplevels.txt ~f:toplevel_files))
+    | Attributed (toplevel, _) -> file_of toplevel.loc @ toplevel_files toplevel
+    | Let _
+    | Let_nonrec _
+    | Let_mut _
+    | Type _
+    | Exception _
+    | External _
+    | Malformed_exception _
+    | Module_alias (_, None, _)
+    | Module_splice _
+    | Include _
+    | Expect_test _
+    | Bench _
+    | Attribute _
+    | Apply _
+    | Include_apply _
+    | Default_apply _
+    | Apply_rest _ -> file_of toplevel.loc
+  in
+  let self_paths, module_self_paths =
+    collect_self_paths ~of_prelude checked.signature
   in
   let t =
     { entries = String.Table.create ()
     ; locals = Typed.Ident.Table.create ()
     ; values = Canonical_name.Table.create ()
+    ; modules = Canonical_name.Table.create ()
+    ; members = Canonical_name.Table.create ()
+    ; sig_decls = Decl_key.Table.create ()
     ; functions = String.Table.create ()
     ; splices = Span.Hash_set.create ()
-    ; self_paths = collect_self_paths ~of_prelude checked.signature
+    ; self_paths
+    ; module_self_paths
     ; of_prelude
     }
   in
   declarations
     t
+    ~record_entries:false
     ~up_to_date
     ~values:(Canonical_name.Table.create ())
     ~prefix:(Module_path.prelude [])
     prelude;
   let values = Canonical_name.Table.create () in
   List.iter files ~f:(fun (prefix, toplevel) ->
-    declarations t ~up_to_date ~values ~prefix [ toplevel ]);
+    declarations t ~record_entries:true ~up_to_date ~values ~prefix [ toplevel ]);
+  let known_files =
+    List.concat_map (List.map files ~f:snd @ prelude) ~f:toplevel_files
+    @ List.concat_map interfaces ~f:(fun (_, mty) -> mty_file mty)
+    |> File_key.Hash_set.of_list
+  in
+  (* Precedence for [sig_decls] (later writes win):
+     1. Inline sealing signatures inside [.stag] bodies
+     2. Library [.stagi] interfaces (outer before inner)
+     3. Module [.stagi] interfaces (highest precedence) *)
+  collect_sig_toplevels
+    ~known_files
+    ~up_to_date
+    t.sig_decls
+    ~prefix:(Module_path.prelude [])
+    prelude;
+  List.iter files ~f:(fun (prefix, toplevel) ->
+    match toplevel.txt with
+    | Sealed_module (name, _, body) ->
+      collect_sig_toplevels
+        ~known_files
+        ~up_to_date
+        t.sig_decls
+        ~prefix:(Module_path.child prefix (Name name.txt))
+        (Syntax.Sealed_body.toplevels body)
+    | _ ->
+      collect_sig_toplevels
+        ~known_files
+        ~up_to_date
+        t.sig_decls
+        ~prefix
+        [ toplevel ]);
+  List.iter interfaces ~f:(fun (prefix, mty) ->
+    collect_sig_mty ~known_files t.sig_decls ~prefix mty);
+  List.iter files ~f:(fun (prefix, toplevel) ->
+    match toplevel.txt with
+    | Sealed_module (name, mty, _) ->
+      collect_sig_mty
+        ~known_files
+        t.sig_decls
+        ~prefix:(Module_path.child prefix (Name name.txt))
+        mty
+    | _ -> ());
   let syntax =
     Syntax_at.create
       ~references:
         (Option.value_exn
            checked.references
            ~message:"Index.create: [checked] did not record its references")
-      ~known_files:
-        (List.concat_map (List.map files ~f:snd @ prelude) ~f:toplevel_files
-         @ List.map interfaces ~f:(fun (_, (mty : Syntax.Module_type.t)) ->
-           mty.loc.file)
-         |> List.dedup_and_sort ~compare:Loc.File.compare)
+      ~known_files
   in
   let bench_params = Span.Table.create () in
+  let rec syntax_of_mty (mty : Syntax.Module_type.t) =
+    match mty.txt with
+    | Path _ -> ()
+    | With (mty, _) -> syntax_of_mty mty
+    | Functor ((_, param_mty), result_mty) ->
+      syntax_of_mty param_mty;
+      syntax_of_mty result_mty
+    | Sig items -> List.iter items ~f:syntax_of_sig_item
+  and syntax_of_sig_item (item : Syntax.Module_type.Item.t) =
+    match item.txt with
+    | Module (_, mty) | Module_type (_, mty) | Include mty -> syntax_of_mty mty
+    | Implicit_module { implicit_params; mty; _ } ->
+      List.iter implicit_params ~f:(fun (_, pmty) -> syntax_of_mty pmty);
+      syntax_of_mty mty
+    | Include_splice e -> Syntax_at.expr syntax e
+    | Apply (m, inner) ->
+      Syntax_at.expr syntax (Syntax.Macro.to_expr m);
+      syntax_of_sig_item inner
+    | Include_apply (m, items) ->
+      Syntax_at.expr syntax (Syntax.Macro.to_expr m);
+      List.iter items ~f:syntax_of_sig_item
+    | Default_apply m | Apply_rest m ->
+      Syntax_at.expr syntax (Syntax.Macro.to_expr m)
+    | Val _ | Type _ | Exception _ | Module_alias _ -> ()
+  in
   let rec syntax_of_toplevel (toplevel : Syntax.Toplevel.t) =
     match toplevel.txt with
     | Module_splice (_, e, _) | Include (e, _) ->
@@ -1527,16 +2109,23 @@ let create
         Hashtbl.set bench_params ~key:(Span.of_loc toplevel.loc) ~data:name;
         List.iter args ~f:(Syntax_at.expr syntax));
       Syntax_at.expr syntax body
-    | Module (_, toplevels)
-    | Sealed_module (_, _, Struct toplevels)
-    | Functor { body = toplevels; _ } ->
+    | Module (_, toplevels) -> List.iter toplevels ~f:syntax_of_toplevel
+    | Sealed_module (_, mty, Struct toplevels) ->
+      syntax_of_mty mty;
       List.iter toplevels ~f:syntax_of_toplevel
-    | Sealed_module (_, _, Interface_stub) -> ()
-    | Module_apply { args; _ } ->
+    | Sealed_module (_, mty, Interface_stub) -> syntax_of_mty mty
+    | Functor { params; result; body = toplevels; _ } ->
+      List.iter params ~f:(fun (_, pmty) -> syntax_of_mty pmty);
+      Option.iter result ~f:syntax_of_mty;
+      List.iter toplevels ~f:syntax_of_toplevel
+    | Module_apply { mty; args; _ } ->
+      Option.iter mty ~f:syntax_of_mty;
       List.iter args ~f:(function
         | Arg_path _ -> ()
         | Arg_struct toplevels -> List.iter toplevels.txt ~f:syntax_of_toplevel)
-    | Implicit_module { rhs; _ } ->
+    | Implicit_module { implicit_params; mty; rhs; _ } ->
+      List.iter implicit_params ~f:(fun (_, pmty) -> syntax_of_mty pmty);
+      Option.iter mty ~f:syntax_of_mty;
       (match rhs with
        | Implicit_struct toplevels -> List.iter toplevels ~f:syntax_of_toplevel
        | Implicit_alias _ -> ()
@@ -1545,15 +2134,21 @@ let create
            | Arg_path _ -> ()
            | Arg_struct toplevels ->
              List.iter toplevels.txt ~f:syntax_of_toplevel))
+    | Module_alias (_, mty, _) -> Option.iter mty ~f:syntax_of_mty
+    | Module_type (_, mty) -> syntax_of_mty mty
     | Attributed (toplevel, _) -> syntax_of_toplevel toplevel
-    | Type _
-    | Exception _
-    | External _
-    | Malformed_exception _
-    | Module_alias _
-    | Attribute _
-    | Module_type _ -> ()
+    | Apply (m, inner) ->
+      Syntax_at.expr syntax (Syntax.Macro.to_expr m);
+      syntax_of_toplevel inner
+    | Include_apply (m, items) ->
+      Syntax_at.expr syntax (Syntax.Macro.to_expr m);
+      List.iter items ~f:syntax_of_toplevel
+    | Default_apply m | Apply_rest m ->
+      Syntax_at.expr syntax (Syntax.Macro.to_expr m)
+    | Type _ | Exception _ | External _ | Malformed_exception _ | Attribute _ ->
+      ()
   in
+  List.iter interfaces ~f:(fun (_, mty) -> syntax_of_mty mty);
   List.iter files ~f:(fun (_, toplevel) -> syntax_of_toplevel toplevel);
   Queue.iter syntax.local_modules ~f:(fun (name, mty_target) ->
     add
@@ -1562,6 +2157,7 @@ let create
       ; label = Some (Label.Module (name.txt, mty_target))
       ; ty = None
       ; target = Some (Loc name.loc)
+      ; decl_key = None
       });
   let index_occurrence
     ({ loc; kind; path; declaration; quoted } : Syntax_names.Occurrence.t)
@@ -1594,6 +2190,9 @@ let create
         ; label = Some label
         ; ty = None
         ; target = (if quoted then None else Syntax_at.declaration syntax loc)
+        ; decl_key =
+            Option.map target ~f:(fun name ->
+              { Decl_key.namespace = Type; name })
         }
     | Module_type ->
       let target =
@@ -1625,6 +2224,9 @@ let create
                Option.first_some
                  (Syntax_at.declaration syntax loc)
                  (Option.some_if declaration (Target.Loc loc)))
+        ; decl_key =
+            Option.map target ~f:(fun name ->
+              { Decl_key.namespace = Module_type; name })
         }
     | Module
     | Constructor
@@ -1727,6 +2329,9 @@ let relocate t ~f =
   { entries
   ; locals = Hashtbl.map t.locals ~f
   ; values = Hashtbl.map t.values ~f
+  ; modules = Hashtbl.map t.modules ~f
+  ; members = Hashtbl.map t.members ~f
+  ; sig_decls = Hashtbl.map t.sig_decls ~f
   ; functions
   ; splices =
       Hash_set.to_list t.splices
@@ -1734,6 +2339,7 @@ let relocate t ~f =
         { span with Span.file = relocate_file span.file })
       |> Span.Hash_set.of_list
   ; self_paths = t.self_paths
+  ; module_self_paths = t.module_self_paths
   ; of_prelude = t.of_prelude
   }
 ;;
@@ -1757,14 +2363,16 @@ let entry_at t ~file ~offset =
       | Some _ | None -> Some entry))
 ;;
 
-let hover t ~file ~offset =
-  let%bind.Option entry = entry_at t ~file ~offset in
-  let rec resolve_module_path (path : Module_path.t) =
+let resolve_module_path
+  (self_paths : Module_path.t Int.Table.t)
+  (path : Module_path.t)
+  =
+  let rec resolve_path (path : Module_path.t) =
     let segments = List.map path.segments ~f:resolve_segment in
     let path = { path with segments } in
     match path.root with
     | Self id ->
-      (match Hashtbl.find t.self_paths id with
+      (match Hashtbl.find self_paths id with
        | Some replacement ->
          { replacement with segments = replacement.segments @ path.segments }
        | None -> path)
@@ -1772,9 +2380,14 @@ let hover t ~file ~offset =
   and resolve_segment : Module_path.Segment.t -> Module_path.Segment.t
     = function
     | (Name _ | Struct_arg _) as seg -> seg
-    | Apply (f, args) ->
-      Apply (resolve_segment f, List.map args ~f:resolve_module_path)
+    | Apply (f, args) -> Apply (resolve_segment f, List.map args ~f:resolve_path)
   in
+  resolve_path path
+;;
+
+let hover t ~file ~offset =
+  let%bind.Option entry = entry_at t ~file ~offset in
+  let resolve_module_path = resolve_module_path t.self_paths in
   (* In the prelude's own sources, its names are relative to it. *)
   let name (cn : Canonical_name.t) =
     let module_ = resolve_module_path cn.module_ in
@@ -1831,19 +2444,54 @@ let hover t ~file ~offset =
   { Hover.loc = entry.loc; text = sprintf "```stag\n%s\n```" text }
 ;;
 
-let definition t ~file ~offset =
-  let%bind.Option entry = entry_at t ~file ~offset in
+let find_canonical table (canonical : Canonical_name.t) =
+  match Hashtbl.find table canonical with
+  | Some _ as loc -> loc
+  | None ->
+    Hashtbl.find
+      table
+      (Canonical_name.create (unapply_path canonical.module_) canonical.name)
+;;
+
+let definition_of_entry t (entry : Entry.t) =
   let%bind.Option target = entry.target in
   match target with
   | Loc loc -> Some loc
   | Local ident -> Hashtbl.find t.locals ident
-  | Value canonical ->
-    (match Hashtbl.find t.values canonical with
+  | Value canonical -> find_canonical t.values canonical
+  | Module canonical -> find_canonical t.modules canonical
+  | Member canonical -> find_canonical t.members canonical
+;;
+
+let definition t ~file ~offset =
+  let%bind.Option entry = entry_at t ~file ~offset in
+  definition_of_entry t entry
+;;
+
+let find_sig_decl t ({ Decl_key.namespace; name } as key) =
+  match Hashtbl.find t.sig_decls key with
+  | Some _ as loc -> loc
+  | None ->
+    let resolved =
+      Canonical_name.create
+        (resolve_module_path t.module_self_paths name.module_)
+        name.name
+    in
+    let resolved_key = { Decl_key.namespace; name = resolved } in
+    (match Hashtbl.find t.sig_decls resolved_key with
      | Some _ as loc -> loc
      | None ->
-       Hashtbl.find
-         t.values
-         (Canonical_name.create (unapply_path canonical.module_) canonical.name))
+       let unapplied =
+         Canonical_name.create (unapply_path resolved.module_) resolved.name
+       in
+       Hashtbl.find t.sig_decls { Decl_key.namespace; name = unapplied })
+;;
+
+let declaration t ~file ~offset =
+  let%bind.Option entry = entry_at t ~file ~offset in
+  match Option.bind entry.decl_key ~f:(find_sig_decl t) with
+  | Some _ as loc -> loc
+  | None -> definition_of_entry t entry
 ;;
 
 let is_function t ~file ~offset =

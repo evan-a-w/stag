@@ -20,6 +20,10 @@ module Bound = struct
     match kind with
     | Item ->
       con Prelude_name.list ~args:[ Ty (con Prelude_name.Stag.Toplevel.t) ]
+    | Sig_item ->
+      con
+        Prelude_name.list
+        ~args:[ Ty (con Prelude_name.Stag.Module_type.Item.t) ]
     | Type_expr -> con Prelude_name.Stag.Type_expr.t
     | Type_kind -> con Prelude_name.Stag.Type_decl.Kind.t
     | Expr -> con Prelude_name.Stag.Expr.t
@@ -111,24 +115,6 @@ let validate toplevels =
             raise
               (Error (e.loc, "A struct quote can't hold first-class modules yet"))
           | _ -> Traverse.expr v () e)
-    ; type_expr =
-        (fun v () (ty : Type_expr.t) ->
-          match ty.txt with
-          | Bounded _ ->
-            raise
-              (Error
-                 (ty.loc, "A struct quote can't hold a `where` constraint yet"))
-          | Curried_arrow (_, mode, _) ->
-            raise
-              (Error
-                 ( mode.loc
-                 , "A curried arrow mode (`-> @(...)`) is only allowed in a \
-                    signature, not in a struct quote" ))
-          | Package _ ->
-            raise
-              (Error
-                 (ty.loc, "A struct quote can't hold first-class modules yet"))
-          | _ -> Traverse.type_expr v () ty)
     ; toplevel =
         (fun v () (toplevel : Toplevel.t) ->
           match toplevel.txt with
@@ -138,15 +124,10 @@ let validate toplevels =
                  ( toplevel.loc
                  , "A struct quote can't hold an inline expansion: generated \
                     declarations have none" ))
-          | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->
+          | Sealed_module (_, _, Interface_stub) ->
             raise
               (Error
-                 ( toplevel.loc
-                 , "A struct quote can't hold a signature or sealed module yet"
-                 ))
-          | Functor _ | Module_apply _ ->
-            raise
-              (Error (toplevel.loc, "A struct quote can't hold a functor yet"))
+                 (toplevel.loc, "A struct quote can't hold an interface stub"))
           | Attributed ({ txt = Include (e, _); _ }, _)
             when Option.is_some (Antiquote.index e) ->
             raise

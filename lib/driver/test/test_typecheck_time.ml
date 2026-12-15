@@ -217,10 +217,10 @@ let%expect_test "printing the modes of a deep chain of meets takes at most \
     {|
     (compose
      (growth
-      ((allocated_words Quadratic) (mode.graph Quadratic)
-       (syntax.format Quadratic) (typecheck.types Linear)
-       (types.mode_meets Quadratic) (types.mode_model Quadratic)
-       (types.traversal Linear) (types.unify Linear))))
+      ((allocated_words Quadratic) (mode.graph Quadratic) (syntax.format Linear)
+       (typecheck.types Linear) (types.mode_meets Quadratic)
+       (types.mode_model Quadratic) (types.traversal Linear)
+       (types.unify Linear))))
     (ptr
      (growth
       ((allocated_words Quadratic) (mode.graph Quadratic)

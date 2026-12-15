@@ -76,14 +76,17 @@ Don't commit unless it's mentioned by the user or it's obvious that you are alre
 
 When running tests or any code really, you should always use a time limit (even if it's very large relative to the time the tests take), to guard against infinite loops.
 Also cap memory, so a runaway test fails instead of taking down the machine,
-and build with `-j 2`: eg. `nix develop -c bash -c 'ulimit -v 8000000;
-timeout 1800 dune build -j 2 @lib/typecheck/test/runtest'`.
+and adjust `-j N` to the current machine load and available cores/memory: eg.
+`nix develop -c bash -c 'ulimit -v 8000000; timeout 1800 dune build -j 8 @lib/typecheck/test/runtest'`.
 
 The full test suite takes a long time. While working on a feature, run only
 the minimal set of tests that covers your change, by targeting their
 directories (eg. `nix develop -c dune build @lib/typecheck/test/runtest
 @lib/driver/test/runtest`, or `dune test <dir>`), rather than
-`dune build @runtest` at the root. Run the full suite only once the feature
+`dune build @runtest` at the root. For fast edit-test iteration on a single
+expect-test file inside a large test library (such as `lib/driver/test` or
+`lib/runtime_eval/test`), build the runner binary and invoke just that
+partition directly from that test directory (eg. `nix develop -c dune build -j 8 lib/driver/test/.test_driver.inline-tests/inline-test-runner.exe && (cd lib/driver/test && ../../../_build/default/lib/driver/test/.test_driver.inline-tests/inline-test-runner.exe inline-test-runner test_driver -partition test_foo.ml)`, or with `-only-test <file>:<line>`). Run the full suite only once the feature
 is finished, before reporting it done or opening a PR.
 
 When making PRs, don't add any detail - just use the smiley emoji.

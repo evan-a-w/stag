@@ -46,10 +46,10 @@ let field u = match in_record () with (s, _) -> s
   [%expect
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val in_ptr : 'a @ _ -> ptr[string @@ 'm1] @ 'm0 with external <= 'm1 and nonportable gc <= 'm0
+    val in_ptr : 'a @ _ -> ptr[string @@ 'm0] @ 'm1 with external <= 'm0 and nonportable gc <= 'm1
     val in_record : 'a @ _ -> string * int @ 'm0 with external <= 'm0
-    val in_closure : 'a @ _ -> ('b @ _ -> string @ 'm1) @ 'm0 with external <= 'm1 and external <= 'm0
-    val read : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
+    val in_closure : 'a @ _ -> ('b @ _ -> string @ 'm0) @ 'm1 with external <= 'm0 and external <= 'm1
+    val read : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2)
     val read_ext : 'a @ _ -> string @ 'm0 with external <= 'm0
     val field : 'a @ _ -> string @ 'm0 with external <= 'm0
     |}]
@@ -103,7 +103,7 @@ let bad u = store_param (Ptr.make "a") (ext "b")
 |};
   [%expect
     {|
-    val store_param : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 -> unit @ _ with 'm0 <= writable and portable <= 'm1 and 'm2 <= 'm1 and 'm2 <= global writable
+    val store_param : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= 'm0 and 'm2 <= global writable
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     val bad : 'a @ _ -> unit @ _
     |}]

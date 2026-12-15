@@ -1,0 +1,714 @@
+open! Import
+
+let check = File_check.check
+let check_files = File_check.check_files
+
+let%expect_test "Stag.Sig helpers and include .~e in inline sig and module type"
+  =
+  let src =
+    {|
+let mk_val name ty =
+  Stag.Sig_item.Val {`name = name; `mut_ = false; `ty = ty}
+
+let gen (_ : unit) : list[Stag.Sig_item.t] =
+  let int_ty = Stag.Type_expr.con "int" [] in
+  let items = [mk_val "a" int_ty; mk_val "b" (Stag.Type_expr.Modality (Ptr.make (int_ty, Stag.Mode_expr.Atoms [Stag.Mode_expr.Atom.Read_only])))] in
+  Stag.Sig.concat_map Stag.Sig.const_vals items
+
+module type S = sig
+  type t
+  include .~(gen ())
+end
+
+module M : S = struct
+  type t = int
+  let a = 10
+  let b = 20
+end
+
+module N : sig
+  include .~(Stag.Sig.and_then Stag.Sig.id Stag.Sig.const_vals (mk_val "x" (Stag.Type_expr.con "int" [])))
+end = struct
+  let x = 42
+end
+
+let compiled_at_ct = .~(match Int.equal M.a 10 with | true -> .< Int.add M.b N.x >. | false -> .< 0 >.)
+let out = print_int compiled_at_ct
+|}
+  in
+  check ~run:true src;
+  print_endline "-- runtime_eval --";
+  check ~interpreter:Stag_runtime_eval.interpreter ~run:true src;
+  [%expect
+    {|
+    module A : sig
+      val mk_val : string -> Stag.Type_expr.t -> Stag.Module_type.Item.t
+      val gen : unit -> list[Stag.Module_type.Item.t]
+      module type S = sig
+        type t
+        val a : int @@ const
+        val b : int @@ read_only
+      end
+      module M : sig
+        type t
+        val a : int
+        val b : int
+      end
+      module N : sig
+        val x : int
+      end
+      val compiled_at_ct : int
+      val out : unit
+    end
+    --- output ---
+    62-- runtime_eval --
+    module A : sig
+      val mk_val : string -> Stag.Type_expr.t -> Stag.Module_type.Item.t
+      val gen : unit -> list[Stag.Module_type.Item.t]
+      module type S = sig
+        type t
+        val a : int @@ const
+        val b : int @@ read_only
+      end
+      module M : sig
+        type t
+        val a : int
+        val b : int
+      end
+      module N : sig
+        val x : int
+      end
+      val compiled_at_ct : int
+      val out : unit
+    end
+    --- output ---
+    62
+    |}]
+;;
+
+let%expect_test "include .~e in a .stagi file with default \
+                 %apply.Stag.Sig.const_vals interaction"
+  =
+  let files =
+    [ ( "m.stagi"
+      , {|default %apply.Stag.Sig.const_vals
+include .~([Stag.Sig_item.Val {`name = "k"; `mut_ = false; `ty = Stag.Type_expr.con "int" []}])
+val m : int
+|}
+      )
+    ; "m.stag", {|let k = 7
+let m = 3
+|}
+    ; ( "use.stag"
+      , {|let total = .~(match Int.equal M.k 7 with | true -> .< Int.add M.k M.m >. | false -> .< 0 >.)
+let _ = print_int total
+|}
+      )
+    ]
+  in
+  check_files ~run:true files;
+  print_endline "-- runtime_eval --";
+  check_files ~interpreter:Stag_runtime_eval.interpreter ~run:true files;
+  [%expect
+    {|
+    module M : sig
+      val k : int
+      val m : int
+    end
+    module Use : sig
+      val total : int
+      val _ : unit
+    end
+    --- output ---
+    10-- runtime_eval --
+    module M : sig
+      val k : int
+      val m : int
+    end
+    module Use : sig
+      val total : int
+      val _ : unit
+    end
+    --- output ---
+    10
+    |}]
+;;
+
+let%expect_test "nested signature splices and recursion depth cap" =
+  check
+    ~run:true
+    {|
+let inner (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Val {`name = "deep"; `mut_ = false; `ty = Stag.Type_expr.con "int" []}]
+
+let outer (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Include_splice (Stag.Expr.App (Ptr.make (Stag.Expr.var "inner", Stag.Expr.Lit Stag.Lit.Unit)))]
+
+module M : sig
+  include .~(outer ())
+end = struct
+  let deep = 99
+end
+
+let _ = print_int M.deep
+|};
+  [%expect
+    {|
+    module A : sig
+      val inner : unit -> list[Stag.Module_type.Item.t]
+      val outer : unit -> list[Stag.Module_type.Item.t]
+      module M : sig
+        val deep : int
+      end
+      val _ : unit
+    end
+    --- output ---
+    99
+    |}];
+  print_endline "-- depth cap overflow --";
+  check
+    {|
+let loop (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Include_splice (Stag.Expr.App (Ptr.make (Stag.Expr.var "loop", Stag.Expr.Lit Stag.Lit.Unit)))]
+
+module M : sig
+  include .~(loop ())
+end = struct
+end
+|};
+  [%expect
+    {|
+    -- depth cap overflow --
+    File "a.stag", line 6, characters 2-21:
+    6 |   include .~(loop ())
+          ^^^^^^^^^^^^^^^^^^^
+    Error: This declaration splice failed at compile time: Signature splice expansion exceeded maximum depth (64)
+    |}]
+;;
+
+let%expect_test "error location wrapping for generated signature items" =
+  check
+    {|
+let bad_item (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Val {`name = "broken"; `mut_ = false; `ty = Stag.Type_expr.con "no_such_type" []}]
+
+module type S = sig
+  include .~(bad_item ())
+end
+|};
+  [%expect
+    {|
+    File "a.stag", line 6, characters 2-25:
+    6 |   include .~(bad_item ())
+          ^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the declaration `val broken` generated by this splice: Unbound type no_such_type
+    |}];
+  print_endline "-- malformed signature splice --";
+  check
+    {|
+let bad_name (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Val {`name = "BadName"; `mut_ = false; `ty = Stag.Type_expr.con "int" []}]
+
+module type S = sig
+  include .~(bad_name ())
+end
+|};
+  [%expect
+    {|
+    -- malformed signature splice --
+    File "a.stag", line 6, characters 2-25:
+    6 |   include .~(bad_name ())
+          ^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This declaration splice generated malformed declarations: Malformed syntax: expected a lowercase identifier, got "BadName", within element 0 > Stag.Module_type.Item.Val > field `name
+    |}]
+;;
+
+let%expect_test "functor body signature splices: agreement, disagreement, and \
+                 no functor param at compile time"
+  =
+  print_endline "-- agreeing functor body and instance --";
+  check
+    ~run:true
+    {|
+let gen (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Val {`name = "v"; `mut_ = false; `ty = Stag.Type_expr.con "int" []}]
+
+module type S = sig
+  type t
+end
+
+module F (X : S) = struct
+  module Inner : sig
+    include .~(gen ())
+  end = struct
+    let v = 5
+  end
+end
+
+module A = struct
+  type t = int
+end
+
+module R = F (A)
+let _ = print_int R.Inner.v
+|};
+  [%expect
+    {|
+    -- agreeing functor body and instance --
+    module A : sig
+      val gen : unit -> list[Stag.Module_type.Item.t]
+      module type S = sig
+        type t
+      end
+      module F (X : sig
+        type t
+      end) : sig
+        module Inner : sig
+          val v : int
+        end
+      end
+      module A : sig
+        type t = int
+      end
+      module R = F(A)
+      val _ : unit
+    end
+    --- output ---
+    5
+    |}];
+  print_endline "-- disagreeing functor instance --";
+  check
+    {|
+let name_of (t : Stag.Type.t['a]) =
+  match Stag.Type.expr t with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+    (match Stag.Type_ref.path r with
+     | Stag.Type_ref.Path.Program p -> String.concat "." p
+     | Stag.Type_ref.Path.Prelude p -> String.concat "." p)
+  | _ -> "?"
+
+let gen (t : Stag.Type.t['a]) : list[Stag.Sig_item.t] =
+  let ty_name =
+    match String.equal (name_of t) "A.Arg.t" with
+    | true -> "string"
+    | false -> "int"
+  in
+  [Stag.Sig_item.Val {`name = "v"; `mut_ = false; `ty = Stag.Type_expr.con ty_name []}]
+
+module type S = sig
+  type t
+end
+
+module G (X : S) = struct
+  module Y = X
+end
+
+module F (O : S) = struct
+  module GO = G (O)
+  module Inner : sig
+    include .~(gen (type GO.Y.t))
+  end = struct
+    let v = 5
+  end
+end
+
+module Arg = struct
+  type t = int
+end
+
+module I = F (Arg)
+let _ = I.Inner.v
+|};
+  [%expect
+    {|
+    -- disagreeing functor instance --
+    File "a.stag", line 29, characters 4-33:
+    29 |     include .~(gen (type GO.Y.t))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This splice expands differently in the instance A.F(A.Arg) than in A.F's body: a functor's splices must give the same code for every argument
+    File "a.stag", line 29, characters 4-33:
+    29 |     include .~(gen (type GO.Y.t))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value v has type int, which is not as general as the type string of the signature
+    File "a.stag", line 31, characters 4-13:
+    31 |     let v = 5
+             ^^^^^^^^^
+    Note: The module defines it here
+    |}];
+  print_endline "-- functor param value forbidden at compile time --";
+  check
+    {|
+module type S = sig
+  val flag : bool
+end
+
+module F (X : S) = struct
+  module Inner : sig
+    include .~(match X.flag with | true -> [] | false -> [])
+  end = struct
+  end
+end
+|};
+  [%expect
+    {|
+    -- functor param value forbidden at compile time --
+    File "a.stag", line 8, characters 21-27:
+    8 |     include .~(match X.flag with | true -> [] | false -> [])
+                             ^^^^^^
+    Error: The parameter's value A.F.X.flag is used at compile time: a functor's parameters' values are only known per application
+    |}]
+;;
+
+let%expect_test "struct quotes with signatures, sealed modules, functors, and \
+                 sig_item antiquote"
+  =
+  check
+    ~run:true
+    {|
+let extra : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Val {`name = "y"; `mut_ = false; `ty = Stag.Type_expr.con "int" []}]
+
+include .~(.< struct
+  module type S = sig
+    val x : int
+    include .~extra
+  end
+  module M : S = struct
+    let x = 10
+    let y = 32
+  end
+  module Alias : S = M
+  module Id (X : S) : S = struct
+    let x = X.x
+    let y = X.y
+  end
+  module Applied : S = Id (Alias)
+end >.)
+
+let _ = print_int (Int.add Applied.x Applied.y)
+|};
+  [%expect
+    {|
+    module A : sig
+      val extra : list[Stag.Module_type.Item.t]
+      module type S = sig
+        val x : int
+        val y : int
+      end
+      module M : sig
+        val x : int
+        val y : int
+      end
+      module Alias : sig
+        val x : int
+        val y : int
+      end
+      module Id (X : sig
+        val x : int
+        val y : int
+      end) : sig
+        val x : int
+        val y : int
+      end
+      module Applied : sig
+        val x : int
+        val y : int
+      end
+      val _ : unit
+    end
+    --- output ---
+    42
+    |}]
+;;
+
+let%expect_test "signature_module_deps: splice in .stagi evaluates in outer \
+                 scope despite inner module shadowing"
+  =
+  let open Stag_eval in
+  let file name content = { Source_file.path = name; contents = content } in
+  let sources : Prelude.Sources.t =
+    { prelude = file "prelude.stag" ""
+    ; core =
+        [ file "a.stag" "let x = 1"
+        ; file "b.stag" "let gen (_ : unit) = []\nlet y = 1"
+        ; file "c.stag" "let z = 1"
+        ]
+    ; interfaces =
+        [ file "a.stagi" "module B : sig end\ninclude .~(B.gen ())"
+        ; file
+            "c.stagi"
+            "include .~(let module B = struct let k = B.y end in [])"
+        ]
+    }
+  in
+  let toplevels = Prelude.parse sources |> Result.ok |> Option.value_exn in
+  let core_order =
+    List.find_map_exn toplevels ~f:(fun (tl : Syntax.Toplevel.t) ->
+      match tl.txt with
+      | Module ({ txt = "Core"; _ }, items) ->
+        Some
+          (List.filter_map items ~f:(fun (item : Syntax.Toplevel.t) ->
+             match item.txt with
+             | Module (name, _) | Sealed_module (name, _, _) -> Some name.txt
+             | _ -> None))
+      | _ -> None)
+  in
+  printf "core order: %s\n" (String.concat ~sep:", " core_order);
+  [%expect {| core order: B, A, C |}]
+;;
+
+let%expect_test "error attribution for splice-generated implicit module and \
+                 cyclic module alias"
+  =
+  print_endline "-- splice-generated implicit module without named sig --";
+  check
+    {|
+let bad_implicit (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Implicit_module
+     {`name = "Imp";
+      `type_params = [];
+      `implicit_params = [];
+      `mty = Stag.Module_type.Sig [];
+      `fallback = false}]
+
+module type S = sig
+  include .~(bad_implicit ())
+end
+|};
+  print_endline "-- splice-generated cyclic module aliases --";
+  check
+    {|
+let cyclic_aliases (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Module_alias ("A", Stag.Path.Name "B");
+   Stag.Sig_item.Module_alias ("B", Stag.Path.Name "A")]
+
+module type S = sig
+  include .~(cyclic_aliases ())
+end
+|};
+  [%expect
+    {|
+    -- splice-generated implicit module without named sig --
+    File "a.stag", line 11, characters 2-29:
+    11 |   include .~(bad_implicit ())
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the declaration `implicit module Imp` generated by this splice: Implicit module `Imp` has no named signature; annotate it with a named module type or `include` a named module type
+    -- splice-generated cyclic module aliases --
+    File "a.stag", line 7, characters 2-31:
+    7 |   include .~(cyclic_aliases ())
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the declaration `module A` generated by this splice: The module alias A.S.A is cyclic
+    |}]
+;;
+
+let%expect_test "inline package signature with include .~e introducing type t" =
+  print_endline "-- without outer type t --";
+  check
+    {|
+let gen_t (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Type {`name = "t"; `params = []; `kind = Stag.Type_decl.Kind.Abstract}]
+
+module M : sig
+  val f : (module sig
+    include .~(gen_t ())
+    val x : t
+  end) -> unit
+end = struct
+  let f (_ : (module sig type t val x : t end)) = ()
+end
+|};
+  print_endline
+    "-- with outer type t shadowed by splice and outer sibling type u visible \
+     --";
+  check
+    {|
+let gen_t (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Type {`name = "t"; `params = []; `kind = Stag.Type_decl.Kind.Abstract}]
+
+type t = int
+
+module M : sig
+  type u
+  val f : (module sig
+    include .~(gen_t ())
+    val x : t
+    val y : u
+  end) -> unit
+end = struct
+  type u = string
+  let f (p : (module sig type t val x : t val y : u end)) =
+    let module P = (val p) in
+    let _ : string = P.y in
+    ()
+end
+|};
+  [%expect
+    {|
+    -- without outer type t --
+    module A : sig
+      val gen_t : unit -> list[Stag.Module_type.Item.t]
+      module M : sig
+        val f : (module sig type t val x : t end) -> unit
+      end
+    end
+    -- with outer type t shadowed by splice and outer sibling type u visible --
+    module A : sig
+      val gen_t : unit -> list[Stag.Module_type.Item.t]
+      type t = int
+      module M : sig
+        type u
+        val f : (module sig type t val x : t val y : u end) -> unit
+      end
+    end
+    |}]
+;;
+
+let%expect_test "shadowed module after include .~(...) does not fall through \
+                 to outer module"
+  =
+  print_endline "-- direct reference in signature --";
+  check
+    {|
+let gen (_ : unit) : list[Stag.Sig_item.t] = []
+
+module M = struct
+  type t = int
+end
+
+module type S = sig
+  include .~(gen ())
+  module M : sig end
+  val x : M.t
+end
+|};
+  print_endline "-- nested package signature referencing shadowed M.t --";
+  check
+    {|
+let gen (_ : unit) : list[Stag.Sig_item.t] = []
+
+module M = struct
+  type t = int
+end
+
+module type S = sig
+  include .~(gen ())
+  module M : sig end
+  val f : (module sig
+    include .~(gen ())
+    val x : M.t
+  end) -> unit
+end
+|};
+  print_endline "-- nested package signature referencing shadowed M.N.t --";
+  check
+    {|
+let gen (_ : unit) : list[Stag.Sig_item.t] = []
+
+module M = struct
+  module N = struct
+    type t = int
+  end
+end
+
+module type S = sig
+  include .~(gen ())
+  module M : sig end
+  val f : (module sig
+    include .~(gen ())
+    val x : M.N.t
+  end) -> unit
+end
+|};
+  [%expect
+    {|
+    -- direct reference in signature --
+    File "a.stag", line 11, characters 10-13:
+    11 |   val x : M.t
+                   ^^^
+    Error: Unbound type M.t
+    -- nested package signature referencing shadowed M.t --
+    File "a.stag", line 13, characters 12-15:
+    13 |     val x : M.t
+                     ^^^
+    Error: Unbound type M.t
+    -- nested package signature referencing shadowed M.N.t --
+    File "a.stag", line 15, characters 12-17:
+    15 |     val x : M.N.t
+                     ^^^^^
+    Error: Unbound type M.N.t
+    |}]
+;;
+
+let%expect_test "with-type RHS containing inline package with include .~(...) \
+                 sees sibling types"
+  =
+  print_endline "-- top-level signature with-type (non-enclosing branch) --";
+  check
+    {|
+let gen_t (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Type {`name = "t"; `params = []; `kind = Stag.Type_decl.Kind.Abstract}]
+
+module type S = sig
+  type a
+end
+
+module M : sig
+  type u
+  include S with type a = (module sig
+    include .~(gen_t ())
+    val x : t
+    val y : u
+  end)
+end = struct
+  type u = string
+  type a = (module sig type t val x : t val y : string end)
+end
+|};
+  print_endline "-- package signature with-type (enclosing branch) --";
+  check
+    {|
+let gen_t (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Type {`name = "t"; `params = []; `kind = Stag.Type_decl.Kind.Abstract}]
+
+module type S = sig
+  type a
+end
+
+module M : sig
+  type u
+  val f : 'b -> (module S with type a = 'b * (module sig
+    include .~(gen_t ())
+    val x : t
+    val y : u
+  end)) -> unit
+end = struct
+  type u = string
+  let f (_ : 'b) (_ : (module S with type a = 'b * (module sig type t val x : t val y : string end))) = ()
+end
+|};
+  [%expect
+    {|
+    -- top-level signature with-type (non-enclosing branch) --
+    module A : sig
+      val gen_t : unit -> list[Stag.Module_type.Item.t]
+      module type S = sig
+        type a
+      end
+      module M : sig
+        type u
+        type a = (module sig type t val x : t val y : u end)
+      end
+    end
+    -- package signature with-type (enclosing branch) --
+    module A : sig
+      val gen_t : unit -> list[Stag.Module_type.Item.t]
+      module type S = sig
+        type a
+      end
+      module M : sig
+        type u
+        val f : 'a -> (module sig type a = 'a * (module sig type t val x : t val y : u end) end) -> unit
+      end
+    end
+    |}]
+;;

@@ -52,6 +52,13 @@ module Pending_layouts = struct
 end
 
 module Local_lookup = struct
+  module Result = struct
+    type 'a t =
+      | Found of 'a
+      | Shadowed
+      | Not_found
+  end
+
   module Module = struct
     type t =
       { path : Module_path.t
@@ -62,15 +69,15 @@ module Local_lookup = struct
   end
 
   type t =
-    { find_type : Syntax.Decl_path.t -> Canonical_name.t option
-    ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t option
-    ; find_module : Syntax.Decl_path.t -> Module.t option
+    { find_type : Syntax.Decl_path.t -> Canonical_name.t Result.t
+    ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t Result.t
+    ; find_module : Syntax.Decl_path.t -> Module.t Result.t
     }
 
   let empty =
-    { find_type = (fun _ -> None)
-    ; find_module_type = (fun _ -> None)
-    ; find_module = (fun _ -> None)
+    { find_type = (fun _ -> Not_found)
+    ; find_module_type = (fun _ -> Not_found)
+    ; find_module = (fun _ -> Not_found)
     }
   ;;
 end
@@ -277,7 +284,8 @@ end
 module Enclosing_vars = struct
   type t =
     { elaborate :
-        Module_scope.t
+        ?local_lookup:Local_lookup.t
+        -> Module_scope.t
         -> viewpoint:Module_scope.t
         -> params:Type.arg String.Map.t
         -> Syntax.Type_expr.t
@@ -551,8 +559,9 @@ let resolve_type
      | None -> name, name)
   | Path _ ->
     (match local_lookup.find_type path with
-     | Some cn -> Ok (cn, cn)
-     | None ->
+     | Found cn -> Ok (cn, cn)
+     | Shadowed -> Error (Typecheck_error.create ~loc (Unbound_type path))
+     | Not_found ->
        Module_scope.find_type module_ path ~loc ~unbound:(fun path ->
          Unbound_type path))
   | Root _ | Resolved_module _ ->
@@ -609,7 +618,12 @@ and mty_has_splice (mty : Syntax.Module_type.t) =
       | Implicit_module { implicit_params; mty; _ } ->
         List.exists implicit_params ~f:(fun (_, p) -> mty_has_splice p)
         || mty_has_splice mty
-      | Module_alias _ | Default_modality _ -> false)
+      | Module_alias _ -> false
+      | Include_splice _
+      | Apply _
+      | Include_apply _
+      | Default_apply _
+      | Apply_rest _ -> true)
   | With (inner, With_type (_, decl)) ->
     mty_has_splice inner || kind_has_splice decl.kind
   | With (inner, With_module _) -> mty_has_splice inner
@@ -1298,6 +1312,32 @@ module Vars = struct
     in
     match txt with
     | Var name -> var_side name None
+    | Var_bounded (name, bounds) ->
+      (match t with
+       | Params _ ->
+         error
+           ~loc
+           (Invalid_mode
+              "a declaration's mode cannot have inline bounds: write the mode \
+               parameter alone")
+       | Annotation vars ->
+         let%bind.Result var = Annotation_vars.mode vars name ~loc in
+         let reason =
+           Mode.Reason.create
+             ~loc
+             (sprintf
+                "it is annotated %s"
+                (Syntax.Mode_expr.to_string { txt; loc }))
+         in
+         let%map.Result () =
+           Mode_var_bounds.apply
+             var
+             bounds
+             ~resolve:(Annotation_vars.related vars)
+             ~reason
+             ~loc
+         in
+         Arrow_modes.Side.Var var)
     | Var_at (atom, name) -> var_side name (Some (Mode_atoms.locality atom))
     | Meet_vars _ ->
       error ~loc (Invalid_mode Syntax.Mode_expr.meet_vars_not_mode_argument)
@@ -1346,6 +1386,34 @@ module Vars = struct
     | Annotation vars, Var name ->
       Result.map (Annotation_vars.mode vars name ~loc) ~f:(fun var ->
         Mode_arg.Var var)
+    | Annotation vars, Var_bounded (name, bounds) ->
+      (match name with
+       | Anonymous when Mode_var_bounds.has_locality_or_access bounds ->
+         error ~loc Locality_in_mode_argument
+       | Anonymous | Named _ ->
+         let%bind.Result var = Annotation_vars.mode vars name ~loc in
+         let reason =
+           Mode.Reason.create
+             ~loc
+             (sprintf
+                "it is annotated %s"
+                (Syntax.Mode_expr.to_string { txt; loc }))
+         in
+         let%map.Result () =
+           Mode_var_bounds.apply
+             var
+             bounds
+             ~resolve:(Annotation_vars.related vars)
+             ~reason
+             ~loc
+         in
+         Mode_arg.Var var)
+    | Params _, Var_bounded _ ->
+      error
+        ~loc
+        (Invalid_mode
+           "a declaration's mode argument cannot have inline bounds: write the \
+            mode parameter alone")
     | Params params, Var name ->
       (match%bind.Result declared_param params name ~loc with
        | _, AMode mode -> Ok mode
@@ -1399,6 +1467,8 @@ module Vars = struct
 
   let rec term_loc : Syntax.Mode_expr.Term.t -> Loc.t = function
     | Mode mode | Axis (_, mode) -> mode.loc
+    | Axis_join (_, mode :: _) -> mode.loc
+    | Axis_join (_, []) -> Loc.none
     | Meet (t, _)
     | Meet_terms (t, _)
     | Release t
@@ -1409,8 +1479,14 @@ module Vars = struct
   let rec term_var
     : Syntax.Mode_expr.Term.t -> Syntax.Mode_expr.Var_name.t option
     = function
-    | Mode { txt = Var name | Var_at (_, name); _ }
-    | Axis (_, { txt = Var name | Var_at (_, name); _ }) -> Some name
+    | Mode { txt = Var name | Var_bounded (name, _) | Var_at (_, name); _ }
+    | Axis (_, { txt = Var name | Var_bounded (name, _) | Var_at (_, name); _ })
+      -> Some name
+    | Axis_join (_, modes) ->
+      List.find_map modes ~f:(function
+        | { txt = Var name | Var_bounded (name, _) | Var_at (_, name); _ } ->
+          Some name
+        | { txt = Atoms _ | Meet_vars _ | Exclave _ | Bounded _; _ } -> None)
     | Mode { txt = Atoms _ | Meet_vars _ | Exclave _ | Bounded _; _ }
     | Axis (_, { txt = Atoms _ | Meet_vars _ | Exclave _ | Bounded _; _ }) ->
       None
@@ -1421,29 +1497,54 @@ module Vars = struct
     | Const_if_static t -> term_var t
   ;;
 
-  (* A term of one variable as [m(var)] on the right of [<=], or, on the left,
-     as the morphism whose left adjoint it applies. *)
+  (* A term as [(var, m)] list: [m(var)] on the right of [<=], or, on the left,
+     as the morphism whose left adjoint it applies. [Axis_join] yields one pair
+     per variable in the join. *)
   let rec term vars (expr : Syntax.Mode_expr.Term.t) ~loc =
     let open Result.Let_syntax in
-    let axis : Syntax.Mode_expr.Axis.t -> Mode.Axis.Any.t = function
-      | Stage -> T Stage
-      | Provenance -> T Provenance
-      | Locality -> T Locality
-      | Access -> T Access
-    in
     (* [m1] applied after [m2]'s left adjoint, on the left; [m1] of [m2], on the
        right: [Morphism.compose m2 m1] and [compose m1 m2]. *)
     let under t m ~left =
-      let%map var, inner = term vars t ~loc in
-      ( var
-      , if left
-        then Mode.Morphism.compose inner m
-        else Mode.Morphism.compose m inner )
+      let%map items = term vars t ~loc in
+      List.map items ~f:(fun (var, inner) ->
+        ( var
+        , if left
+          then Mode.Morphism.compose inner m
+          else Mode.Morphism.compose m inner ))
     in
     match expr with
     | Axis (on, { txt = Var name; loc }) ->
       let%map var = Annotation_vars.related vars name ~loc in
-      var, Mode.Morphism.identity (axis on)
+      [ var, Mode.Morphism.identity (Mode_atoms.axis on) ]
+    | Axis_join (on, modes) ->
+      let%map rev =
+        List.fold_result modes ~init:[] ~f:(fun acc mode ->
+          match mode.txt with
+          | Var name ->
+            let%map var = Annotation_vars.related vars name ~loc:mode.loc in
+            (var, Mode.Morphism.identity (Mode_atoms.axis on)) :: acc
+          | Var_bounded _ ->
+            Error
+              (Typecheck_error.create
+                 ~loc:mode.loc
+                 (Invalid_mode Syntax.Mode_expr.var_bounded_in_constraint))
+          | Var_at _ | Meet_vars _ ->
+            Error
+              (Typecheck_error.create
+                 ~loc:mode.loc
+                 (Invalid_mode Syntax.Mode_expr.var_at_in_constraint))
+          | Exclave _ | Bounded _ ->
+            Error
+              (Typecheck_error.create
+                 ~loc:mode.loc
+                 (Invalid_mode Syntax.Mode_expr.inline_not_here))
+          | Atoms _ ->
+            Error
+              (Typecheck_error.create
+                 ~loc:mode.loc
+                 (Invalid_mode "a constraint on one axis relates mode variables")))
+      in
+      List.rev rev
     | Meet (t, atom) ->
       let (T (on, point)) = Mode_atoms.point atom in
       let module C = (val Mode.Axis.chain on) in
@@ -1451,6 +1552,11 @@ module Vars = struct
     | Release t -> under t Mode.Morphism.release ~left:true
     | Static_if_const t -> under t Mode.Morphism.const_is_static ~left:false
     | Const_if_static t -> under t Mode.Morphism.runtime_is_gc ~left:false
+    | Axis (_, { txt = Var_bounded _; _ }) ->
+      Error
+        (Typecheck_error.create
+           ~loc
+           (Invalid_mode Syntax.Mode_expr.var_bounded_in_constraint))
     | Axis (_, { txt = Var_at _ | Meet_vars _; _ }) ->
       Error
         (Typecheck_error.create
@@ -1621,7 +1727,7 @@ module Vars = struct
        | Some row_ty ->
          let%bind.Result sig_cn =
            match local_lookup.find_module_type sig_path.txt with
-           | Some csig ->
+           | Found csig ->
              (match Compiled_sig.sig_origin csig with
               | Some (Named { name; _ }) -> Ok name
               | Some (Include_bundle _) | None ->
@@ -1632,7 +1738,12 @@ module Vars = struct
                      (Typecheck_error.create
                         ~loc:sig_path.loc
                         (Unbound_module_type sig_path.txt))))
-           | None ->
+           | Shadowed ->
+             Error
+               (Typecheck_error.create
+                  ~loc:sig_path.loc
+                  (Unbound_module_type sig_path.txt))
+           | Not_found ->
              let%map.Result cn, _, _, _ =
                Module_scope.find_module_type
                  module_
@@ -1680,6 +1791,8 @@ module Vars = struct
       (match lower.txt, upper.txt with
        | (Exclave _ | Bounded _), _ | _, (Exclave _ | Bounded _) ->
          error ~loc (Invalid_mode Syntax.Mode_expr.inline_not_here)
+       | Var_bounded _, _ | _, Var_bounded _ ->
+         error ~loc (Invalid_mode Syntax.Mode_expr.var_bounded_in_constraint)
        | (Var_at _ | Meet_vars _), _ | _, (Var_at _ | Meet_vars _) ->
          error ~loc (Invalid_mode Syntax.Mode_expr.var_at_in_constraint)
        | Atoms _, Atoms _ ->
@@ -1749,10 +1862,16 @@ module Vars = struct
         |> Result.map_error ~f:(fun message ->
           Typecheck_error.create ~loc (Invalid_mode message))
       in
-      let%bind.Result lower, left = term vars lower ~loc in
-      let%bind.Result upper, right = term vars upper ~loc in
+      let%bind.Result lowers = term vars lower ~loc in
+      let%bind.Result uppers = term vars upper ~loc in
       checked
-        (Mode.Var.relate lower (Mode.Morphism.compose left right) upper reason)
+        (List.fold_result lowers ~init:() ~f:(fun () (lower, left) ->
+           List.fold_result uppers ~init:() ~f:(fun () (upper, right) ->
+             Mode.Var.relate
+               lower
+               (Mode.Morphism.compose left right)
+               upper
+               reason)))
   ;;
 end
 
@@ -1996,19 +2115,27 @@ let extend_local_lookup
       (fun path ->
         match path_names path with
         | Some (first :: (_ :: _ as rest)) when String.equal first name ->
-          find_in_mod mod_handle rest
+          (match find_in_mod mod_handle rest with
+           | Some cn -> Found cn
+           | None -> Shadowed)
         | _ -> base.find_type path)
   ; find_module =
       (fun path ->
         match path with
         | Resolved_module mp when Module_path.equal mp mod_handle.path ->
-          Some mod_handle
+          Found mod_handle
         | _ ->
           (match path_names path with
            | Some (first :: rest) when String.equal first name ->
-             descend_mod mod_handle rest
+             (match descend_mod mod_handle rest with
+              | Some m -> Found m
+              | None -> Shadowed)
            | _ -> base.find_module path))
-  ; find_module_type = base.find_module_type
+  ; find_module_type =
+      (fun path ->
+        match path_names path with
+        | Some (first :: _ :: _) when String.equal first name -> Shadowed
+        | _ -> base.find_module_type path)
   }
 ;;
 
@@ -2333,9 +2460,13 @@ let rec elaborate'
           ~f:(elaborate_bound ~local_lookup t module_ vars ~splices ~expansions)
       in
       ty, Type_expr.Bounded (syntax, bounds)
-    | Moded (ty, mode) ->
-      let%map.Result ty, syntax = elaborate_top ty in
-      ty, Type_expr.Moded (syntax, mode)
+    | Moded (_, mode) ->
+      Error
+        (Typecheck_error.create
+           ~loc:mode.loc
+           (Invalid_mode
+              "a mode is only written on a function type's argument or result, \
+               a code type's value, or a context entry"))
     | Constrained (ty, constraints) ->
       (match vars with
        | Annotation av ->
@@ -2405,9 +2536,14 @@ let rec elaborate'
   in
   ty, { expr with txt }
 
-and enclosing_of_vars ~local_lookup t (vars : Vars.t) : Enclosing_vars.t =
+and enclosing_of_vars ~local_lookup:outer_local_lookup t (vars : Vars.t)
+  : Enclosing_vars.t
+  =
   { elaborate =
-      (fun module_ ~viewpoint ~params expr ->
+      (fun ?local_lookup module_ ~viewpoint ~params expr ->
+        let local_lookup =
+          Option.value local_lookup ~default:outer_local_lookup
+        in
         let vars' : Vars.t =
           match vars with
           | Params outer ->
@@ -3725,6 +3861,7 @@ let enclosing_implicit_type_params t module_ =
 ;;
 
 let elaborate_with_enclosing
+  ?local_lookup
   _t
   module_
   ~viewpoint
@@ -3732,7 +3869,7 @@ let elaborate_with_enclosing
   ~params
   expr
   =
-  enclosing.elaborate module_ ~viewpoint ~params expr
+  enclosing.elaborate ?local_lookup module_ ~viewpoint ~params expr
 ;;
 
 (* Reported, as the type's definition, once its splice is evaluated. *)
@@ -4251,79 +4388,204 @@ let decl_is_opaque ~viewpoint ?generated (decl : Decl.t) =
   | Hidden -> not (Option.exists generated ~f:(fun g -> g decl.name))
 ;;
 
-(* A recursive group is solved by iterating from [Bivariant] until nothing
-   changes. Only the outermost declaration's result is cached, as the others'
-   depend on assumptions about it. A definition its splice is still computing
-   isn't known: what depends on it takes it to be invariant, and isn't cached. *)
+module Variance_node = struct
+  type t =
+    { name : Canonical_name.t
+    ; key : Viewed_key.t
+    ; params : Type.arg list
+    ; kind : Signature.Type_decl.Kind.t
+    ; index : int
+    ; mutable lowlink : int
+    ; mutable on_stack : bool
+    ; mutable has_self_edge : bool
+    ; mutable complete : bool
+    }
+end
+
+(* A recursive group is solved by Tarjan SCC decomposition followed by a
+   simultaneous least fixpoint per SCC, starting from [Bivariant]. Every
+   declaration in an SCC that does not depend on an unresolved splice is cached
+   once its SCC converges; a declaration whose splice is still computing isn't
+   known, so what depends on it takes it to be invariant and isn't cached. *)
+let immediate_variances ~viewpoint t name =
+  match Builtin_type.find name with
+  | Some builtin -> `Known (Some builtin.variances)
+  | None ->
+    (match find t t.types name with
+     | None -> `Known None
+     | Some decl ->
+       let params = Decl.params decl in
+       if List.is_empty params
+       then `Known (Some [])
+       else (
+         let vp = effective_viewpoint ~viewpoint decl in
+         if decl_is_opaque ~viewpoint:vp decl
+         then `Known (Some (List.map params ~f:(fun _ -> Variance.Invariant)))
+         else (
+           let key =
+             { Viewed_key.decl = decl.name; viewpoint = Module_scope.path vp }
+           in
+           match Hashtbl.find t.variances key with
+           | Some variances -> `Known (Some variances)
+           | None -> `Compute (decl, params, vp, key))))
+;;
+
 let variances ?viewpoint t name =
   let viewpoint = Option.first_some viewpoint t.viewpoint in
-  let assumed = Canonical_name.Table.create () in
-  let complete = ref true in
-  let rec lookup name =
-    match Builtin_type.find name with
-    | Some builtin -> Some builtin.variances
-    | None -> Option.bind (find t t.types name) ~f:of_decl
-  and of_decl (decl : Decl.t) =
-    let vp = effective_viewpoint ~viewpoint decl in
-    if decl_is_opaque ~viewpoint:vp decl
-    then Some (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
-    else (
-      let key =
-        { Viewed_key.decl = decl.name; viewpoint = Module_scope.path vp }
+  match immediate_variances ~viewpoint t name with
+  | `Known result -> result
+  | `Compute (root_decl, root_params, root_vp, root_key) ->
+    let next_index = ref 0 in
+    let stack = Stack.create () in
+    let nodes = Canonical_name.Table.create () in
+    let solved : Variance.t list option Canonical_name.Table.t =
+      Canonical_name.Table.create ()
+    in
+    let incomplete = Canonical_name.Hash_set.create () in
+    let decl_kind (decl : Decl.t) ~vp =
+      Undo.permanent (fun () ->
+        match Module_scope.sig_manifest vp decl.name with
+        | Some _ ->
+          (match viewed_kind t decl ~viewpoint:vp with
+           | Some kind -> Ok kind
+           | None -> Error `Failed)
+        | None ->
+          (match decl.decl.kind, decl.state with
+           | Splice _, _ | _, Checking_prepare _ -> Error `Incomplete
+           | _, _ ->
+             Result.map_error (prepare t decl) ~f:(fun _ -> `Failed)
+             |> Result.map ~f:(fun ({ kind; _ } : Decl.Prepared.t) -> kind)))
+    in
+    let solve_scc (scc : Variance_node.t list) =
+      let scc_complete = List.for_all scc ~f:(fun node -> node.complete) in
+      let record (node : Variance_node.t) variances =
+        Hashtbl.set solved ~key:node.name ~data:(Some variances);
+        if scc_complete
+        then Hashtbl.set t.variances ~key:node.key ~data:variances
+        else Hash_set.add incomplete node.name
       in
-      match Hashtbl.find t.variances key with
-      | Some variances -> Some variances
-      | None ->
-        (match Hashtbl.find assumed decl.name with
-         | Some variances -> Some variances
+      match scc with
+      | [ node ] when not node.has_self_edge ->
+        let con dep = Hashtbl.find solved dep |> Option.join in
+        let variances =
+          Param_variance.compute ~con ~params:node.params node.kind
+        in
+        record node variances
+      | _ ->
+        let current = Canonical_name.Table.create () in
+        List.iter scc ~f:(fun node ->
+          Hashtbl.set
+            current
+            ~key:node.name
+            ~data:(List.map node.params ~f:(fun _ -> Variance.Bivariant)));
+        let con dep =
+          match Hashtbl.find current dep with
+          | Some variances -> Some variances
+          | None -> Hashtbl.find solved dep |> Option.join
+        in
+        let rec iterate () =
+          let changed = ref false in
+          List.iter scc ~f:(fun node ->
+            let prev = Hashtbl.find_exn current node.name in
+            let next =
+              Param_variance.compute ~con ~params:node.params node.kind
+            in
+            if not ([%equal: Variance.t list] prev next)
+            then (
+              Hashtbl.set current ~key:node.name ~data:next;
+              changed := true));
+          if !changed then iterate ()
+        in
+        iterate ();
+        List.iter scc ~f:(fun node ->
+          record node (Hashtbl.find_exn current node.name))
+    in
+    let rec visit target : [ `On_stack of Variance_node.t | `Done ] =
+      match immediate_variances ~viewpoint t target with
+      | `Known result ->
+        Hashtbl.set solved ~key:target ~data:result;
+        `Done
+      | `Compute (decl, params, vp, key) -> visit_decl target decl params vp key
+    and visit_decl target decl params vp key =
+      match decl_kind decl ~vp with
+      | Error `Incomplete ->
+        Hashtbl.set solved ~key:target ~data:None;
+        Hash_set.add incomplete target;
+        `Done
+      | Error `Failed ->
+        Hashtbl.set
+          solved
+          ~key:target
+          ~data:(Some (List.map params ~f:(fun _ -> Variance.Invariant)));
+        Hash_set.add incomplete target;
+        `Done
+      | Ok kind ->
+        (match Hashtbl.find t.variances key with
+         | Some variances ->
+           Hashtbl.set solved ~key:target ~data:(Some variances);
+           `Done
          | None ->
-           Undo.permanent
-           @@ fun () ->
-           let kind =
-             match Module_scope.sig_manifest vp decl.name with
-             | Some _ ->
-               (match viewed_kind t decl ~viewpoint:vp with
-                | Some kind -> Ok kind
-                | None -> Error `Failed)
-             | None ->
-               (match decl.decl.kind with
-                | Splice _ -> Error `Splice
-                | _ ->
-                  Result.map_error (prepare t decl) ~f:(fun _ -> `Failed)
-                  |> Result.map ~f:(fun ({ kind; _ } : Decl.Prepared.t) -> kind))
+           let index = !next_index in
+           incr next_index;
+           let node : Variance_node.t =
+             { name = target
+             ; key
+             ; params
+             ; kind
+             ; index
+             ; lowlink = index
+             ; on_stack = true
+             ; has_self_edge = false
+             ; complete = true
+             }
            in
-           (match kind with
-            | Error `Splice ->
-              complete := false;
-              None
-            | Error `Failed ->
-              Some
-                (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
-            | Ok kind ->
-              let outermost = Hashtbl.is_empty assumed in
-              if outermost then complete := true;
-              let rec solve assumption =
-                Hashtbl.set assumed ~key:decl.name ~data:assumption;
-                let variances =
-                  Param_variance.compute
-                    ~con:lookup
-                    ~params:(Decl.params decl)
-                    kind
-                in
-                if [%equal: Variance.t list] variances assumption
-                then variances
-                else solve variances
-              in
-              let variances =
-                solve
-                  (List.map (Decl.params decl) ~f:(fun _ -> Variance.Bivariant))
-              in
-              Hashtbl.remove assumed decl.name;
-              if outermost && !complete
-              then Hashtbl.set t.variances ~key ~data:variances;
-              Some variances)))
-  in
-  lookup name
+           Hashtbl.set nodes ~key:target ~data:node;
+           Stack.push stack node;
+           let seen_edges = Canonical_name.Hash_set.create () in
+           ignore
+             (Param_variance.compute
+                ~params:node.params
+                ~con:(fun dep ->
+                  if Canonical_name.equal dep target
+                  then node.has_self_edge <- true
+                  else if not (Hash_set.mem seen_edges dep)
+                  then (
+                    Hash_set.add seen_edges dep;
+                    match Hashtbl.find solved dep with
+                    | Some _ ->
+                      if Hash_set.mem incomplete dep then node.complete <- false
+                    | None ->
+                      (match Hashtbl.find nodes dep with
+                       | Some dep_node ->
+                         assert dep_node.on_stack;
+                         node.lowlink <- Int.min node.lowlink dep_node.index
+                       | None ->
+                         (match visit dep with
+                          | `On_stack dep_node ->
+                            node.lowlink
+                            <- Int.min node.lowlink dep_node.lowlink
+                          | `Done ->
+                            if Hash_set.mem incomplete dep
+                            then node.complete <- false)));
+                  None)
+                node.kind
+              : Variance.t list);
+           if node.lowlink = node.index
+           then (
+             let rec pop acc =
+               let top = Stack.pop_exn stack in
+               top.on_stack <- false;
+               let acc = top :: acc in
+               if Canonical_name.equal top.name target then acc else pop acc
+             in
+             solve_scc (pop []);
+             `Done)
+           else `On_stack node)
+    in
+    ignore
+      (visit_decl name root_decl root_params root_vp root_key
+       : [ `On_stack of Variance_node.t | `Done ]);
+    Hashtbl.find solved name |> Option.join
 ;;
 
 let define t (decl : Decl.t) =
@@ -5073,8 +5335,12 @@ let decl_reaches_splice t root =
           List.exists implicit_params ~f:(fun (_, p) ->
             mty_reaches_splice module_ p)
           || mty_reaches_splice module_ mty
-        | Module_alias _ -> true
-        | Default_modality _ -> false)
+        | Module_alias _
+        | Include_splice _
+        | Apply _
+        | Include_apply _
+        | Default_apply _
+        | Apply_rest _ -> true)
     | With (inner, With_type (_, decl)) ->
       mty_reaches_splice module_ inner || kind_reaches_splice module_ decl.kind
     | With (_, With_module _) -> true
@@ -5597,14 +5863,21 @@ let enclosing_with_params t ~(outer : Enclosing_vars.t option) ~params
   : Enclosing_vars.t
   =
   { elaborate =
-      (fun mod_ ~viewpoint ~params:inner expr ->
+      (fun ?local_lookup mod_ ~viewpoint ~params:inner expr ->
         let merged =
           Map.merge_skewed params inner ~combine:(fun ~key:_ _ v -> v)
         in
         match outer with
-        | Some outer -> outer.elaborate mod_ ~viewpoint ~params:merged expr
+        | Some outer ->
+          outer.elaborate ?local_lookup mod_ ~viewpoint ~params:merged expr
         | None ->
-          elaborate_viewed_declared t mod_ ~params:merged ~viewpoint expr)
+          elaborate_viewed_declared
+            ?local_lookup
+            t
+            mod_
+            ~params:merged
+            ~viewpoint
+            expr)
   }
 ;;
 

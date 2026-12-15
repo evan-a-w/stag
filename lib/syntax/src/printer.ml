@@ -210,6 +210,7 @@ let level (e : Expr.t) : Level.t =
   | Let_nonrec _
   | Let_mut _
   | Let_module _
+  | Apply_macro _
   | Match _
   | Fun _
   | Stack _
@@ -257,6 +258,7 @@ let rec extends_right e =
   | Seq _
   | Let_mut _
   | Let_module _
+  | Apply_macro _
   | Match _
   | Fun _
   | Forget _ -> true
@@ -281,6 +283,7 @@ let rec ends_with_match ~seq:in_seq e =
   | Forget (_, body) ->
     bare_at (Ctx.body { Ctx.top with seq = in_seq }) body
     && ends_with_match ~seq:in_seq body
+  | Apply_macro (_, inner) -> ends_with_match ~seq:in_seq inner
   | Stack body | Exclave body | Region body ->
     bare_at Item body && ends_with_match ~seq:in_seq body
   | Assign (_, value) | Store (_, value) | Index_set (_, _, value) ->
@@ -340,6 +343,9 @@ module Kind = struct
     | Module_splice _ -> Module_splice
     | Include _ -> Include
     | Attributed (t, _) -> of_toplevel t
+    | Apply (_, t) -> of_toplevel t
+    | Include_apply _ -> Include
+    | Default_apply _ | Apply_rest _ -> Other
     | Module_alias _
     | Module _
     | Sealed_module _
@@ -778,10 +784,11 @@ and binding roots ((binder : Binder.t), annot) =
   then text name
   else parens (text name ^^ annot_doc roots annot)
 
-and let_lhs roots keyword name implicit_params params annot =
+and let_lhs_doc roots keyword name implicit_params params annot =
   let annot = annot_doc roots annot in
   group
-    (text (keyword ^ " " ^ name)
+    (keyword
+     ^^ text (" " ^ name)
      ^^ nest
           4
           (concat
@@ -789,6 +796,67 @@ and let_lhs roots keyword name implicit_params params annot =
                 line ^^ implicit_param_doc roots ~indent:0 p))
            ^^ concat (List.map params ~f:(fun p -> line ^^ binding roots p))
            ^^ annot))
+
+and macro_suffix roots (m : Macro.t) =
+  match m.txt with
+  | Path p -> text "." ^^ decl_path roots p
+  | Expr e -> text ".(" ^^ expr roots Ctx.top e ^^ text ")"
+
+and let_expr_with_macro roots (ctx : Ctx.t) ~macro_doc (e : Expr.t) =
+  let mdoc = Option.value macro_doc ~default:empty in
+  match e.txt with
+  | Apply_macro (m, inner) ->
+    let next_macro = mdoc ^^ text "%apply" ^^ macro_suffix roots m in
+    let_expr_with_macro roots ctx ~macro_doc:(Some next_macro) inner
+  | Let (name, implicit_params, params, annot, rhs, body)
+  | Let_nonrec (name, implicit_params, params, annot, rhs, body) ->
+    let keyword =
+      match e.txt with
+      | Let_nonrec _ -> text "let" ^^ mdoc ^^ text " nonrec"
+      | _ -> text "let" ^^ mdoc
+    in
+    definition
+      ~record:(is_bracketed rhs)
+      ~ending:"in"
+      (let_lhs_doc
+         roots
+         keyword
+         (Binder.to_string name)
+         implicit_params
+         params
+         annot)
+      (expr roots Ctx.top rhs)
+    ^^ (if ctx.flat then line else hardline)
+    ^^ expr roots { ctx with level = Ctx.body ctx } body
+  | Let_mut (name, annot, rhs, body) ->
+    definition
+      ~record:(is_bracketed rhs)
+      ~ending:"in"
+      (let_lhs_doc
+         roots
+         (text "let" ^^ mdoc ^^ text " mut")
+         (Binder.to_string name)
+         []
+         []
+         annot)
+      (expr roots Ctx.top rhs)
+    ^^ (if ctx.flat then line else hardline)
+    ^^ expr roots { ctx with level = Ctx.body ctx } body
+  | Let_module { name; mty; mod_expr; body; implicit_ } ->
+    let lhs =
+      text "let"
+      ^^ mdoc
+      ^^ text
+           ((if implicit_ then " implicit module " else " module ") ^ name.txt)
+      ^^
+      match mty with
+      | None -> empty
+      | Some mty -> text " : " ^^ module_type roots ~indent:0 mty
+    in
+    definition ~ending:"in" lhs (module_expr roots ~indent:0 mod_expr)
+    ^^ (if ctx.flat then line else hardline)
+    ^^ expr roots { ctx with level = Ctx.body ctx } body
+  | _ -> text "(* " ^^ mdoc ^^ text " *) " ^^ expr roots ctx e
 
 and expr roots ?(parenthesize = false) (ctx : Ctx.t) e =
   let e = unwrap e in
@@ -810,47 +878,14 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     ^^ text ";"
     ^^ (if ctx.flat then line else hardline)
     ^^ expr roots { ctx with level = Seq } second
-  | Let (name, implicit_params, params, annot, rhs, body)
-  | Let_nonrec (name, implicit_params, params, annot, rhs, body) ->
-    let keyword =
-      match e.txt with
-      | Let_nonrec _ -> "let nonrec"
-      | _ -> "let"
-    in
-    definition
-      ~record:(is_bracketed rhs)
-      ~ending:"in"
-      (let_lhs
-         roots
-         keyword
-         (Binder.to_string name)
-         implicit_params
-         params
-         annot)
-      (expr roots Ctx.top rhs)
-    ^^ (if ctx.flat then line else hardline)
-    ^^ expr roots { ctx with level = Ctx.body ctx } body
-  | Let_mut (name, annot, rhs, body) ->
-    definition
-      ~record:(is_bracketed rhs)
-      ~ending:"in"
-      (let_lhs roots "let mut" (Binder.to_string name) [] [] annot)
-      (expr roots Ctx.top rhs)
-    ^^ (if ctx.flat then line else hardline)
-    ^^ expr roots { ctx with level = Ctx.body ctx } body
-  | Let_module { name; mty; mod_expr; body; implicit_ } ->
-    let lhs =
-      text
-        ((if implicit_ then "let implicit module " else "let module ")
-         ^ name.txt)
-      ^^
-      match mty with
-      | None -> empty
-      | Some mty -> text " : " ^^ module_type roots ~indent:0 mty
-    in
-    definition ~ending:"in" lhs (module_expr roots ~indent:0 mod_expr)
-    ^^ (if ctx.flat then line else hardline)
-    ^^ expr roots { ctx with level = Ctx.body ctx } body
+  | Let _ | Let_nonrec _ | Let_mut _ | Let_module _ ->
+    let_expr_with_macro roots ctx ~macro_doc:None e
+  | Apply_macro (m, inner) ->
+    let_expr_with_macro
+      roots
+      ctx
+      ~macro_doc:(Some (text "%apply" ^^ macro_suffix roots m))
+      inner
   | Assign (p, value) ->
     group
       (decl_path roots p
@@ -899,7 +934,13 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
       in
       (* A flat [let] or sequence is only kept on the line of a flat match. *)
       match ctx.flat, (unwrap body).txt with
-      | true, (Let _ | Let_nonrec _ | Seq _ | Let_mut _ | Let_module _) -> doc
+      | ( true
+        , ( Let _
+          | Let_nonrec _
+          | Seq _
+          | Let_mut _
+          | Let_module _
+          | Apply_macro _ ) ) -> doc
       | _ -> group doc
     in
     let head =
@@ -1175,9 +1216,15 @@ and constructor_decl roots ((name : Name.t), args) =
                (text " *" ^^ line)
                (List.map args ~f:(type_expr roots ~prec:2))))
 
-and type_decl roots ({ name; params; kind; nonrec_ } : Type_decl.t) =
+and type_decl
+  ?(macro_doc = empty)
+  roots
+  ({ name; params; kind; nonrec_ } : Type_decl.t)
+  =
   let lhs =
-    text ((if nonrec_ then "type nonrec " else "type ") ^ name.txt)
+    text "type"
+    ^^ macro_doc
+    ^^ text ((if nonrec_ then " nonrec " else " ") ^ name.txt)
     ^^
     match params with
     | [] -> empty
@@ -1217,44 +1264,82 @@ and type_decl roots ({ name; params; kind; nonrec_ } : Type_decl.t) =
   kind_doc kind
 
 and toplevel roots ~indent (t : Toplevel.t) =
+  toplevel_with_macro roots ~indent ~macro_doc:None t
+
+and toplevel_with_macro roots ~indent ~macro_doc (t : Toplevel.t) =
+  let mdoc = Option.value macro_doc ~default:empty in
   match t.txt with
   | Let (name, implicit_params, params, annot, rhs) ->
     definition
       ~record:(is_bracketed rhs)
-      (let_lhs roots "let" name.txt implicit_params params annot)
+      (let_lhs_doc
+         roots
+         (text "let" ^^ mdoc)
+         name.txt
+         implicit_params
+         params
+         annot)
       (expr_doc roots rhs)
   | Let_nonrec (name, implicit_params, params, annot, rhs) ->
     definition
       ~record:(is_bracketed rhs)
-      (let_lhs roots "let nonrec" name.txt implicit_params params annot)
+      (let_lhs_doc
+         roots
+         (text "let" ^^ mdoc ^^ text " nonrec")
+         name.txt
+         implicit_params
+         params
+         annot)
       (expr_doc roots rhs)
   | Let_mut (name, annot, rhs) ->
     definition
       ~record:(is_bracketed rhs)
-      (let_lhs roots "let mut" name.txt [] [] annot)
+      (let_lhs_doc
+         roots
+         (text "let" ^^ mdoc ^^ text " mut")
+         name.txt
+         []
+         []
+         annot)
       (expr_doc roots rhs)
-  | Type decl -> type_decl roots decl
+  | Type decl -> type_decl ~macro_doc:mdoc roots decl
   | Exception (name, args) | Malformed_exception (name, args) ->
-    text "exception " ^^ constructor_decl roots (name, args)
+    text "exception" ^^ mdoc ^^ text " " ^^ constructor_decl roots (name, args)
   | External { name; ty; symbol } ->
     definition
-      (let_lhs roots "external" name.txt [] [] { ty = Some ty; mode = None })
+      (let_lhs_doc
+         roots
+         (text "external" ^^ mdoc)
+         name.txt
+         []
+         []
+         { ty = Some ty; mode = None })
       (text (string_literal symbol.txt))
-  | Module (name, []) -> text (module_open ~name:name.txt ^ " " ^ module_close)
+  | Module (name, []) ->
+    text "module" ^^ mdoc ^^ text (" " ^ name.txt ^ " = struct " ^ module_close)
   | Module (name, members) ->
-    text (module_open ~name:name.txt)
+    text "module"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt ^ " = struct")
     ^^ nest 2 (hardline ^^ toplevels roots ~indent:(indent + 2) members)
     ^^ hardline
     ^^ text module_close
   | Module_alias (name, None, target) ->
-    text ("module " ^ name.txt ^ " = ") ^^ decl_path roots target
+    text "module"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt ^ " = ")
+    ^^ decl_path roots target
   | Module_alias (name, Some mty, target) ->
-    text ("module " ^ name.txt ^ " : ")
+    text "module"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt ^ " : ")
     ^^ module_type roots ~indent mty
     ^^ text " = "
     ^^ decl_path roots target
   | Sealed_module (name, mty, body) ->
-    text ("module " ^ name.txt ^ " : ")
+    text "module"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt ^ " : ")
     ^^ module_type roots ~indent mty
     ^^ text " = struct"
     ^^ (match body with
@@ -1265,9 +1350,14 @@ and toplevel roots ~indent (t : Toplevel.t) =
           ^^ hardline)
     ^^ text module_close
   | Module_type (name, mty) ->
-    text ("module type " ^ name.txt ^ " = ") ^^ module_type roots ~indent mty
+    text "module type"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt ^ " = ")
+    ^^ module_type roots ~indent mty
   | Functor { name; params; result; body } ->
-    text ("module " ^ name.txt)
+    text "module"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt)
     ^^ functor_params roots ~indent params
     ^^ (match result with
         | None -> empty
@@ -1275,7 +1365,9 @@ and toplevel roots ~indent (t : Toplevel.t) =
     ^^ text " = "
     ^^ struct_doc roots ~indent body
   | Module_apply { name; mty; functor_; args } ->
-    text ("module " ^ name.txt)
+    text "module"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt)
     ^^ (match mty with
         | None -> empty
         | Some mty -> text " : " ^^ module_type roots ~indent mty)
@@ -1292,15 +1384,22 @@ and toplevel roots ~indent (t : Toplevel.t) =
     let header =
       match implicit_params, mty with
       | [], None ->
-        text ("implicit module " ^ name.txt) ^^ implicit_type_params type_params
+        text "implicit module"
+        ^^ mdoc
+        ^^ text (" " ^ name.txt)
+        ^^ implicit_type_params type_params
       | [], Some mty ->
-        text ("implicit module " ^ name.txt)
+        text "implicit module"
+        ^^ mdoc
+        ^^ text (" " ^ name.txt)
         ^^ implicit_type_params type_params
         ^^ text " : "
         ^^ module_type roots ~indent mty
       | _ :: _, _ ->
         group
-          (text ("implicit module " ^ name.txt)
+          (text "implicit module"
+           ^^ mdoc
+           ^^ text (" " ^ name.txt)
            ^^ implicit_type_params type_params
            ^^ nest
                 2
@@ -1333,18 +1432,28 @@ and toplevel roots ~indent (t : Toplevel.t) =
     splice_toplevel
       roots
       ~indent
+      ~mdoc
       ~keyword:"module"
       ~prefix:(" " ^ name.txt ^ " = ")
       e
       expansion
   | Include (e, expansion) ->
-    splice_toplevel roots ~indent ~keyword:"include" ~prefix:" " e expansion
+    splice_toplevel
+      roots
+      ~indent
+      ~mdoc
+      ~keyword:"include"
+      ~prefix:" "
+      e
+      expansion
   | Expect_test { name; body } ->
     definition
-      (text ("let%expect_test " ^ string_literal name.txt))
+      (text "let%expect_test" ^^ mdoc ^^ text (" " ^ string_literal name.txt))
       (expr_doc roots body)
   | Bench { name; param; body } ->
-    let lhs = text ("let%bench " ^ string_literal name.txt) in
+    let lhs =
+      text "let%bench" ^^ mdoc ^^ text (" " ^ string_literal name.txt)
+    in
     let lhs =
       match param with
       | None -> lhs
@@ -1355,8 +1464,33 @@ and toplevel roots ~indent (t : Toplevel.t) =
     in
     definition lhs (expr_doc roots body)
   | Attributed (item, a) ->
-    toplevel roots ~indent item ^^ group (nest 2 (line ^^ attribute Item a))
-  | Attribute a -> attribute Floating a
+    toplevel_with_macro roots ~indent ~macro_doc item
+    ^^ group (nest 2 (line ^^ attribute Item a))
+  | Attribute a ->
+    (match macro_doc with
+     | None -> attribute Floating a
+     | Some outer -> text "(* " ^^ outer ^^ text " *) " ^^ attribute Floating a)
+  | Apply (m, inner) ->
+    let next_macro = mdoc ^^ text "%apply" ^^ macro_suffix roots m in
+    toplevel_with_macro roots ~indent ~macro_doc:(Some next_macro) inner
+  | Include_apply (m, items) ->
+    text "include"
+    ^^ mdoc
+    ^^ text "%apply"
+    ^^ macro_suffix roots m
+    ^^ text " ("
+    ^^ struct_doc roots ~indent items
+    ^^ text ")"
+  | Default_apply m ->
+    let doc = text "default %apply" ^^ macro_suffix roots m in
+    (match macro_doc with
+     | None -> doc
+     | Some outer -> text "(* " ^^ outer ^^ text " *) " ^^ doc)
+  | Apply_rest m ->
+    let doc = text "%%apply" ^^ macro_suffix roots m in
+    (match macro_doc with
+     | None -> doc
+     | Some outer -> text "(* " ^^ outer ^^ text " *) " ^^ doc)
 
 and module_expr roots ~indent (me : Module_expr.t) =
   match me.txt with
@@ -1421,6 +1555,18 @@ and functor_type (t : Module_type.t) =
     param :: params, result
   | Path _ | Sig _ | With _ -> [], t
 
+and sig_doc roots ~indent = function
+  | [] -> text "sig end"
+  | items ->
+    text "sig"
+    ^^ nest
+         2
+         (concat
+            (List.map items ~f:(fun item ->
+               hardline ^^ sig_item roots ~indent:(indent + 2) item)))
+    ^^ hardline
+    ^^ text "end"
+
 and module_type roots ~indent (t : Module_type.t) =
   match t.txt with
   | Functor _ ->
@@ -1430,16 +1576,7 @@ and module_type roots ~indent (t : Module_type.t) =
     ^^ text " -> "
     ^^ module_type roots ~indent result
   | Path p -> text (Decl_path.to_string p)
-  | Sig [] -> text "sig end"
-  | Sig items ->
-    text "sig"
-    ^^ nest
-         2
-         (concat
-            (List.map items ~f:(fun item ->
-               hardline ^^ sig_item roots ~indent:(indent + 2) item)))
-    ^^ hardline
-    ^^ text "end"
+  | Sig items -> sig_doc roots ~indent items
   | With (t, c) ->
     module_type roots ~indent t
     ^^ text " with "
@@ -1457,12 +1594,16 @@ and module_type roots ~indent (t : Module_type.t) =
         text ("module " ^ name.txt ^ " = " ^ Decl_path.to_string p.txt))
 
 and sig_item roots ~indent (item : Module_type.Item.t) =
+  sig_item_with_macro roots ~indent ~macro_doc:None item
+
+and sig_item_with_macro roots ~indent ~macro_doc (item : Module_type.Item.t) =
+  let mdoc = Option.value macro_doc ~default:empty in
   match item.txt with
-  | Type decl -> type_decl roots decl
+  | Type decl -> type_decl ~macro_doc:mdoc roots decl
   | Val { name; mut_; ty } ->
     definition
       ~sep:" :"
-      (text ((if mut_ then "val mut " else "val ") ^ name.txt))
+      (text "val" ^^ mdoc ^^ text ((if mut_ then " mut " else " ") ^ name.txt))
       (let ty, modality =
          match ty.txt with
          | Modality (inner, mode) -> inner, Some mode
@@ -1487,27 +1628,39 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
        in
        ty ^^ bounds ^^ constraints)
   | Exception (name, args) ->
-    text "exception " ^^ constructor_decl roots (name, args)
+    text "exception" ^^ mdoc ^^ text " " ^^ constructor_decl roots (name, args)
   | Module (name, ({ txt = Functor _; _ } as mty)) ->
     let params, result = functor_type mty in
-    text ("module " ^ name.txt)
+    text "module"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt)
     ^^ functor_params roots ~indent params
     ^^ text " : "
     ^^ module_type roots ~indent result
   | Module (name, mty) ->
-    text ("module " ^ name.txt ^ " : ") ^^ module_type roots ~indent mty
+    text "module"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt ^ " : ")
+    ^^ module_type roots ~indent mty
   | Module_alias (name, target) ->
-    text ("module " ^ name.txt ^ " = ") ^^ decl_path roots target
+    text "module"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt ^ " = ")
+    ^^ decl_path roots target
   | Implicit_module { name; type_params; implicit_params; mty; fallback } ->
     (match implicit_params with
      | [] ->
-       text ("implicit module " ^ name.txt)
+       text "implicit module"
+       ^^ mdoc
+       ^^ text (" " ^ name.txt)
        ^^ implicit_type_params type_params
        ^^ text " : "
        ^^ module_type roots ~indent mty
      | _ :: _ ->
        group
-         (text ("implicit module " ^ name.txt)
+         (text "implicit module"
+          ^^ mdoc
+          ^^ text (" " ^ name.txt)
           ^^ implicit_type_params type_params
           ^^ nest
                2
@@ -1519,15 +1672,42 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
                 ^^ module_type roots ~indent mty)))
     ^^ text (if fallback then " [@@implicit.fallback]" else "")
   | Module_type (name, mty) ->
-    text ("module type " ^ name.txt ^ " = ") ^^ module_type roots ~indent mty
-  | Include mty -> text "include " ^^ module_type roots ~indent mty
-  | Default_modality mode -> text ("default @@ " ^ Mode_expr.to_string mode)
+    text "module type"
+    ^^ mdoc
+    ^^ text (" " ^ name.txt ^ " = ")
+    ^^ module_type roots ~indent mty
+  | Include mty ->
+    text "include" ^^ mdoc ^^ text " " ^^ module_type roots ~indent mty
+  | Include_splice e -> text "include" ^^ mdoc ^^ text " " ^^ spliced roots e
+  | Apply (m, inner) ->
+    let next_macro = mdoc ^^ text "%apply" ^^ macro_suffix roots m in
+    sig_item_with_macro roots ~indent ~macro_doc:(Some next_macro) inner
+  | Include_apply (m, items) ->
+    text "include"
+    ^^ mdoc
+    ^^ text "%apply"
+    ^^ macro_suffix roots m
+    ^^ text " ("
+    ^^ sig_doc roots ~indent items
+    ^^ text ")"
+  | Default_apply m ->
+    let doc = text "default %apply" ^^ macro_suffix roots m in
+    (match macro_doc with
+     | None -> doc
+     | Some outer -> text "(* " ^^ outer ^^ text " *) " ^^ doc)
+  | Apply_rest m ->
+    let doc = text "%%apply" ^^ macro_suffix roots m in
+    (match macro_doc with
+     | None -> doc
+     | Some outer -> text "(* " ^^ outer ^^ text " *) " ^^ doc)
 
-and splice_toplevel roots ~indent ~keyword ~prefix e expansion =
+and splice_toplevel roots ~indent ~mdoc ~keyword ~prefix e expansion =
   match (expansion : _ Located.t option) with
-  | None -> text (keyword ^ prefix) ^^ spliced roots e
+  | None -> text keyword ^^ mdoc ^^ text prefix ^^ spliced roots e
   | Some { txt = toplevels'; loc = _ } ->
-    text (keyword ^ "%inline" ^ prefix)
+    text (keyword ^ "%inline")
+    ^^ mdoc
+    ^^ text prefix
     ^^ spliced roots e
     ^^ nest
          2

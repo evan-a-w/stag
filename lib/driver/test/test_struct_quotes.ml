@@ -933,9 +933,8 @@ let%expect_test "parse error and unsupported constructs inside struct quotes" =
     {|let q = .< struct let r = .< struct module type S = sig end end >. end >.|};
   [%expect
     {|
-    File "a.stag", line 1, characters 36-59:
-    1 | let q = .< struct let r = .< struct module type S = sig end end >. end >.
-                                            ^^^^^^^^^^^^^^^^^^^^^^^
-    Error: A struct quote can't hold a signature or sealed module yet
+    module A : sig
+      val q : list[Stag.Toplevel.t]
+    end
     |}]
 ;;

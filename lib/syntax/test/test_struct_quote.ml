@@ -112,23 +112,106 @@ let%expect_test "expansion" =
     {| A struct quote can't hold an inline expansion: generated declarations have none |}];
   expand
     {|.< struct module M : sig val x : int end = struct let x = 1 end end >.|};
-  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  [%expect
+    {|
+    [
+      .Stag.Toplevel.Sealed_module
+        ("M",
+         .Stag.Module_type.Sig [
+           .Stag.Module_type.Item.Val
+             {
+               `name = "x";
+               `mut_ = false;
+               `ty = .Stag.Type_expr.Con (.Stag.Path.Name "int", []);
+             };
+         ],
+         [
+           .Stag.Toplevel.Let
+             ("x",
+              [],
+              [],
+              {`ty = .None; `mode = .None},
+              .Stag.Expr.Lit (.Stag.Lit.Int 1));
+         ]);
+    ]
+    |}];
   expand {|.< struct module N = struct module type S = sig end end end >.|};
-  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  [%expect
+    {|
+    [
+      .Stag.Toplevel.Module
+        ("N", [.Stag.Toplevel.Module_type ("S", .Stag.Module_type.Sig [])]);
+    ]
+    |}];
   expand {|.< struct module N : sig end = M end >.|};
-  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  [%expect
+    {|
+    [
+      .Stag.Toplevel.Module_alias
+        ("N", .Some (.Stag.Module_type.Sig []), .Stag.Path.Name "M");
+    ]
+    |}];
   expand {|.< struct let x = .~e.{y} end >.|};
   [%expect
     {| An antiquote of a struct quote takes no substitutions: write `.~e`, of a `Stag.Expr.t` |}];
-  (* Nested struct quotes with signatures or sealed modules, and [where]
-     constraints at top level or nested, are rejected instead of crashing Lift. *)
   expand {|.< struct let q = .< struct module type S = sig end end >. end >.|};
-  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  [%expect
+    {|
+    [
+      .Stag.Toplevel.Let
+        ("q",
+         [],
+         [],
+         {`ty = .None; `mode = .None},
+         .Stag.Expr.Struct_quote [
+           .Stag.Toplevel.Module_type ("S", .Stag.Module_type.Sig []);
+         ]);
+    ]
+    |}];
   expand
     {|.< struct let q = .< struct module M : sig end = struct end end >. end >.|};
-  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  [%expect
+    {|
+    [
+      .Stag.Toplevel.Let
+        ("q",
+         [],
+         [],
+         {`ty = .None; `mode = .None},
+         .Stag.Expr.Struct_quote [
+           .Stag.Toplevel.Sealed_module ("M", .Stag.Module_type.Sig [], []);
+         ]);
+    ]
+    |}];
   expand {|.< struct let q = .< struct module M : sig end = N end >. end >.|};
-  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  [%expect
+    {|
+    [
+      .Stag.Toplevel.Let
+        ("q",
+         [],
+         [],
+         {`ty = .None; `mode = .None},
+         .Stag.Expr.Struct_quote [
+           .Stag.Toplevel.Module_alias
+             ("M", .Some (.Stag.Module_type.Sig []), .Stag.Path.Name "N");
+         ]);
+    ]
+    |}];
+  expand {|.< struct module type S = sig type t include .~extra end end >.|};
+  [%expect
+    {|
+    let antiquote_0 : .list[.Stag.Module_type.Item.t] = extra in
+    [
+      .Stag.Toplevel.Module_type
+        ("S",
+         .Stag.Module_type.Sig (.Cons
+           (.Box.make
+              (.Stag.Module_type.Item.Type
+                 {`name = "t"; `params = []; `kind = .Stag.Type_decl.Kind.Abstract},
+               antiquote_0))));
+    ]
+    |}];
   let bounded_toplevel () =
     let loc = Loc.none in
     let bounded =
@@ -161,7 +244,27 @@ let%expect_test "expansion" =
     | Error (_, message) -> print_endline message
   in
   check_ast [ bounded_toplevel () ];
-  [%expect {| A struct quote can't hold a `where` constraint yet |}];
+  [%expect
+    {|
+    [
+      .Stag.Toplevel.Let
+        ("x",
+         [],
+         [],
+         {
+           `ty =
+             .Some (.Stag.Type_expr.Bounded
+               (.Ptr.make
+                  (.Stag.Type_expr.Var "a",
+                   [
+                     .Stag.Type_expr.Bound.Presence_bound
+                       {`lower = "p"; `upper = "q"};
+                   ])));
+           `mode = .None;
+         },
+         .Stag.Expr.Lit .Stag.Lit.Unit);
+    ]
+    |}];
   check_ast
     [ Located.create
         ~loc:Loc.none
@@ -174,7 +277,34 @@ let%expect_test "expansion" =
                ~loc:Loc.none
                (Syntax.Expr.Struct_quote [ bounded_toplevel () ]) ))
     ];
-  [%expect {| A struct quote can't hold a `where` constraint yet |}]
+  [%expect
+    {|
+    [
+      .Stag.Toplevel.Let
+        ("q",
+         [],
+         [],
+         {`ty = .None; `mode = .None},
+         .Stag.Expr.Struct_quote [
+           .Stag.Toplevel.Let
+             ("x",
+              [],
+              [],
+              {
+                `ty =
+                  .Some (.Stag.Type_expr.Bounded
+                    (.Ptr.make
+                       (.Stag.Type_expr.Var "a",
+                        [
+                          .Stag.Type_expr.Bound.Presence_bound
+                            {`lower = "p"; `upper = "q"};
+                        ])));
+                `mode = .None;
+              },
+              .Stag.Expr.Lit .Stag.Lit.Unit);
+         ]);
+    ]
+    |}]
 ;;
 
 let%expect_test "struct quote parse error bails cleanly" =

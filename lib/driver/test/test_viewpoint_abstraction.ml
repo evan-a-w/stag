@@ -358,7 +358,7 @@ let ok (s @ global) = (.~(outer ())) s
     module M : sig
       val q : <string @ 'm0 -> string @ 'm0>{} with 'm0 <= global
     end
-    val outer : unit @ _ -> <(string @ 'm2 -> string @ 'm2) @ 'm1>{..'a} @ 'm0 with nonportable gc <= 'm1 and 'm2 <= global and nonportable gc <= 'm0
+    val outer : unit @ _ -> <(string @ 'm0 -> string @ 'm0) @ 'm1>{..'a} @ 'm2 with 'm0 <= global and nonportable gc <= 'm1 and nonportable gc <= 'm2
     val ok : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
     |}];
   show
@@ -391,7 +391,7 @@ let ok_bool (u : unit) = (.~(outer ())) true
     module M : sig
       val q : <'a -> 'a>{} with 'a : pointer_free
     end
-    val outer : unit @ _ -> <('a -> 'a) @ 'm1>{..'b} @ 'm0 with 'a : pointer_free and nonportable gc <= 'm1 and nonportable gc <= 'm0
+    val outer : unit @ _ -> <('a -> 'a) @ 'm0>{..'b} @ 'm1 with 'a : pointer_free and nonportable gc <= 'm0 and nonportable gc <= 'm1
     val ok_int : unit @ _ -> int @ _
     val ok_bool : unit @ _ -> bool @ _
     |}];
@@ -441,9 +441,9 @@ let ok (c : <int>{m : immut int}) : <int>{m : immut int} = (.~(outer ())) c
   [%expect
     {|
     module M : sig
-      val q : <(<int>{m : mut?'a int} @ 'm0 -> <int @ 'm2>{m : mut?'b int @ _ <- 'm3; ..'c} @ 'm1) @ _>{} where 'a <= 'b, 'a => assign(m : int @ global <= 'm3) with 'm0 <= 'm1 and 'm0 <= global and nonportable <= 'm2 and gc <= 'm1
+      val q : <(<int>{m : mut?'a int} @ 'm0 -> <int @ 'm1>{m : mut?'b int @ _ <- 'm2; ..'c} @ 'm3) @ _>{} where 'a <= 'b, 'a => assign(m : int @ global <= 'm2) with 'm0 <= 'm3 and 'm0 <= global and nonportable <= 'm1 and gc <= 'm3
     end
-    val outer : unit @ _ -> <(<int>{m : mut?'a int} @ 'm1 -> <int @ 'm3>{m : mut?'b int @ _ <- 'm4; ..'c} @ 'm2) @ _>{..'d} @ 'm0 where 'a <= 'b, 'a => assign(m : int @ global <= 'm4) with 'm1 <= 'm2 and 'm1 <= global and nonportable <= 'm3 and gc <= 'm2 and nonportable gc <= 'm0
+    val outer : unit @ _ -> <(<int>{m : mut?'a int} @ 'm0 -> <int @ 'm1>{m : mut?'b int @ _ <- 'm2; ..'c} @ 'm3) @ _>{..'d} @ 'm4 where 'a <= 'b, 'a => assign(m : int @ global <= 'm2) with 'm0 <= 'm3 and 'm0 <= global and nonportable <= 'm1 and gc <= 'm3 and nonportable gc <= 'm4
     val ok : <int>{m : immut int} @ 'm0 -> <int>{m : immut int} @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
     |}];
   show
@@ -484,7 +484,7 @@ let ok : M.t = .~(outer ())
       type t
       val q : <t>{}
     end
-    val outer : unit @ _ -> <M.t @ 'm1>{..'a} @ 'm0 with nonportable gc <= 'm1 and nonportable gc <= 'm0
+    val outer : unit @ _ -> <M.t @ 'm0>{..'a} @ 'm1 with nonportable gc <= 'm0 and nonportable gc <= 'm1
     val ok : M.t
     |}]
 ;;

@@ -78,6 +78,7 @@ type t =
   ; in_functor_specialization : bool
   ; generated : Generated.t option
   ; syntax_splice : Syntax_splice.t option
+  ; macro_depth : int
   ; locks : Env.Lock.t list
   ; params : Param.t list
   ; allocations : Allocation_sites.t option
@@ -220,52 +221,79 @@ let local_lookup t : Type_env.Local_lookup.t =
         (fun path ->
           match path_names path with
           | Some [ name ] ->
-            Option.bind t.local_struct ~f:(fun lm -> Map.find lm.types name)
+            (match
+               Option.bind t.local_struct ~f:(fun lm -> Map.find lm.types name)
+             with
+             | Some cn -> Found cn
+             | None -> Not_found)
           | Some (first :: (_ :: _ as rest)) ->
-            Option.bind (Map.find t.local_modules first) ~f:(fun lm ->
-              Local_module.find_type lm rest)
-          | _ -> None)
+            (match Map.find t.local_modules first with
+             | Some lm ->
+               (match Local_module.find_type lm rest with
+                | Some cn -> Found cn
+                | None -> Shadowed)
+             | None -> Not_found)
+          | _ -> Not_found)
     ; find_module =
         (fun path ->
           match path with
           | Resolved_module mp ->
-            find_local_module_by_path t mp |> Option.map ~f:local_module_handle
+            (match find_local_module_by_path t mp with
+             | Some m -> Found (local_module_handle m)
+             | None -> Not_found)
           | _ ->
             (match path_names path with
              | Some (first :: rest) ->
                (match
                   Option.bind t.local_struct ~f:(fun lm ->
-                    Local_module.find_submodule lm (first :: rest))
+                    Local_module.find_submodule lm [ first ])
                 with
-                | Some m -> Some (local_module_handle m)
+                | Some sub ->
+                  (match Local_module.find_submodule sub rest with
+                   | Some m -> Found (local_module_handle m)
+                   | None -> Shadowed)
                 | None ->
-                  Option.bind (Map.find t.local_modules first) ~f:(fun lm ->
-                    Local_module.find_submodule lm rest
-                    |> Option.map ~f:local_module_handle))
-             | _ -> None))
+                  (match Map.find t.local_modules first with
+                   | Some lm ->
+                     (match Local_module.find_submodule lm rest with
+                      | Some m -> Found (local_module_handle m)
+                      | None -> Shadowed)
+                   | None -> Not_found))
+             | _ -> Not_found))
     ; find_module_type =
         (fun path ->
           match path_names path with
           | Some [ name ] ->
-            Option.bind t.local_struct ~f:(fun lm ->
-              Map.find lm.module_types name)
+            (match
+               Option.bind t.local_struct ~f:(fun lm ->
+                 Map.find lm.module_types name)
+             with
+             | Some mt -> Found mt
+             | None -> Not_found)
           | Some (first :: (_ :: _ as rest)) ->
-            Option.bind (Map.find t.local_modules first) ~f:(fun lm ->
-              match List.rev rest with
-              | [] -> None
-              | mt_name :: rev_mods ->
-                Option.bind
-                  (Local_module.find_submodule lm (List.rev rev_mods))
-                  ~f:(fun sub ->
-                    match Map.find sub.module_types mt_name with
-                    | Some _ as mt -> mt
-                    | None ->
-                      Option.bind sub.real_scope ~f:(fun static_mod ->
-                        let cn =
-                          Module_scope.canonical_name static_mod mt_name
-                        in
-                        Program_env.find_compiled_module_type t.program cn)))
-          | _ -> None)
+            (match Map.find t.local_modules first with
+             | Some lm ->
+               let found =
+                 match List.rev rest with
+                 | [] -> None
+                 | mt_name :: rev_mods ->
+                   Option.bind
+                     (Local_module.find_submodule lm (List.rev rev_mods))
+                     ~f:(fun sub ->
+                       match Map.find sub.module_types mt_name with
+                       | Some _ as mt -> mt
+                       | None ->
+                         Option.bind sub.real_scope ~f:(fun static_mod ->
+                           let cn =
+                             Module_scope.canonical_name static_mod mt_name
+                           in
+                           Program_env.find_compiled_module_type t.program cn))
+               in
+               (match found with
+                | Some mt -> Found mt
+                | None -> Shadowed)
+             | None -> Not_found)
+          | _ -> Not_found)
     }
 ;;
 

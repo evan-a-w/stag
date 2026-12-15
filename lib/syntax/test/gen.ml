@@ -140,9 +140,31 @@ and mode_expr t : Mode_expr.t =
      then Mode_expr.Var (Named (pick t [ "m"; "n" ]))
      else Atoms (mode_atoms t))
 
-(* A mode after [@], which may also be [exclave(m)] or bounds. *)
+and var_bound t : Mode_expr.Var_bound.t =
+  let named () = Mode_expr.Var_name.Named (pick t [ "m"; "n"; "p" ]) in
+  let axis () = pick t Mode_expr.Axis.[ Stage; Provenance; Locality; Access ] in
+  if bool t
+  then (
+    let target : Mode_expr.Var_bound.Target.t =
+      match int t 3 with
+      | 0 -> Atoms (mode_atoms t)
+      | 1 -> Var (named ())
+      | _ -> Axis (axis (), [ named () ])
+    in
+    At_most target)
+  else (
+    let target : Mode_expr.Var_bound.Target.t =
+      match int t 3 with
+      | 0 -> Atoms (mode_atoms t)
+      | 1 -> Var (named ())
+      | _ -> Axis (axis (), list t ~min:1 ~max:3 (fun _ -> named ()))
+    in
+    At_least target)
+
+(* A mode after [@], which may also be [exclave(m)], bounds, or inline var
+   bounds. *)
 and side_mode t : Mode_expr.t =
-  match int t 6 with
+  match int t 7 with
   | 0 -> loc (Mode_expr.Exclave (side_mode t))
   | 1 ->
     let bound t : Mode_expr.Bound.t =
@@ -151,6 +173,11 @@ and side_mode t : Mode_expr.t =
     loc
       (Mode_expr.Bounded
          (Option.some_if (bool t) (side_mode t), list t ~min:1 ~max:2 bound))
+  | 2 ->
+    let name : Mode_expr.Var_name.t =
+      if bool t then Named (pick t [ "m"; "n" ]) else Anonymous
+    in
+    loc (Mode_expr.Var_bounded (name, list t ~min:1 ~max:2 var_bound))
   | _ -> mode_expr t
 
 and moded t : Type_expr.t =
@@ -174,13 +201,16 @@ and annot_type t : Type_expr.t =
     let var () = loc (Mode_expr.Var (Named (pick t [ "m"; "n" ]))) in
     let submode () : Mode_expr.Term.t * Mode_expr.Term.t =
       let on axis : Mode_expr.Term.t = Axis (axis, var ()) in
-      match int t 6 with
+      match int t 7 with
       | 0 -> Mode (var ()), Mode (mode_expr t)
       | 1 -> Mode (mode_expr t), Mode (var ())
       | 2 -> Mode (var ()), Mode (var ())
       | 3 ->
         let axis = pick t [ Mode_expr.Axis.Stage; Locality; Provenance ] in
         on axis, on axis
+      | 4 ->
+        let axis = pick t [ Mode_expr.Axis.Stage; Locality; Provenance ] in
+        Axis_join (axis, list t ~min:2 ~max:3 (fun _ -> var ())), on axis
       | _ ->
         (* Functions nested up to three deep, each of a term on its axis. *)
         let rec left (axis : Mode_expr.Axis.t) depth : Mode_expr.Term.t =
@@ -339,6 +369,13 @@ and implicit_params t : Implicit_param.t list =
 
 and binding t : Binding.t = binder t, annot t
 
+and macro t : Macro.t =
+  loc
+    (match int t 3 with
+     | 0 -> Macro.Path (loc (Decl_path.Path (path t ~last:lident)))
+     | 1 -> Macro.Path (loc (Decl_path.Root (path t ~last:lident)))
+     | _ -> Macro.Expr (expr t))
+
 and expr t : Expr.t =
   loc
     (choose
@@ -384,6 +421,21 @@ and expr t : Expr.t =
                , expr t ))
          ; (fun t -> Seq (expr t, expr t))
          ; (fun t -> Let_mut (Name (name t), annot t, expr t, expr t))
+         ; (fun t ->
+             let inner =
+               loc
+                 (Expr.Let
+                    ( binder t
+                    , implicit_params t
+                    , list t ~min:0 ~max:2 binding
+                    , annot t
+                    , expr t
+                    , expr t ))
+             in
+             let inner =
+               if bool t then loc (Expr.Apply_macro (macro t, inner)) else inner
+             in
+             Apply_macro (macro t, inner))
          ; (fun t -> Assign (loc (decl_path t ~last:lident), expr t))
          ; (fun t -> Store (loc (Expr.Deref (expr t)), expr t))
          ; (fun t ->
@@ -485,7 +537,7 @@ and type_decl t : Type_decl.t =
 
 and toplevel t : Toplevel.t =
   loc
-    (match int t 16 with
+    (match int t 20 with
      | 0 ->
        Toplevel.Let
          ( name t
@@ -561,6 +613,29 @@ and toplevel t : Toplevel.t =
          ; mty
          ; rhs
          }
+     | 16 when t.size > 0 ->
+       t.size <- t.size - 1;
+       let inner =
+         match int t 3 with
+         | 0 -> loc (Toplevel.Let (name t, [], [], Annot.none, expr t))
+         | 1 ->
+           loc
+             (Toplevel.Apply
+                ( macro t
+                , loc (Toplevel.Let (name t, [], [], Annot.none, expr t)) ))
+         | _ ->
+           loc (Toplevel.Include_apply (macro t, list t ~min:0 ~max:2 toplevel))
+       in
+       Apply (macro t, inner)
+     | 17 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Include_apply (macro t, list t ~min:0 ~max:2 toplevel)
+     | 18 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Default_apply (macro t)
+     | 19 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Apply_rest (macro t)
      | _ -> Let (name t, [], [], Annot.none, expr t))
 
 (* Module types are not traversed, so their types have no splices: arrows
@@ -570,11 +645,16 @@ and sig_item t : Module_type.Item.t =
     let var = loc (Type_expr.Var (pick t [ "a"; "b" ]) : Type_expr.desc) in
     if bool t then loc (Type_expr.Moded (var, side_mode t)) else var
   in
+  let val_item t =
+    let ty = loc (Type_expr.Arrow (side t, side t)) in
+    let ty =
+      if int t 3 = 0 then loc (Type_expr.Modality (ty, mode_expr t)) else ty
+    in
+    Module_type.Item.Val { name = name t; mut_ = bool t; ty }
+  in
   loc
-    (match int t 4 with
+    (match int t 8 with
      | 0 ->
-       Module_type.Item.Default_modality (loc (Mode_expr.Atoms (mode_atoms t)))
-     | 1 ->
        Module_type.Item.Implicit_module
          { name = loc (uident t)
          ; type_params =
@@ -584,12 +664,31 @@ and sig_item t : Module_type.Item.t =
          ; mty = simple_module_type t
          ; fallback = bool t
          }
-     | _ ->
-       let ty = loc (Type_expr.Arrow (side t, side t)) in
-       let ty =
-         if int t 3 = 0 then loc (Type_expr.Modality (ty, mode_expr t)) else ty
+     | 1 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Module_type.Item.Include_splice (expr t)
+     | 2 when t.size > 0 ->
+       t.size <- t.size - 1;
+       let inner =
+         match int t 3 with
+         | 0 -> loc (val_item t)
+         | 1 -> loc (Module_type.Item.Apply (macro t, loc (val_item t)))
+         | _ ->
+           loc
+             (Module_type.Item.Include_apply
+                (macro t, list t ~min:0 ~max:2 sig_item))
        in
-       Val { name = name t; mut_ = bool t; ty })
+       Module_type.Item.Apply (macro t, inner)
+     | 3 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Module_type.Item.Include_apply (macro t, list t ~min:0 ~max:2 sig_item)
+     | 4 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Module_type.Item.Default_apply (macro t)
+     | 5 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Module_type.Item.Apply_rest (macro t)
+     | _ -> val_item t)
 
 and expansion t =
   if t.size > 0 && bool t

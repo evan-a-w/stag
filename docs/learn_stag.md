@@ -800,6 +800,86 @@ module Answer = .~(make_answer 42)
 let answer = Answer.answer          (* val answer : int = 42 *)
 ```
 
+### Macros and signature splices
+
+Macros are ordinary Stag functions applied to syntax items at compile time
+via `%apply.Path` or `%apply.(expr)`—covering per-item declarations
+(`kw%apply`), whole blocks (`include%apply`), positional block defaults
+(`default %apply`), whole-tail transforms (`%%apply`), and local `let%apply`
+expressions. Signatures (`sig ... end` and `.stagi` files) also support
+signature splices (`include .~e` producing `list[Stag.Sig_item.t]`) and
+`default %apply.Stag.Sig.const_vals` / `default %apply.(Stag.Sig.modality [...])`.
+
+```stag
+(* Per-item macro: derive Sexp conversions directly on a type declaration. *)
+type%apply.Core.Sexp.derive_decl fruit = Apple | Pear
+let apple_sexp = Core.Sexp.to_string (sexp_of_fruit Apple)  (* val apple_sexp : string = "Apple" *)
+
+(* Parameterised per-item macro using %apply.(expr). *)
+let with_alias suffix (tl : Stag.Toplevel.t) : list[Stag.Toplevel.t] =
+  match tl with
+  | Stag.Toplevel.Let (name, _, _, _, _) ->
+    [tl; Stag.Toplevel.let_ (String.append name suffix) [] (Stag.Expr.var name)]
+  | _ -> [tl]
+
+let%apply.(with_alias "_copy") base_n = 7
+let copied = base_n_copy            (* val copied : int = 7 *)
+
+(* Block macro: list[Stag.Toplevel.t] -> list[Stag.Toplevel.t]. *)
+let dup_block (tls : list[Stag.Toplevel.t]) : list[Stag.Toplevel.t] =
+  Core.List.concat_map (with_alias "_v2") tls
+
+include%apply.dup_block (struct
+  let a = 10
+  let b = 20
+end)
+let sum_v2 = Int.add a_v2 b_v2      (* val sum_v2 : int = 30 *)
+
+(* Positional default %apply in signatures, plus signature splice include .~e. *)
+let make_val name =
+  [Stag.Sig_item.Val {`name = name; `mut_ = false; `ty = Stag.Type_expr.con "int" []}]
+
+module S : sig
+  default %apply.Stag.Sig.const_vals
+  val x : int
+  include .~(make_val "y")
+  default %apply.(Stag.Sig.modality ["portable"; "static"])
+  val label : string
+end = struct
+  let x = 1
+  let y = 2
+  let label @ portable = "ok"
+end
+let const_sum = .~(Stag.Expr.int (Int.add S.x S.y))   (* val const_sum : int = 3 *)
+let portable_label @ portable = S.label               (* val portable_label : string = "ok" *)
+
+(* Whole-tail %%apply over the rest of a module. *)
+module Wrapped = struct
+  %%apply.dup_block
+  let k = 5
+end
+let k2 = Wrapped.k_v2               (* val k2 : int = 5 *)
+
+(* Expression macro: let%apply transforms a local let expression. *)
+let bind_opt (e : Stag.Expr.t) : Stag.Expr.t =
+  match e with
+  | Stag.Expr.Let *(name, _, _, _, rhs, body) ->
+    Stag.Expr.Match
+      (Ptr.make
+         (rhs,
+          [(Stag.Pattern.construct "None" [], Stag.Expr.construct "None" []);
+           (Stag.Pattern.construct "Some" [Stag.Pattern.Var name], body)]))
+  | _ -> e
+
+let add_opts (o1 : option[int]) (o2 : option[int]) =
+  let%apply.bind_opt x = o1 in
+  let%apply.bind_opt y = o2 in
+  Some (Int.add x y)
+
+let added = add_opts (Some 2) (Some 3)       (* val added : option[int] = Some 5 *)
+let missing = add_opts (Some 2) None         (* val missing : option[int] = None *)
+```
+
 ## Modes
 
 Every value has a mode, a point on four independent axes, each ordered from
@@ -1126,7 +1206,7 @@ let get_x (r : r) = r.x
 (* val get_x : r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) *)
 
 let embed (x @ portable) = .< x >.
-(* val embed : 'a @ 'm0 -> <'a @ 'm2>{..'b} @ 'm1 with portable <= 'm0 and access('m0) <= access('m2) and 'm0 <= global portable gc and gc <= 'm1 *)
+(* val embed : 'a @ 'm0 -> <'a @ 'm1>{..'b} @ 'm2 with portable <= 'm0 and access('m0) <= access('m1) and 'm0 <= global portable gc and gc <= 'm2 *)
 (* What is lifted into code is copied as static data, so must be in the GC heap: [gc]. *)
 
 let mk (x : ptr[int] @ local) = exclave_ stack_ (Ptr.make 1)
@@ -1138,6 +1218,35 @@ let same (x : string @ 'm) : string @ 'm = x
 
 let static_if : 'a @ 'm -> 'a @ 'n with provenance('n) <= static_if_const(stage('m)) = fun x -> x
 (* val static_if : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and provenance('m1) <= static_if_const(stage('m0)) *)
+```
+
+Mode bounds can also be written inline on a mode variable (`'m[<= global]`,
+`_[>= portable]`, `'out[>= gc, >= stage('f, 'xs)]`), and axis projections in
+`with` clauses accept multiple arguments as projected joins
+(`stage('f, 'xs) <= stage('out)` means `stage('f) <= stage('out) and
+stage('xs) <= stage('out)`):
+
+```stag
+module Modes_sig : sig
+  default %apply.Stag.Sig.const_vals
+  val map_global :
+    ('a @ ('m <= regional >= portable) -> 'b @ ('n <= global)) @ 'f ->
+    list['a] @ 'm ->
+    list['b] @ 'n[>= gc, >= stage('f, 'm)]
+  val first_or :
+    option['a] @ 'm -> 'a @ 'n -> 'a @ 'out[>= 'm, >= 'n]
+    with release(locality('m, 'n)) <= locality('out)
+  val init_chars : int @ _ -> (int @ _[>= portable] -> char @ _) @ _ -> string
+end = struct
+  let map_global f xs = Core.List.map f xs
+  let first_or o d = Core.Option.value o d
+  let init_chars n f = Core.String.init n f
+end
+
+let mapped = Modes_sig.map_global (fun n -> Int.add n 1) [1; 2; 3]
+let mapped_s = Core.Sexp.to_string (Core.Sexp.sexp_of_list Core.Sexp.sexp_of_int mapped)  (* val mapped_s : string = "(2 3 4)" *)
+let picked = Modes_sig.first_or None 9                                                    (* val picked : int = 9 *)
+let chars = Modes_sig.init_chars 3 (fun _ -> 'a')                                          (* val chars : string = "aaa" *)
 ```
 
 ### Example: a map and a cache

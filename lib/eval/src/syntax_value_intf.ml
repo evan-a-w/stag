@@ -46,6 +46,8 @@ module type Syntax_value = sig
 
   module Pattern : S with type t := Syntax.Pattern.t
   module Expr : S with type t := Syntax.Expr.t
+  module Sig_item : S with type t := Syntax.Module_type.Item.t
+  module Sig_items : S with type t := Syntax.Module_type.Item.t list
   module Toplevel : S with type t := Syntax.Toplevel.t
   module Program : S with type t := Syntax.Program.t
 

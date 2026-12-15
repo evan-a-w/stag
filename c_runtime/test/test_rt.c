@@ -1800,10 +1800,10 @@ static void build_test_layout_desc(qbuf_t *b) {
   qbuf_u32(b, 32U);
   ldesc_bitmap1(b, 0xDULL);
 
-  /* TY_EXPR: 44 cases (40B: u64 tag@0, ptrs@16,32, bm=0x14) */
+  /* TY_EXPR: 45 cases (40B: u64 tag@0, ptrs@16,32, bm=0x14) */
   qbuf_u8(b, STAG_LIFT_TY_VARIANT);
-  qbuf_u32(b, 44U);
-  for (uint32_t c = 0; c < 44U; c++) {
+  qbuf_u32(b, 45U);
+  for (uint32_t c = 0; c < 45U; c++) {
     switch (c) {
       case STAG_LIFT_EXPR_LIT:
         ldesc_case_hdr_z2(b, 16U, 32U, STAG_LIFT_DISC_U64, 0U, c, 1U);

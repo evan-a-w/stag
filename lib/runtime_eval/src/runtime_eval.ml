@@ -3005,6 +3005,140 @@ let run t ?viewpoint expr ~level ~reflect =
       eval_unit_to_value t ~loc:expr.loc unit)
 ;;
 
+let rec matches_generated_syntax
+  : type a. Runtime_types.t -> a Generated_syntax.t -> Type.ty -> bool
+  =
+  fun runtime_types kind ty ->
+  let matches_con expected =
+    match Type_layout_util.expand_ty runtime_types ty with
+    | TCon (name, []) -> Canonical_name.equal name expected
+    | _ -> false
+  in
+  let matches_list elem_kind =
+    match Type_layout_util.expand_ty runtime_types ty with
+    | TCon (name, [ ATy elem ]) when Canonical_name.equal name Prelude_name.list
+      -> matches_generated_syntax runtime_types elem_kind elem
+    | _ -> false
+  in
+  match kind with
+  | Expr -> matches_con Prelude_name.Stag.Expr.t
+  | Type_expr -> matches_con Prelude_name.Stag.Type_expr.t
+  | Type_decl_kind -> matches_con Prelude_name.Stag.Type_decl.Kind.t
+  | Toplevel -> matches_con Prelude_name.Stag.Toplevel.t
+  | Program -> matches_list Toplevel
+  | Sig_item -> matches_con Prelude_name.Stag.Module_type.Item.t
+  | Sig_items -> matches_list Sig_item
+;;
+
+let apply_syntax
+  (type a b)
+  t
+  ?viewpoint:_
+  (fn : Value.t)
+  ~(input_kind : a Generated_syntax.t)
+  ~(input : a)
+  ~(output_kind : b Generated_syntax.t)
+  ~loc
+  ~reflect
+  : b Or_error.t
+  =
+  let%bind () = Value.check_alive_for_state fn ~state:t.state in
+  let runtime_types = Lower.runtime_types t.lower in
+  let input_ty = Generated_syntax.ty input_kind in
+  let output_ty = Generated_syntax.ty output_kind in
+  let%bind input_layout =
+    Type_layout_util.layout_of_ty runtime_types input_ty
+  in
+  let%bind output_layout =
+    Type_layout_util.layout_of_ty runtime_types output_ty
+  in
+  let check_fn_ty () =
+    match Type_layout_util.expand_ty runtime_types (Value.ty fn) with
+    | TArrow (param_ty, res_ty, _) ->
+      if matches_generated_syntax runtime_types input_kind param_ty
+         && matches_generated_syntax runtime_types output_kind res_ty
+         && Layout.equal (Value.layout fn) Slot.ptr_layout
+      then Ok ()
+      else
+        Or_error.error_s
+          [%message
+            "Runtime_eval.apply_syntax: function type mismatch"
+              ~fn_ty:(Type.to_string_hum (Value.ty fn) : string)
+              ~expected_input:(Type.to_string_hum input_ty : string)
+              ~expected_output:(Type.to_string_hum output_ty : string)]
+    | other ->
+      Or_error.error_s
+        [%message
+          "Runtime_eval.apply_syntax: expected a function value"
+            ~got:(Type.to_string_hum other : string)]
+  in
+  let%bind () = check_fn_ty () in
+  in_phase
+    t
+    (Compile_time { reflect })
+    ~f:(fun () ->
+      let builder = Frame_layout.Builder.create ~with_owner:false () in
+      let fn_slot = Frame_layout.Builder.alloc builder Slot.ptr_layout in
+      let arg_slot = Frame_layout.Builder.alloc builder input_layout in
+      let frame_layout = Frame_layout.Builder.finalize builder in
+      Runtime_state.with_temp_value t.state output_layout ~f:(fun ~addr:dst ->
+        let decoded = ref None in
+        let%bind () =
+          catch_eval t ~f:(fun () ->
+            (match Budget.enter t.budget ~loc with
+             | Ok () -> ()
+             | Error err -> raise (Eval_failed err));
+            Exn.protect
+              ~finally:(fun () -> Budget.exit t.budget)
+              ~f:(fun () ->
+                with_fresh_frame t frame_layout ~f:(fun frame ->
+                  Value.write_to_memory fn ~dst:(slot_addr frame.frame fn_slot);
+                  (match
+                     Or_error.try_with (fun () ->
+                       Syntax_lift.write_syntax
+                         ~state:t.state
+                         ~runtime_types
+                         ~dst:(slot_addr frame.frame arg_slot)
+                         input_kind
+                         input)
+                   with
+                   | Ok () -> ()
+                   | Error err -> raise (Eval_failed err));
+                  ignore
+                    (call_indirect
+                       t
+                       frame
+                       ~fn_slot
+                       ~arg_slot
+                       ~tail:false
+                       ~loc
+                       ~dst
+                     : Step_result.t);
+                  decoded
+                  := Some
+                       (Syntax_decode.decode
+                          ~state:t.state
+                          ~runtime_types
+                          ~format_value:(fun ~ty ~layout ~src ->
+                            Value.to_string_for_message_mem
+                              ~state:t.state
+                              ~runtime_types
+                              ~ty
+                              ~layout
+                              ~src)
+                          ~loc
+                          output_kind
+                          ~ty:output_ty
+                          ~layout:output_layout
+                          ~src:dst))))
+        in
+        match !decoded with
+        | Some res -> res
+        | None ->
+          Or_error.error_s
+            [%message "Runtime_eval.apply_syntax: missing decoded result"]))
+;;
+
 let run_expect_test t ({ body; _ } : Typed.Expect_test.t) ~on_expect =
   in_phase
     t

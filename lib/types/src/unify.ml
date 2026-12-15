@@ -1561,7 +1561,8 @@ let fresh_modes_copy fresh ~rank top =
       Some
         (Hashtbl.find_or_add variables id ~default:(fun () ->
            Type.TVar (Fresh.var fresh ~rank)))
-    | TVar { state = Generic; _ } | TRecord _ | TVariant _ -> None
+    | TVar { state = Generic; _ } | TRecord _ | TVariant _ | TCon (_, []) ->
+      None
     | TCon (name, args) ->
       let variances =
         match (Fresh.cons fresh).variances name with

@@ -1,0 +1,35 @@
+(* SYNTAX TEST "source.stag" "macros: %apply, default %apply, %%apply, let%apply"
+
+default %apply.Stag.Sig.const_vals
+(*      ^^^^^^ keyword.other.extension.apply.stag
+(*            ^ punctuation.accessor.stag - punctuation.accessor.root
+(*             ^^^^ entity.name.namespace.stag
+(*                  ^^^ entity.name.namespace.stag
+
+%%apply.Runtime_code
+(*^^^^^ keyword.other.extension.apply.stag
+(*     ^ punctuation.accessor.stag - punctuation.accessor.root
+
+val%apply.Mode.read length : int
+(*^ keyword.other.val.stag
+(* ^^^^^^ keyword.other.extension.apply.stag
+(*       ^ punctuation.accessor.stag - punctuation.accessor.root
+(*        ^^^^ entity.name.namespace.stag
+
+let%apply.(Derive.all []) x = 1
+(*^ keyword.other.let.stag
+(* ^^^^^^ keyword.other.extension.apply.stag
+(*       ^ punctuation.accessor.stag - punctuation.accessor.root
+(*        ^ punctuation.section.parens.begin.stag
+
+include%apply.M (sig val x : int end)
+(*^^^^^ keyword.other.include.stag
+(*     ^^^^^^ keyword.other.extension.apply.stag
+(*           ^ punctuation.accessor.stag - punctuation.accessor.root
+
+let f =
+  let%apply.Option.bind x = None in
+(*^^^ keyword.other.let.stag
+(*   ^^^^^^ keyword.other.extension.apply.stag
+(*         ^ punctuation.accessor.stag - punctuation.accessor.root
+  x
