@@ -3,10 +3,14 @@ open! Import
 type t =
   { literals : (Coroutine_id.t * Frame_decl.t) Coroutine_id.Table.t
   ; sealed : Frame_witness.t Frame_id.Table.t
+  ; not_by_type : Coroutine_id.Hash_set.t
   }
 
 let create () =
-  { literals = Coroutine_id.Table.create (); sealed = Frame_id.Table.create () }
+  { literals = Coroutine_id.Table.create ()
+  ; sealed = Frame_id.Table.create ()
+  ; not_by_type = Coroutine_id.Hash_set.create ()
+  }
 ;;
 
 let record_literal t id decl = Hashtbl.set t.literals ~key:id ~data:(id, decl)
@@ -18,6 +22,7 @@ module Copy_mismatch = struct
 end
 
 let record_copy t (id : Coroutine_id.t) decl =
+  Hash_set.add t.not_by_type id;
   match Hashtbl.find t.literals id with
   | None ->
     Hashtbl.set t.literals ~key:id ~data:(id, decl);
@@ -29,6 +34,8 @@ let record_copy t (id : Coroutine_id.t) decl =
 ;;
 
 let find_literal t id = Option.map (Hashtbl.find t.literals id) ~f:snd
+let mark_site_dependent t id = Hash_set.add t.not_by_type id
+let resumes_by_type t id = not (Hash_set.mem t.not_by_type id)
 
 let record_sealed t id witness =
   match Hashtbl.add t.sealed ~key:id ~data:witness with

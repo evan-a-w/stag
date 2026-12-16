@@ -34,6 +34,17 @@ val record_copy
 
 val find_literal : t -> Coroutine_id.t -> Frame_decl.t option
 
+(** Records that the code of the literal [id] depends on type variables of the
+    code around it that its frame's arguments do not take: instances of it at
+    the same arguments may run differently. *)
+val mark_site_dependent : t -> Coroutine_id.t -> unit
+
+(** Whether every frame of the literal [id] at the same arguments runs the same
+    code, so that a resume knowing its frame's type can call its resume
+    function: [id] is not site dependent, and has no copy (a copy's spliced code
+    may differ). Once false, it stays false. *)
+val resumes_by_type : t -> Coroutine_id.t -> bool
+
 (** Records a sealed frame's witness, keeping an earlier one: an implementation
     is checked against its signature once, so a second is of the same
     definition. *)

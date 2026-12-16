@@ -320,21 +320,47 @@ every engine and in `Runner_ops`' operations module before a package erases
 the frame to an unsized `k`. A literal without a declaration is
 `Shape_error.Unknown_frame`, one given the wrong number of args `Frame_arity`.
 
-### Resuming is dynamic
+### Resuming: by type, or through the frame
 
 Code shared over a frame variable behind a pointer (weak keys, `default_poly`
 instances) and a package's abstract `k` can't name the frame they resume. So a
 frame stores its resume function (a closure without captures, one static
 `Global` of kind `Function`, so making a frame allocates nothing; in a
 `Stag.Code.run`, whose functions hold the run's owner, a closure made on the
-heap) in its first word, written when the literal is made, and `Intrinsic.Coroutine_resume` (and
-`resume`, `c x`, `yield_from`) is always: load the word, call it on
-`(ptr[frame], arg)`.
+heap) in its first word, written when the literal is made.
+
+Where the frame's type is known, `Intrinsic.Coroutine_resume` (and `resume`,
+`c x`, `yield_from`, a `{C : Coroutine}` instance's) is a `Call_direct` of the
+literal's resume by type (`Lower.resume_by_type`), which LLVM can inline: the
+type, instantiated in the instance being lowered and with sealed frames seen
+through, names a literal (`TFrame (Literal id)`), without weak or generic
+variables (nor in a `default_poly` template), and
+
+- `Frames.resumes_by_type id`: no enclosing `let` generalises a variable the
+  literal's code mentions (its expressions' types, its binders' types and
+  modes) that its frame's arguments don't take: type variables as the frame is
+  extended (`Frame_recursion.mark_site_dependent`), mode variables once the
+  toplevel generalises (`Frame_recursion.generalized`; eg. a literal resuming
+  a frame of its own enclosing function's result, at that function's modes);
+  and it has no copy (`record_copy` marks it: a copy's splices may differ);
+- none of its captures is `Static` (instantiated where the frame is made);
+- lowering reaches its literal (`Lower.add_literals`, from each toplevel and
+  each `compile_expr`'s expression, not within quotes or splices' code).
+
+The resume is then lowered once per `Resume_key` (the literal, the type's
+`Mono_type.Key`, the substitution's full mode key `Instance_modes` (local
+sides, pins and atoms, as `Mono_key`'s), and the run), under the
+substitution `Mono_type.Subst.match_scheme` makes of the literal's type to
+the instance, memoised before it is lowered (so a frame resuming itself finds
+it). A literal made where it resumes by type stores the same function in its
+first word, so its frames resume the same however they are resumed.
+Otherwise the resume loads the word and calls it on `(ptr[frame], arg)`.
 
 ### Resume functions (`Runtime_eval.Lower`)
 
-Per literal at a site (`Frame_instance`: the plan, the declaration, the
-bindings of its polymorphic captures, its layout) one resume function, as `Compiled.Expr.Machine { entry; blocks }`: `entry`
+Per literal by type, or (when not) at a site (`Frame_instance`: the plan, the
+declaration, the instance, the bindings of its polymorphic captures, its
+layout), one resume function, as `Compiled.Expr.Machine { entry; blocks }`: `entry`
 destructures the argument, dispatches on the state's case (`Done` raises
 `Coroutine_done`, `Running` `Coroutine_running`), restores the case's held
 values into their slots, stores `Running`, and `Goto`s the start or the

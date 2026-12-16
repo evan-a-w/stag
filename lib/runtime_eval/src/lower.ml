@@ -1,6 +1,30 @@
 open! Import
 open Or_error.Let_syntax
 
+(* What an instance's modes depend on, of its substitution. *)
+module Instance_modes = struct
+  type t =
+    { local_sides : Mono_type.Local_sides.t
+    ; mode_pins : Mode_instance.Key.t
+    ; mode_atoms : Mode_instance.Atoms.t
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  let of_subst subst =
+    { local_sides = Mono_type.Subst.local_sides subst
+    ; mode_pins = Mono_type.Subst.mode_pins subst
+    ; mode_atoms = Mono_type.Subst.mode_atoms subst
+    }
+  ;;
+
+  let empty =
+    { local_sides = Mono_type.Local_sides.empty
+    ; mode_pins = Mode_instance.Key.empty
+    ; mode_atoms = Mode_instance.Atoms.empty
+    }
+  ;;
+end
+
 module Mono_key = struct
   module T = struct
     type t =
@@ -10,9 +34,25 @@ module Mono_key = struct
       ; key : Mono_type.Key.t
       ; weak_key : Mono_type.Key.t option
       ; default_poly : bool
-      ; local_sides : Mono_type.Local_sides.t
-      ; mode_pins : Mode_instance.Key.t
-      ; mode_atoms : Mode_instance.Atoms.t
+      ; modes : Instance_modes.t
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+(* A coroutine literal's resume function, which every frame of its type can be
+   resumed by ([Frames.resumes_by_type]): by the literal, the frame's type and
+   what the modes it is instantiated at depend on. *)
+module Resume_key = struct
+  module T = struct
+    type t =
+      { run_owner : Run_owner.Id.t option
+      ; literal : Coroutine_id.t
+      ; key : Mono_type.Key.t
+      ; modes : Instance_modes.t
       }
     [@@deriving compare, equal, hash, sexp_of]
   end
@@ -34,6 +74,10 @@ module Type_instance = struct
           ; key : Mono_type.Key.t
           ; weak_key : Mono_type.Key.t option
           }
+      | Resume of
+          { literal : Coroutine_id.t
+          ; key : Mono_type.Key.t
+          } (** A literal's resume function by its type ([Resume_key]). *)
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -512,13 +556,29 @@ module Frame_ctx = struct
     }
 end
 
-(* Where a coroutine's frame was built: its resume is lowered in the same
-   instance, so that the two agree on what the frame holds. *)
+(* A coroutine literal where code is lowered (not quoted), as lowering reaches
+   it from there: what its resume by type is lowered from. *)
+module Coroutine_literal = struct
+  type t =
+    { expr : Typed.Expr.t
+    ; level : int
+    ; viewpoint : Module_path.t option
+    }
+end
+
+(* The instance a coroutine's resume is lowered in: where its frame was built,
+   or by its type alone ([Resume_key]); either way, as what built the frame
+   agrees on what it holds. *)
 module Frame_instance = struct
   type t =
     { plan : Suspension_plan.t
     ; decl : Frame_decl.t
-    ; site : Frame_ctx.t
+    ; subst : Mono_type.Subst.t
+    ; owner : Typed.Allocation.Owner.t option
+    ; instance : Type_instance.t
+    ; level : int
+    ; viewpoint : Module_path.t option
+    ; default_poly : bool
     ; statics : Binding.t Typed.Ident.Map.t
     (** The literal's polymorphic captures, which the frame does not hold
         ([static_binding]). *)
@@ -544,6 +604,8 @@ module Added = struct
     ; mutable static_buf_sites : int
     (** Of a run: how many [Compiled.Static_buf_site.Run] it has numbered. *)
     ; mutable coroutine_plans : (Coroutine_id.t * Typed.Expr.t) list
+    ; mutable literals : (Coroutine_id.t * Typed.Expr.t) list
+    ; mutable resume_memos : (Resume_key.t * Compiled.Fn_id.t) list
     }
 
   let create () =
@@ -555,6 +617,8 @@ module Added = struct
     ; static_buf_memos = []
     ; static_buf_sites = 0
     ; coroutine_plans = []
+    ; literals = []
+    ; resume_memos = []
     }
   ;;
 end
@@ -608,6 +672,9 @@ type t =
   ; coroutine_plans :
       (Typed.Expr.t * Suspension_plan.t) list Coroutine_id.Table.t
   (** By literal, each copy of it with binders of its own by its tree. *)
+  ; literals : Coroutine_literal.t Coroutine_id.Table.t
+  (** The first of each literal lowering may reach. *)
+  ; resume_memo : Compiled.Fn_id.t Resume_key.Table.t
   }
 
 let create ~stamps () =
@@ -640,6 +707,8 @@ let create ~stamps () =
   ; fresh_type_id = Type_layout_util.fresh_id
   ; stamps
   ; coroutine_plans = Coroutine_id.Table.create ()
+  ; literals = Coroutine_id.Table.create ()
+  ; resume_memo = Resume_key.Table.create ()
   }
 ;;
 
@@ -660,21 +729,6 @@ let add_persistent t ~ident ~entry =
 
 let persistent_entry t ident = Hashtbl.find t.persistent ident
 let remove_persistent t ident = Hashtbl.remove t.persistent ident
-
-let add_scc t (scc : Typed.Scc.t) ~allocations =
-  List.iter allocations ~f:(fun (allocation : Typed.Allocation.t) ->
-    Hashtbl.set t.sites ~key:allocation.id ~data:allocation;
-    Option.iter allocation.follows ~f:(fun { owner; side; _ } ->
-      let key = Mono_type.Owner_key.of_owner owner in
-      let sides = Hashtbl.find t.owner_sides key |> Option.value ~default:[] in
-      if not (List.mem sides side ~equal:Typed.Allocation.Side.equal)
-      then Hashtbl.set t.owner_sides ~key ~data:(sides @ [ side ])));
-  List.iter scc.members ~f:(fun (top : Typed.Toplevel.t) ->
-    Hashtbl.set t.toplevels ~key:top.ident ~data:top;
-    if Option.is_some top.export
-    then Queue.enqueue t.exported_toplevels top.ident)
-;;
-
 let fresh_id t = t.fresh_type_id
 
 let record t ~f =
@@ -705,6 +759,47 @@ let set_global t id (g : Compiled.Global.t) =
   Option.iter t.run_owner ~f:(fun (owner, _) ->
     Hashtbl.set t.global_owners ~key:id ~data:owner);
   record t ~f:(fun added -> added.globals <- g :: added.globals)
+;;
+
+(* The literals of [expr], lowered at [level] in [viewpoint], where lowering
+   reaches them: not those of its quotes, nor of the code of its splices. *)
+let add_literals t ~level ~viewpoint (expr : Typed.Expr.t) =
+  let rec walk ~viewpoint (expr : Typed.Expr.t) =
+    (match expr.desc with
+     | Coroutine { id; _ } when not (Hashtbl.mem t.literals id) ->
+       Hashtbl.set t.literals ~key:id ~data:{ expr; level; viewpoint };
+       record t ~f:(fun added -> added.literals <- (id, expr) :: added.literals)
+     | _ -> ());
+    let viewpoint =
+      match expr.desc with
+      | In_viewpoint { viewpoint; _ } -> Some viewpoint
+      | _ -> viewpoint
+    in
+    Typed.Expr.fold_children expr ~init:() ~f:(fun () child sub ->
+      if child.depth = 0 then walk ~viewpoint sub)
+  in
+  walk ~viewpoint expr
+;;
+
+let add_resume_memo t key fn_id =
+  Hashtbl.set t.resume_memo ~key ~data:fn_id;
+  record t ~f:(fun added ->
+    added.resume_memos <- (key, fn_id) :: added.resume_memos)
+;;
+
+let add_scc t (scc : Typed.Scc.t) ~allocations =
+  List.iter allocations ~f:(fun (allocation : Typed.Allocation.t) ->
+    Hashtbl.set t.sites ~key:allocation.id ~data:allocation;
+    Option.iter allocation.follows ~f:(fun { owner; side; _ } ->
+      let key = Mono_type.Owner_key.of_owner owner in
+      let sides = Hashtbl.find t.owner_sides key |> Option.value ~default:[] in
+      if not (List.mem sides side ~equal:Typed.Allocation.Side.equal)
+      then Hashtbl.set t.owner_sides ~key ~data:(sides @ [ side ])));
+  List.iter scc.members ~f:(fun (top : Typed.Toplevel.t) ->
+    Hashtbl.set t.toplevels ~key:top.ident ~data:top;
+    add_literals t ~level:0 ~viewpoint:(Some top.viewpoint) top.body;
+    if Option.is_some top.export
+    then Queue.enqueue t.exported_toplevels top.ident)
 ;;
 
 let add_coroutine_plan t id expr plan =
@@ -766,6 +861,15 @@ let remove_added t (added : Added.t) : Freed.t =
       with
       | [] -> None
       | plans -> Some plans));
+  List.iter added.literals ~f:(fun (id, expr) ->
+    match Hashtbl.find t.literals id with
+    | Some literal when phys_equal literal.expr expr ->
+      Hashtbl.remove t.literals id
+    | Some _ | None -> ());
+  List.iter added.resume_memos ~f:(fun (key, data) ->
+    ignore
+      (remove_if_same t.resume_memo key ~data ~equal:Compiled.Fn_id.equal
+       : bool));
   let fns =
     List.filter added.fns ~f:(fun (fn : Compiled.Fn.t) ->
       let removed = remove_if_same t.fns fn.id ~data:fn ~equal:phys_equal in
@@ -785,6 +889,8 @@ let remove_added t (added : Added.t) : Freed.t =
   added.globals <- [];
   added.persistent <- [];
   added.coroutine_plans <- [];
+  added.literals <- [];
+  added.resume_memos <- [];
   { fns; globals }
 ;;
 
@@ -839,9 +945,7 @@ let instance_mono_key ?(default_poly = false) t subst ~scope_id ~ident ~scheme =
         ~fresh_id:(fresh_id t)
         scheme
   ; default_poly
-  ; local_sides = Mono_type.Subst.local_sides subst
-  ; mode_pins = Mono_type.Subst.mode_pins subst
-  ; mode_atoms = Mono_type.Subst.mode_atoms subst
+  ; modes = Instance_modes.of_subst subst
   }
 ;;
 
@@ -1932,7 +2036,23 @@ let frames t = Runtime_types.frames t.runtime_types
 
 (* A concrete coroutine type's literal frame, sealed frames seen through: the
    frame, by which a resume finds where its frame was built, and its literal. *)
-let literal_frame t (coroutine_ty : Type.ty) =
+(* A frame type as what it names: a literal's frame where it is known, through
+   aliases (an inferred type a signature seals) and sealed frames. *)
+let resolve_frame t frame =
+  let rec go ~fuel frame =
+    let expanded =
+      Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) frame
+      |> Frames.resolve (frames t) ~id:(fresh_id t)
+      |> Type.canonical_ty
+    in
+    if fuel <= 0 || phys_equal expanded (Type.canonical_ty frame)
+    then expanded
+    else go ~fuel:(fuel - 1) expanded
+  in
+  go ~fuel:128 frame
+;;
+
+let resolve_coroutine t (coroutine_ty : Type.ty) =
   match
     Frames.resolve_deep
       (frames t)
@@ -1943,6 +2063,13 @@ let literal_frame t (coroutine_ty : Type.ty) =
          coroutine_ty)
     |> Type.canonical_ty
   with
+  | TCoroutine coroutine ->
+    Type.TCoroutine { coroutine with frame = resolve_frame t coroutine.frame }
+  | ty -> ty
+;;
+
+let literal_frame t (coroutine_ty : Type.ty) =
+  match resolve_coroutine t coroutine_ty with
   | TCoroutine { frame; _ } ->
     (match Type.canonical_ty frame with
      | TFrame { id = Literal id; _ } as frame -> Ok (id, frame)
@@ -2856,9 +2983,7 @@ and persistent_value_global t ~subst ~persistent_ident ~ty =
     ; key
     ; weak_key = None
     ; default_poly = false
-    ; local_sides = Mono_type.Local_sides.empty
-    ; mode_pins = Mode_instance.Key.empty
-    ; mode_atoms = Mode_instance.Atoms.empty
+    ; modes = Instance_modes.empty
     }
   in
   let gid =
@@ -5159,19 +5284,30 @@ and lower_coroutine
       place, value)
     |> Or_error.all
   in
-  let fn_id = alloc_fn_id t in
-  let%bind () =
-    compile_resume_fn
-      t
-      { Frame_instance.plan
-      ; decl
-      ; site = ctx
-      ; statics
-      ; coroutine_ty
-      ; frame_layout
-      ; loc = expr.loc
-      }
-      ~fn_id
+  let%bind fn_id =
+    match%bind resume_by_type t ctx expr.ty with
+    | Some fn_id -> Ok fn_id
+    | None ->
+      let fn_id = alloc_fn_id t in
+      let%map () =
+        compile_resume_fn
+          t
+          { Frame_instance.plan
+          ; decl
+          ; subst = ctx.subst
+          ; owner = ctx.owner
+          ; instance = ctx.instance
+          ; level = ctx.level
+          ; viewpoint = ctx.viewpoint
+          ; default_poly = ctx.default_poly
+          ; statics
+          ; coroutine_ty
+          ; frame_layout
+          ; loc = expr.loc
+          }
+          ~fn_id
+      in
+      fn_id
   in
   (* The resume captures nothing, so one static closure serves every frame; but
      a function of a run holds the run's owner, so its closures are made. *)
@@ -5377,37 +5513,166 @@ and lower_coroutine_frame
        ; loc
        })
 
-(* [Intrinsic.coroutine_resume c a]: a call of the resume [c]'s frame holds,
-   which is known even where the frame's type is not. *)
+(* [Intrinsic.coroutine_resume c a]: a call of the resume of [c]'s frame. Where
+   the frame's type says which it is ([resume_by_type]), it is called directly;
+   otherwise (a frame whose type is erased, or a literal's whose code depends on
+   where it was made) it is the one the frame holds. *)
 and lower_resume t (ctx : Frame_ctx.t) env ~(c : Typed.Expr.t) ~a ~tail ~loc =
   let%bind _, ptr_layout = layout_of_ty t ctx.subst c.ty in
   let%bind _, input_layout = layout_of_ty t ctx.subst (TTuple [ c.ty; a.ty ]) in
+  let%bind by_type =
+    match Type.canonical_ty c.ty with
+    | TCon (name, ATy coroutine_ty :: _)
+      when Canonical_name.equal name Type.ptr_name ->
+      resume_by_type t ctx coroutine_ty
+    | _ -> Ok None
+  in
   let%bind frame = lower_expr t ctx env c ~tail:false in
   let%map arg = lower_expr t ctx env a ~tail:false in
   let alloc layout = Frame_layout.Builder.alloc ctx.builder layout in
   let ptr_slot = alloc ptr_layout in
+  let input =
+    Compiled.Expr.Tuple
+      [| Layout.place input_layout [ Field 0 ], Local ptr_slot
+       ; Layout.place input_layout [ Field 1 ], arg
+      |]
+  in
   Compiled.Expr.Let
     { slot = ptr_slot
     ; body = frame
     ; in_ =
-        Call_indirect
-          { fn =
-              Deref
-                { ptr = Local ptr_slot
-                ; ptr_slot = alloc Slot.ptr_layout
-                ; content_layout = Slot.ptr_layout
-                }
-          ; fn_slot = alloc Slot.ptr_layout
-          ; arg =
-              Tuple
-                [| Layout.place input_layout [ Field 0 ], Local ptr_slot
-                 ; Layout.place input_layout [ Field 1 ], arg
-                |]
-          ; arg_slot = alloc input_layout
-          ; tail
-          ; loc
-          }
+        (match by_type with
+         | Some fn_id ->
+           Call_direct
+             { fn = fn_id
+             ; args = [| input |]
+             ; arg_slots = [| alloc input_layout |]
+             ; tail
+             ; loc
+             }
+         | None ->
+           Call_indirect
+             { fn =
+                 Deref
+                   { ptr = Local ptr_slot
+                   ; ptr_slot = alloc Slot.ptr_layout
+                   ; content_layout = Slot.ptr_layout
+                   }
+             ; fn_slot = alloc Slot.ptr_layout
+             ; arg = input
+             ; arg_slot = alloc input_layout
+             ; tail
+             ; loc
+             })
     }
+
+(* The resume function of the literal of [coroutine_ty] (a type of [ctx]) that
+   any frame of that type can be resumed by, made at most once: if the type is
+   known, and the literal's code depends on nothing else
+   ([Frames.resumes_by_type]; and its polymorphic captures, which are
+   instantiated where the frame is made, are none). Its memo entry is made
+   before it is lowered, so that a resume in its own body finds it. *)
+and resume_by_type t (ctx : Frame_ctx.t) coroutine_ty =
+  let instance =
+    Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t) coroutine_ty
+  in
+  if ctx.default_poly
+     || Type.has_generic_variable instance
+     || Type.has_weak_variable instance
+  then Ok None
+  else (
+    let instance = resolve_coroutine t instance in
+    let literal =
+      match instance with
+      | TCoroutine { frame; _ } ->
+        (match Type.canonical_ty frame with
+         | TFrame { id = Literal id; _ } ->
+           let%bind.Option decl = Frames.find_literal (frames t) id in
+           let%bind.Option literal = Hashtbl.find t.literals id in
+           let held = Array.of_list decl.held in
+           Option.some_if
+             (Frames.resumes_by_type (frames t) id
+              && not
+                   (List.exists decl.layout.captures ~f:(fun index ->
+                      Frame_decl.Held.Storage.equal held.(index).storage Static))
+             )
+             (id, decl, literal)
+         | _ -> None)
+      | _ -> None
+    in
+    match literal with
+    | None -> Ok None
+    | Some (id, decl, (literal : Coroutine_literal.t)) ->
+      let subst =
+        Mono_type.Subst.match_scheme
+          ~resolver:(resolver t)
+          ~fresh_id:(fresh_id t)
+          ~is_toplevel:true
+          ~inherit_pins:false
+          ~owner:None
+          ~owner_sides:(owner_sides t)
+          ~caller:ctx.subst
+          ~observed:true
+          ~parent:Mono_type.Subst.empty_global
+          ~scheme:literal.expr.ty
+          ~instance
+      in
+      let%bind coroutine_ty, frame_layout =
+        layout_of_ty t subst literal.expr.ty
+      in
+      let key = Mono_type.Subst.key_of_concrete_ty coroutine_ty in
+      let resume_key : Resume_key.t =
+        { run_owner = run_owner_id t
+        ; literal = id
+        ; key
+        ; modes = Instance_modes.of_subst subst
+        }
+      in
+      (match Hashtbl.find t.resume_memo resume_key with
+       | Some fn_id -> Ok (Some fn_id)
+       | None ->
+         let%bind plan =
+           match literal.expr.desc with
+           | Coroutine { id; arg; body; reached; unboxed_closure; _ } ->
+             Ok
+               (coroutine_plan
+                  t
+                  literal.expr
+                  ~id
+                  ~arg
+                  ~body
+                  ~reached
+                  ~unboxed_closure
+                  ~level:literal.level)
+           | _ ->
+             Or_error.error_s
+               [%message
+                 "Lower: a coroutine literal is not one" (id : Coroutine_id.t)]
+         in
+         let fn_id = alloc_fn_id t in
+         add_resume_memo t resume_key fn_id;
+         let%map () =
+           Result.map_error ~f:(fun error ->
+             Hashtbl.remove t.resume_memo resume_key;
+             error)
+           @@ compile_resume_fn
+                t
+                { Frame_instance.plan
+                ; decl
+                ; subst
+                ; owner = None
+                ; instance = Resume { literal = id; key }
+                ; level = literal.level
+                ; viewpoint = literal.viewpoint
+                ; default_poly = false
+                ; statics = Typed.Ident.Map.empty
+                ; coroutine_ty
+                ; frame_layout
+                ; loc = literal.expr.loc
+                }
+                ~fn_id
+         in
+         Some fn_id))
 
 (* The resume of a frame: [(ptr[frame], arg) -> step[yield, ret]], running the
    blocks of its plan from where the frame is to its next suspension or end.
@@ -5417,7 +5682,12 @@ and lower_resume t (ctx : Frame_ctx.t) env ~(c : Typed.Expr.t) ~a ~tail ~loc =
 and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
   let { Frame_instance.plan
       ; decl
-      ; site
+      ; subst
+      ; owner
+      ; instance
+      ; level
+      ; viewpoint
+      ; default_poly
       ; statics
       ; coroutine_ty
       ; frame_layout
@@ -5456,12 +5726,17 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
       (Suspension_plan.exprs plan)
   in
   let ctx : Frame_ctx.t =
-    { site with
-      builder
+    { builder
+    ; subst
+    ; owner
     ; scope_id = alloc_scope_id t
     ; region_id = alloc_region_id t
     ; cross_region_inline = false
+    ; instance
+    ; level
+    ; viewpoint
     ; local_uses
+    ; default_poly
     }
   in
   let alloc layout = Frame_layout.Builder.alloc builder layout in
@@ -7354,6 +7629,7 @@ let compile_expr
     ~finally:(fun () -> t.run_owner <- saved)
     ~f:(fun () ->
       with_transaction t ~f:(fun () ->
+        add_literals t ~level ~viewpoint expr;
         let builder = Frame_layout.Builder.create ~with_owner:false () in
         let%bind bound_pairs =
           List.fold_result bindings ~init:[] ~f:(fun acc (ident, ty) ->

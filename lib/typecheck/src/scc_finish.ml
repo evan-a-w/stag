@@ -484,12 +484,10 @@ let finish_frames t (program : Program_env.t) frame_checks ~report =
 let finish_code_frames t (program : Program_env.t) (scc : Scc_frame.t) =
   match scc.kind with
   | Code { within = None } ->
-    finish_frames
-      t
-      program
-      (Scc_frame.take_frame_checks scc)
-      ~report:(fun error ->
-        ignore (Program_env.report program error : Error_sink.Reported.t))
+    let frame_checks = Scc_frame.take_frame_checks scc in
+    finish_frames t program frame_checks ~report:(fun error ->
+      ignore (Program_env.report program error : Error_sink.Reported.t));
+    Frame_recursion.generalized ~frames:program.frames frame_checks
   | Code { within = Some _ } | Toplevel _ -> ()
 ;;
 
@@ -863,6 +861,7 @@ let finish_scc
     if generalize
     then (
       Scheme.generalize t ~rank:0 (tys @ others_tys @ reopened_tys);
+      Frame_recursion.generalized ~frames:program.frames frame_checks;
       match others with
       | [] -> None
       | _ :: _ ->

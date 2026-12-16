@@ -103,3 +103,7 @@ val free_vars : Type.ty list -> Reached.t list
 (** The mode variables of [tys] of rank at least [rank] that functions' sides,
     types' mode arguments and the bounds of their variables name. *)
 val general_modes : rank:Type.Rank.t -> Type.ty list -> Mode.Var.t list
+
+(** The mode variables of [tys] that functions' sides, types' mode arguments and
+    the bounds of their unbound variables name, generic or not. *)
+val modes : Type.ty list -> Mode.Var.t list
