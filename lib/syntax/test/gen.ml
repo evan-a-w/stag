@@ -327,7 +327,7 @@ and type_expr t : Type_expr.t =
 and frame_opt t : Type_expr.Frame.t option =
   match int t 4 with
   | 0 -> None
-  | 1 -> Some Wildcard
+  | 1 -> Some (Wildcard (pick t [ Frame_ability.Opaque; Free; Copy ]))
   | 2 -> Some (Type (loc (Var (pick t [ "k"; "f" ]) : Type_expr.desc)))
   | _ ->
     Some

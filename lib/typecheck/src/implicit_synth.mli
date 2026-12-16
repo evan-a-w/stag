@@ -10,12 +10,19 @@ open! Import
       [Row_implicit] watchers onto [r]. *)
 
 (** Creates a fresh [Implicit_resolve.Fallback.t] with per-resolution cycle
-    tracking for equirecursive structural types. *)
+    tracking for equirecursive structural types. The type variables [assumed]
+    (by id) are taken to have the instance, trivially: for checking that one
+    holds whenever its arguments' do, not for code. *)
 val create_fallback
   :  ?row_args:(Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   -> ?close_non_escaping_variant:((Type.row, Type.bound) Type.Var.t -> bool)
+  -> ?assumed:Int.Set.t
   -> unit
   -> Implicit_resolve.Fallback.t
+
+(** Why an obligation failed, as a synthesised instance's refusal says it: the
+    first step of its trace. [err] must not be already reported. *)
+val failure_reason : Typecheck_error.t -> string
 
 (** The type of [free] for [target_ty]: [target_ty @ local -> unit]. *)
 val free_ty : Type.ty -> Type.ty

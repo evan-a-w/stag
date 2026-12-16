@@ -201,6 +201,10 @@ module Stag = struct
       let t = name [ "Stag"; "Type_expr"; "Frame" ] "t"
     end
 
+    module Frame_ability = struct
+      let t = name [ "Stag"; "Type_expr"; "Frame_ability" ] "t"
+    end
+
     module Row = struct
       let t = name [ "Stag"; "Type_expr"; "Row" ] "t"
     end

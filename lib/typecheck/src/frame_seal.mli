@@ -4,18 +4,18 @@ open! Import
     [val value : ty] their meaning: [wildcards] are their variables, in the
     order elaborated, and [ty] is not yet generalised. One where [ty] gives out
     a coroutine (a covariant or invariant position) becomes the sealed frame
-    [Sealed { value; index }] over [ty]'s other type variables in order of first
-    occurrence, where [index] is its position in [wildcards]; one where [ty]
-    only takes a coroutine in stays a variable, so the value is polymorphic in
-    it. *)
+    [Sealed { value; index; ability }] over [ty]'s other type variables in
+    order of first occurrence, where [index] is its position in [wildcards]; one
+    where [ty] only takes a coroutine in stays a variable, so the value is
+    polymorphic in it, and is an error if written with an ability. *)
 val seal_val
   :  Fresh.t
   -> Type_env.t
   -> viewpoint:Module_scope.t
   -> value:Canonical_name.t
-  -> wildcards:(Type.ty, Nothing.t) Type.Var.t list
+  -> wildcards:Frame_wildcard.t list
   -> Type.ty
-  -> unit
+  -> Typecheck_error.t list
 
 (** The abstract types of a signature that its implementation does not define,
     each inferred from the first [val] of the signature mentioning it, as a

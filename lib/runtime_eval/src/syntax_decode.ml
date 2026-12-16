@@ -532,8 +532,18 @@ let decode
       ~f:(fun ctor constructor values : Type_expr.Frame.t ->
         let arg i read = read_arg ~constructor values i read in
         match ctor, args_count values with
-        | "Wildcard", 0 -> Wildcard
+        | "Wildcard", 1 -> Wildcard (arg 0 frame_ability)
         | "Type", 1 -> Type (arg 0 (type_expr ~at:`Frame))
+        | _ -> raise Bad_arguments)
+  and frame_ability cursor : Frame_ability.t =
+    variant
+      Prelude_name.Stag.Type_expr.Frame_ability.t
+      cursor
+      ~f:(fun ctor _constructor values : Frame_ability.t ->
+        match ctor, args_count values with
+        | "Opaque", 0 -> Opaque
+        | "Free", 0 -> Free
+        | "Copy", 0 -> Copy
         | _ -> raise Bad_arguments)
   and bound_lock cursor : Type_expr.Bound.Lock.t Located.t =
     Located.create

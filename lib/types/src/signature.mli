@@ -177,7 +177,8 @@ val to_string_hum
     [t] has no such module. Modes are printed in full, values' modes as [@@]
     modalities other than the default, so the text reads back as a signature of
     exactly these items: unconstrained modes of function types' sides of types
-    satisfying [crosses] (crossing every mode axis) are left out. Each signature
+    satisfying [crosses] (crossing every mode axis) are left out. A coroutine
+    frame is written [_], or as [frame_ability] says it allows ([_ : Copy]). Each signature
     starts with a [default %apply] if that saves writing modalities. With
     [polar] (by default), a [val]'s type is written as general as its scheme
     under submoding, as [match_value] matches it ([Type.Printer.create]'s
@@ -186,6 +187,7 @@ val interface_to_string_hum
   :  ?of_prelude:bool
   -> ?polar:bool
   -> ?crosses:(Type.ty -> bool)
+  -> ?frame_ability:(Type.ty -> Frame_ability.t)
   -> ?crosses_access:(Type.ty -> bool)
   -> t
   -> path:string list
@@ -204,6 +206,7 @@ val interface_lines
   -> ?active_default:Value_modality.t
   -> ?polar:bool
   -> ?crosses:(Type.ty -> bool)
+  -> ?frame_ability:(Type.ty -> Frame_ability.t)
   -> ?crosses_access:(Type.ty -> bool)
   -> t
   -> path:string list

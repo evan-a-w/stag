@@ -4191,13 +4191,17 @@ and elaborate_sig_items
                     ~viewpoint
                 with
                 | Ok (scheme, _) ->
-                  Frame_seal.seal_val
-                    fresh
-                    program.type_env
-                    ~viewpoint
-                    ~value:(Canonical_name.create self name.txt)
-                    ~wildcards:(Type_env.Annotation_vars.frame_wildcards vars)
-                    scheme;
+                  List.iter
+                    (Frame_seal.seal_val
+                       fresh
+                       program.type_env
+                       ~viewpoint
+                       ~value:(Canonical_name.create self name.txt)
+                       ~wildcards:
+                         (Type_env.Annotation_vars.frame_wildcards vars)
+                       scheme)
+                    ~f:(fun err ->
+                      ignore (report_this err : Error_sink.Reported.t));
                   let { Value_modality.stage; provenance; access } =
                     sig_val.modality
                   in

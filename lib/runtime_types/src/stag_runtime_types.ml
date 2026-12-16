@@ -117,7 +117,7 @@ module Path = struct
     | Record (id, _) -> sprintf "record %d" id
     | Variant (id, _) -> sprintf "variant %d" id
     | Frame { id = Literal { id; _ }; _ } -> sprintf "frame %d" id
-    | Frame { id = Sealed { value; index }; _ } ->
+    | Frame { id = Sealed { value; index; ability = _ }; _ } ->
       sprintf "frame %s.%d" (Canonical_name.to_string value) index
   ;;
 

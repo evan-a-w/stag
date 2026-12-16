@@ -139,7 +139,7 @@ let rec type_expr (v : _ Visitor_type.t) ctx (t : Type_expr.t) : Type_expr.t =
       let ret = sub ret in
       let frame =
         Option.map frame ~f:(function
-          | Type_expr.Frame.Wildcard -> Type_expr.Frame.Wildcard
+          | Type_expr.Frame.Wildcard ability -> Type_expr.Frame.Wildcard ability
           | Type ty -> Type (sub ty))
       in
       Coroutine { arg; yield; ret; frame }
@@ -148,7 +148,7 @@ let rec type_expr (v : _ Visitor_type.t) ctx (t : Type_expr.t) : Type_expr.t =
       let ret = sub ret in
       let frame =
         Option.map frame ~f:(function
-          | Type_expr.Frame.Wildcard -> Type_expr.Frame.Wildcard
+          | Type_expr.Frame.Wildcard ability -> Type_expr.Frame.Wildcard ability
           | Type ty -> Type (sub ty))
       in
       Unboxed_arrow { arg; ret; frame }

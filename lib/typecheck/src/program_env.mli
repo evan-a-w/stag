@@ -242,6 +242,9 @@ type t = private
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; mutable match_seal_now : viewpoint:Module_scope.t -> Module_path.t -> unit
+  ; matched_seals : Module_path.Hash_set.t
+  (** The sealed modules matched with their signatures, each once. *)
   ; mutable evaluate_sig_splice :
       Module_scope.t
       -> Syntax.Expr.t
@@ -590,6 +593,17 @@ val set_ensure_module_implicits : t -> (Module_scope.t -> unit) -> unit
 (** Ensures all [implicit module] declarations directly in [scope] are
     registered in [t.implicit_store]. *)
 val ensure_module_implicits : t -> Module_scope.t -> unit
+
+val set_match_seal_now
+  :  t
+  -> (viewpoint:Module_scope.t -> Module_path.t -> unit)
+  -> unit
+
+(** Matches the sealed module at [path] (seen from [viewpoint]) with its
+    signature now, if not yet: so a frame it seals has its witness
+    ([Frames.record_sealed]) before the end of the check, where seals are
+    otherwise matched. *)
+val match_seal_now : t -> viewpoint:Module_scope.t -> Module_path.t -> unit
 
 (** Registers the callback that evaluates a signature splice [include .~e] at
     compile time. *)

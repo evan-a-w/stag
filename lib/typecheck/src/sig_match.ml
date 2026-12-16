@@ -309,6 +309,57 @@ let modality_suggestion ~stage ~provenance ~access =
 (* Whether a value of type [got] ([got_scheme] as it is seen, if known) is
    general enough for [compiled_val], reporting why not. [display] rewrites the
    types printed in the error. *)
+(* A sealed frame written [_ : Copy] (or [Free]) is as its implementation's to
+   users ([Implicit_synth]), which must then allow it whenever what the frame is
+   over does. *)
+let check_frame_ability
+  t
+  (scope : Scope.t)
+  ~report
+  ~name
+  ~loc
+  (id : Frame_id.t)
+  witness
+  =
+  let check ~index ~ability kind =
+    let frame =
+      Frame_witness.instantiate
+        witness
+        ~id:(fun () -> Fresh.id t)
+        (List.map (witness : Frame_witness.t).params ~f:(fun _ ->
+           Type.TVar (Fresh.var t ~rank:scope.rank)))
+    in
+    match
+      Frame_ability_check.holds
+        t
+        scope.program
+        ~viewpoint:scope.module_
+        ~rank:scope.rank
+        ~loc
+        frame
+        kind
+    with
+    | Ok () -> ()
+    | Error err when Typecheck_error.is_already_reported err -> ()
+    | Error err ->
+      report
+        (Typecheck_error.create
+           ~loc
+           (Sealed_frame_ability_not_held
+              { name
+              ; index
+              ; ability
+              ; reason = Implicit_synth.failure_reason err
+              }))
+  in
+  match id with
+  | Literal _ | Sealed { ability = Opaque; _ } -> ()
+  | Sealed { ability = Copy as ability; index; value = _ } ->
+    check ~index ~ability `Copy
+  | Sealed { ability = Free as ability; index; value = _ } ->
+    check ~index ~ability `Free
+;;
+
 let check_value_type
   ~report
   ?(equiv_sig = fun _ _ -> false)
@@ -446,7 +497,8 @@ let check_value_type
       match Frame_seal.witnesses t opened with
       | Ok { frames; abstract_types = inferred } ->
         List.iter frames ~f:(fun (id, witness) ->
-          Frames.record_sealed program.frames id witness);
+          Frames.record_sealed program.frames id witness;
+          check_frame_ability t scope ~report:(report program) ~name ~loc id witness);
         List.iter inferred ~f:(fun (type_name, witness) ->
           Frame_seal.Abstract_types.infer abstract_types type_name witness;
           on_inferred type_name witness)

@@ -785,6 +785,7 @@ let rec block
   ?(polar = false)
   ?(in_module_type = false)
   ?crosses
+  ?frame_ability
   ~crosses_access
   ~abbreviations
   enclosing
@@ -828,6 +829,7 @@ let rec block
            ~polar
            ~in_module_type
            ?crosses
+           ?frame_ability
            ~crosses_access
            ~abbreviations
            enclosing)
@@ -840,6 +842,7 @@ and lines
   ~polar
   ~in_module_type
   ?crosses
+  ?frame_ability
   ~crosses_access
   ~abbreviations
   enclosing
@@ -865,6 +868,7 @@ and lines
         ~declaration
         ~abbreviations:effective_abbreviations
         ?crosses
+        ?frame_ability
         ~crosses_access
         ()
     in
@@ -885,6 +889,7 @@ and lines
          ~polar
          ~in_module_type
          ?crosses
+         ?frame_ability
          ~crosses_access
          ~abbreviations
          enclosing
@@ -1079,6 +1084,7 @@ and lines
         ~unsized:false
         ~abbreviations:effective_abbreviations
         ?crosses
+        ?frame_ability
         ~crosses_access
         ()
     in
@@ -1216,6 +1222,7 @@ let interface_lines
   ?active_default
   ?(polar = true)
   ?crosses
+  ?frame_ability
   ?(crosses_access = fun _ -> false)
   t
   ~path
@@ -1247,6 +1254,7 @@ let interface_lines
         ~interface:true
         ~polar
         ?crosses
+        ?frame_ability
         ~crosses_access
         ~abbreviations:(fun type_name ->
           declares_type t type_name && abbreviation type_name)
@@ -1254,8 +1262,23 @@ let interface_lines
         (List.filter items ~f:only))
 ;;
 
-let interface_to_string_hum ?of_prelude ?polar ?crosses ?crosses_access t ~path =
-  interface_lines ?of_prelude ?polar ?crosses ?crosses_access t ~path
+let interface_to_string_hum
+  ?of_prelude
+  ?polar
+  ?crosses
+  ?frame_ability
+  ?crosses_access
+  t
+  ~path
+  =
+  interface_lines
+    ?of_prelude
+    ?polar
+    ?crosses
+    ?frame_ability
+    ?crosses_access
+    t
+    ~path
   |> Option.map ~f:(fun lines ->
     List.map lines ~f:(fun line -> line ^ "\n") |> String.concat)
 ;;

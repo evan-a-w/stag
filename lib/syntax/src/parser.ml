@@ -1116,7 +1116,23 @@ and type_atom t : Type_expr.t =
           else if is t Underscore
           then (
             advance t;
-            Wildcard)
+            if is t Colon
+            then (
+              advance t;
+              match peek t with
+              | Uident name ->
+                (match Frame_ability.of_string name with
+                 | Some ability ->
+                   advance t;
+                   Wildcard ability
+                 | None ->
+                   fail
+                     (loc t)
+                     (sprintf
+                        "a sealed frame allows `Copy` or `Free`, not `%s`"
+                        name))
+              | _ -> expected t "`Copy` or `Free`")
+            else Wildcard Opaque)
           else Type (frame_type t)
         in
         close t Rbracket ~opener:Lbracket ~open_loc:bracket_loc;

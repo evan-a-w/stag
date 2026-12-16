@@ -781,7 +781,9 @@ module Printer : sig
       them print their implied [regional] upper bound, and a mode variable may
       be written inline ([Mode_printing.create]'s [inline]); with [polar], as
       general under submoding ([Mode_printing.create]'s [polar]), as a [val] of
-      an interface is matched. *)
+      an interface is matched. With [signature], a frame is written [_], or
+      [_ : Copy] or [_ : Free] as its sealing or (of a literal's)
+      [frame_ability] says it allows. *)
   val create
     :  ?type_name:(Canonical_name.t -> string)
     -> ?modes:bool
@@ -796,6 +798,7 @@ module Printer : sig
     -> ?curried_moded:bool
     -> ?polar:bool
     -> ?exact:bool
+    -> ?frame_ability:(ty -> Frame_ability.t)
     -> unit
     -> t
 

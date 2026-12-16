@@ -4254,6 +4254,9 @@ module Printer = struct
     ; crosses_access : ty -> bool
     ; curried_moded : bool
     ; signature : bool
+    ; frame_ability : ty -> Frame_ability.t
+        (* With [signature], what a literal's frame (a [TFrame]) allows, which
+           its [_] says. *)
     ; exact : bool
     ; mutable relation : Mode_relation.t
     ; mutable side_polarities : Variance.t Int.Table.t
@@ -4275,6 +4278,7 @@ module Printer = struct
     ?(curried_moded = false)
     ?(polar = false)
     ?(exact = false)
+    ?(frame_ability = fun _ -> Frame_ability.Opaque)
     ()
     =
     { type_name
@@ -4312,6 +4316,7 @@ module Printer = struct
     ; crosses_access
     ; curried_moded
     ; signature
+    ; frame_ability
     ; exact
     ; relation = Submode
     ; side_polarities = Int.Table.create ()
@@ -5479,12 +5484,26 @@ module Printer = struct
           (moded ~polarity ~position:`Res ret modes.ret)
           frame_str
     (* A literal's frame has no name: written [_] in an interface, which seals
-       it ([Type_env]'s frame wildcards). *)
-    | TFrame _ when t.signature -> "_"
+       it ([Type_env]'s frame wildcards), with what it allows. *)
+    | TFrame { id; args = _ } as frame when t.signature ->
+      let ability =
+        match id with
+        | Sealed { ability; _ } -> ability
+        | Literal _ -> t.frame_ability frame
+      in
+      (match Frame_ability.to_string ability with
+       | None -> "_"
+       | Some ability -> "_ : " ^ ability)
     | TFrame { id = Literal { loc; id = _ }; args = _ } ->
       sprintf "<coroutine at %s>" (Loc.to_string loc)
-    | TFrame { id = Sealed { value; index }; args = _ } ->
-      sprintf "<frame %d of %s>" index (Canonical_name.to_string value)
+    | TFrame { id = Sealed { value; index; ability }; args = _ } ->
+      sprintf
+        "<frame %d of %s%s>"
+        index
+        (Canonical_name.to_string value)
+        (match Frame_ability.to_string ability with
+         | None -> ""
+         | Some ability -> " : " ^ ability)
     | TCode { inner; context; mode } ->
       let prec =
         if mode_side_present ~crossing t mode ~ty:inner ~position:`Code

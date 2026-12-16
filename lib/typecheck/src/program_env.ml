@@ -250,6 +250,8 @@ type t =
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; mutable match_seal_now : viewpoint:Module_scope.t -> Module_path.t -> unit
+  ; matched_seals : Module_path.Hash_set.t
   ; mutable evaluate_sig_splice :
       Module_scope.t
       -> Syntax.Expr.t
@@ -844,6 +846,8 @@ let create
       ; registered_implicit_modules = Module_path.Hash_set.create ()
       ; registering_implicit_modules = Module_path.Hash_set.create ()
       ; ensure_module_implicits = (fun _ -> ())
+      ; match_seal_now = (fun ~viewpoint:_ _ -> ())
+      ; matched_seals = Module_path.Hash_set.create ()
       ; evaluate_sig_splice =
           (fun _ _ ~loc:_ ->
             raise_s [%message "Program_env.evaluate_sig_splice: unset"])
@@ -1184,6 +1188,12 @@ let set_ensure_module_implicits t f = t.ensure_module_implicits <- f
 
 let ensure_module_implicits t scope =
   build_declaration (fun () -> t.ensure_module_implicits scope)
+;;
+
+let set_match_seal_now t f = t.match_seal_now <- f
+
+let match_seal_now t ~viewpoint path =
+  build_declaration (fun () -> t.match_seal_now ~viewpoint path)
 ;;
 
 let set_evaluate_sig_splice t f = t.evaluate_sig_splice <- f

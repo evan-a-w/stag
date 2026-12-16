@@ -618,13 +618,13 @@ let rec has_splice (expr : Type_expr.t) =
     || has_splice yield
     || has_splice ret
     || Option.exists frame ~f:(function
-      | Wildcard -> false
+      | Wildcard _ -> false
       | Type ty -> has_splice ty)
   | Unboxed_arrow { arg; ret; frame } ->
     has_splice arg
     || has_splice ret
     || Option.exists frame ~f:(function
-      | Wildcard -> false
+      | Wildcard _ -> false
       | Type ty -> has_splice ty)
 
 and mty_has_splice (mty : Syntax.Module_type.t) =
@@ -877,7 +877,7 @@ module Annotation_vars = struct
     (** Each side written [exclave(m)] or with bounds, not yet constrained, as
         that depends on where the side is in the type it is of: its variable,
         and its base's. *)
-    ; frame_wildcards : (Type.ty, Nothing.t) Type.Var.t Queue.t
+    ; frame_wildcards : Frame_wildcard.t Queue.t
     ; implicit_instance : Implicit_instance.t option
     }
 
@@ -906,11 +906,15 @@ module Annotation_vars = struct
     }
   ;;
 
-  let frame_wildcard t =
-    let var = Fresh.var t.fresh ~rank:t.rank in
-    t.env.attach_sized_ty var;
-    Queue.enqueue t.frame_wildcards var;
-    Type.TVar var
+  let frame_wildcard t ~(ability : Frame_ability.t) ~loc =
+    match ability with
+    | (Free | Copy) when not t.signature ->
+      Error (Typecheck_error.create ~loc Frame_ability_outside_signature)
+    | Opaque | Free | Copy ->
+      let var = Fresh.var t.fresh ~rank:t.rank in
+      t.env.attach_sized_ty var;
+      Queue.enqueue t.frame_wildcards { Frame_wildcard.var; ability; loc };
+      Ok (Type.TVar var)
   ;;
 
   let frame_wildcards t = Queue.to_list t.frame_wildcards
@@ -962,13 +966,13 @@ module Annotation_vars = struct
       pre_register_unsized t yield;
       pre_register_unsized t ret;
       Option.iter frame ~f:(function
-        | Wildcard -> ()
+        | Wildcard _ -> ()
         | Type ty -> pre_register_unsized t ty)
     | Unboxed_arrow { arg; ret; frame } ->
       pre_register_unsized t arg;
       pre_register_unsized t ret;
       Option.iter frame ~f:(function
-        | Wildcard -> ()
+        | Wildcard _ -> ()
         | Type ty -> pre_register_unsized t ty)
     | Var _ | Wildcard | Package _ | Splice _ -> ()
 
@@ -1327,10 +1331,10 @@ module Vars = struct
 
   (* A coroutine's frame written [_] or not at all: a declaration has no
      variables to give it. *)
-  let frame_wildcard t ~loc : (Type.ty, Typecheck_error.t) Result.t =
+  let frame_wildcard t ~ability ~loc : (Type.ty, Typecheck_error.t) Result.t =
     match t with
     | Params _ -> error ~loc Frame_wildcard_in_declaration
-    | Annotation vars -> Ok (Annotation_vars.frame_wildcard vars)
+    | Annotation vars -> Annotation_vars.frame_wildcard vars ~ability ~loc
   ;;
 
   (* [_] as a type: any, of no layout of its own. *)
@@ -2320,8 +2324,11 @@ let rec elaborate'
     | Some (Type ty) ->
       let%map.Result ty, syntax = elaborate ty in
       ty, Some (Type_expr.Frame.Type syntax)
-    | None | Some Wildcard ->
-      let%map.Result ty = Vars.frame_wildcard vars ~loc in
+    | None ->
+      let%map.Result ty = Vars.frame_wildcard vars ~ability:Opaque ~loc in
+      ty, written
+    | Some (Wildcard ability) ->
+      let%map.Result ty = Vars.frame_wildcard vars ~ability ~loc in
       ty, written
   in
   let%map.Result ty, txt =
@@ -5464,13 +5471,13 @@ let decl_reaches_splice t root =
       || expr_reaches_splice module_ ~by_value:false yield
       || expr_reaches_splice module_ ~by_value:false ret
       || Option.exists frame ~f:(function
-        | Wildcard -> false
+        | Wildcard _ -> false
         | Type ty -> expr_reaches_splice module_ ~by_value ty)
     | Unboxed_arrow { arg; ret; frame } ->
       expr_reaches_splice module_ ~by_value:false arg
       || expr_reaches_splice module_ ~by_value:false ret
       || Option.exists frame ~f:(function
-        | Wildcard -> false
+        | Wildcard _ -> false
         | Type ty -> expr_reaches_splice module_ ~by_value ty)
     | Con (path, args) ->
       (match Module_scope.peek module_ Type path.txt with

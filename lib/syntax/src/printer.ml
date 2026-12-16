@@ -484,7 +484,11 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
      | Some f -> parens body ^^ text "[" ^^ frame_doc roots f ^^ text "]")
 
 and frame_doc roots : Type_expr.Frame.t -> Doc.t = function
-  | Wildcard -> text "_"
+  | Wildcard ability ->
+    text
+      (match Frame_ability.to_string ability with
+       | None -> "_"
+       | Some ability -> "_ : " ^ ability)
   | Type ty -> type_expr roots ~prec:0 ty
 
 and mode_doc mode = text (" @ " ^ Mode_expr.to_string mode)

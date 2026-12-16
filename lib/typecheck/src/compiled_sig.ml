@@ -443,7 +443,7 @@ module Type_rewriter = struct
         List.iter [ arg; yield; ret; frame ] ~f:(scan_ty ~in_bound)
       | TFrame { id; args } ->
         (match id with
-         | Sealed { value; index = _ } ->
+         | Sealed { value; _ } ->
            if t.path_hits value.module_ then hit ~in_bound
          | Literal _ -> ());
         List.iter args ~f:(scan_ty ~in_bound)

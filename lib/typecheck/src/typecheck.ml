@@ -9062,6 +9062,7 @@ module Checked = struct
     ; crosses_access : Type.ty -> bool
     ; warnings : Typecheck_error.t list
     ; crosses : Type.ty -> bool
+    ; frame_ability : Type.ty -> Frame_ability.t
     ; interface_crossing :
         ?generated:(Canonical_name.t -> bool)
         -> path:string list
@@ -9448,11 +9449,15 @@ let rec failed_seal_in_ancestors
 (* Checks the sealed module [name] of [module_] against its signature: a sealed
    module's body (or a functor's, its result) from within it, and a sealed
    alias's target as the alias's module sees it, through the target's own seals. *)
-let match_seal t program module_ ~name =
+let match_seal t (program : Program_env.t) module_ ~name =
   let sealed = Module_scope.enter module_ name in
   if Module_scope.is_declared sealed
      || Option.is_some
           (Program_env.failed_seal_witness program (Module_scope.path sealed))
+     || Hash_set.Ok_or_duplicate.is_duplicate
+          (Hash_set.strict_add
+             program.matched_seals
+             (Module_scope.path sealed))
   then ()
   else
     Option.iter
@@ -10327,6 +10332,13 @@ let program_env
   Program_env.set_ensure_module_implicits
     program
     (ensure_module_implicits t program);
+  Program_env.set_match_seal_now program (fun ~viewpoint path ->
+    match Module_path.split_last path with
+    | Some (parent, Name name) ->
+      Option.iter
+        (Module_scope.find_module_at_path viewpoint parent)
+        ~f:(fun module_ -> match_seal t program module_ ~name)
+    | Some (_, (Apply _ | Struct_arg _)) | None -> ());
   Program_env.set_evaluate_sig_splice program (fun module_ expr ~loc ->
     Compile_time.evaluate_sig_splice
       ~check_expr:compile_time_check_expr
@@ -10439,6 +10451,13 @@ let rec check_unit
   Program_env.set_ensure_module_implicits
     program_env
     (ensure_module_implicits fresh program_env);
+  Program_env.set_match_seal_now program_env (fun ~viewpoint path ->
+    match Module_path.split_last path with
+    | Some (parent, Name name) ->
+      Option.iter
+        (Module_scope.find_module_at_path viewpoint parent)
+        ~f:(fun module_ -> match_seal fresh program_env module_ ~name)
+    | Some (_, (Apply _ | Struct_arg _)) | None -> ());
   Program_env.set_evaluate_sig_splice program_env (fun module_ expr ~loc ->
     Compile_time.evaluate_sig_splice
       ~check_expr:compile_time_check_expr
@@ -10778,6 +10797,8 @@ let check_module t (program_env : Program_env.t) module_
           with
           | Pointer_free -> true
           | Has_pointers | Depends _ -> false)
+    ; frame_ability =
+        Frame_ability_check.ability t program_env ~viewpoint:module_
     ; interface_crossing =
         (fun ?generated ~path () ->
           let parent_path = Option.value (List.drop_last path) ~default:[] in

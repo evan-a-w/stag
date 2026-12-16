@@ -215,6 +215,7 @@ let generated_concrete_types ~path items =
 ;;
 
 let correction
+  ~frame_ability
   ~(interface_crossing :
       ?generated:(Canonical_name.t -> bool)
       -> path:string list
@@ -279,6 +280,7 @@ let correction
                  ~active_default
                  ~abbreviation
                  ~crosses
+                 ~frame_ability
                  ~crosses_access
              in
              let text =
@@ -335,6 +337,7 @@ let corrections ~files (checked : Typecheck.Checked.t) =
         (Source_file.is_interface file.path)
         (let implementation = Typecheck.Checked.implementation checked ~path in
          correction
+           ~frame_ability:checked.frame_ability
            ~interface_crossing:checked.interface_crossing
            implementation
            file
@@ -356,6 +359,7 @@ let print ?of_prelude ?polar (checked : Typecheck.Checked.t) ~path =
     ?of_prelude
     ?polar
     ~crosses
+    ~frame_ability:checked.frame_ability
     ~crosses_access
     (Typecheck.Checked.implementation checked ~path)
     ~path

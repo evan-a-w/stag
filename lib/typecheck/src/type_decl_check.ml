@@ -248,7 +248,7 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
            (Option.first_some
               (check_ty ret)
               (Option.bind frame ~f:(function
-                | Wildcard -> None
+                | Wildcard _ -> None
                 | Type ty -> check_ty ty))))
     | Unboxed_arrow { arg; ret; frame } ->
       Option.first_some
@@ -256,7 +256,7 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
         (Option.first_some
            (check_ty ret)
            (Option.bind frame ~f:(function
-             | Wildcard -> None
+             | Wildcard _ -> None
              | Type ty -> check_ty ty)))
   and check_mty (mty : Syntax.Module_type.t) =
     match mty.txt with

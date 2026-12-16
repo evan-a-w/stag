@@ -74,6 +74,9 @@ module Checked : sig
     ; crosses : Type.ty -> bool
     (** Whether values of a type of the program cross every mode axis (hold no
         pointers), for [Signature.interface_to_string_hum]. *)
+    ; frame_ability : Type.ty -> Frame_ability.t
+    (** What a coroutine frame of the program allows, for an interface inferred
+        from it ([Frame_ability_check.ability]). *)
     ; interface_crossing :
         ?generated:(Canonical_name.t -> bool)
         -> path:string list

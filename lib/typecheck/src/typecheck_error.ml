@@ -382,9 +382,17 @@ module Kind = struct
     | Misplaced_modality
     | Frame_wildcard_in_declaration
     | Type_wildcard_outside_annotation
+    | Frame_ability_outside_signature
+    | Frame_ability_unsealed
     | Sealed_frame_not_determined of
         { name : string
         ; index : int
+        }
+    | Sealed_frame_ability_not_held of
+        { name : string
+        ; index : int
+        ; ability : Frame_ability.t
+        ; reason : string
         }
     | Abstract_type_not_inferred of
         { type_name : string
@@ -734,7 +742,10 @@ let splice_evaluation_error t =
     | Misplaced_modality
     | Frame_wildcard_in_declaration
     | Type_wildcard_outside_annotation
+    | Frame_ability_outside_signature
+    | Frame_ability_unsealed
     | Sealed_frame_not_determined _
+    | Sealed_frame_ability_not_held _
     | Abstract_type_not_inferred _
     | Locality_in_mode_argument
     | Relative_locality_modality
@@ -950,7 +961,7 @@ let unification_message (error : Unification_error.t) ~show_type =
           let frame : Frame_id.t -> string = function
             | Literal { loc; id = _ } ->
               sprintf "the coroutine at %s" (Loc.to_string loc)
-            | Sealed { value; index = _ } ->
+            | Sealed { value; _ } ->
               sprintf "a coroutine %s returns" (Canonical_name.to_string value)
           in
           sprintf
@@ -1724,12 +1735,29 @@ let rec kind_message (kind : Kind.t) ~show =
       name
       (index + 1)
       name
+  | Sealed_frame_ability_not_held { name; index; ability; reason } ->
+    let ability =
+      Option.value (Frame_ability.to_string ability) ~default:"Opaque"
+    in
+    sprintf
+      "The signature says the frame of %s's coroutine type number %d allows \
+       [%s], but its implementation's frame does not: %s"
+      name
+      (index + 1)
+      ability
+      reason
   | Type_wildcard_outside_annotation ->
     "The type _ is only allowed in an annotation, as a type to infer: a \
      declaration or a signature's [val] names its types"
   | Frame_wildcard_in_declaration ->
     "A coroutine type in a declaration names its frame: write it as a \
      parameter, as in [(a =[y]=> r)['k]]"
+  | Frame_ability_outside_signature ->
+    "A frame's ability, as in [(a =[y]=> r)[_ : Copy]], is only allowed in a \
+     signature, where it says what users may do with the frame it seals"
+  | Frame_ability_unsealed ->
+    "A frame's ability, as in [(a =[y]=> r)[_ : Copy]], is only allowed on a \
+     frame the signature seals: one its value gives, not one it takes"
   | Locality_in_mode_argument ->
     "A mode argument is on stage and provenance only ([const], [portable], \
      [nonportable], [static], [gc], [external]) or a mode variable, as in \

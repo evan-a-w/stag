@@ -249,7 +249,8 @@ module Defs = struct
         } (** [a => b], [(a => b)['k]], or [(a => b)[_]]. *)
 
   and frame =
-    | Wildcard
+    | Wildcard of Frame_ability.t
+    (** [_], [_ : Free] or [_ : Copy]: what it allows only in a signature. *)
     | Type of type_expr
 
   and row = row_desc Located.t
@@ -704,7 +705,7 @@ module Type_expr = struct
 
   module Frame = struct
     type t = frame =
-      | Wildcard
+      | Wildcard of Frame_ability.t
       | Type of type_expr
 
     let sexp_of_t = sexp_of_frame

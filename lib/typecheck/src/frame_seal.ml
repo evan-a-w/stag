@@ -4,36 +4,40 @@ let seal_val fresh type_env ~viewpoint ~value ~wildcards ty =
   let variances =
     Param_variance.of_frames
       ~con:(Type_env.variances ~viewpoint type_env)
-      wildcards
+      (List.map wildcards ~f:(fun (wildcard : Frame_wildcard.t) -> wildcard.var))
       ty
   in
+  let wildcards = List.zip_exn wildcards variances in
   let sealed =
-    List.filter_mapi
-      (List.zip_exn wildcards variances)
-      ~f:(fun index -> function
-      | var, (Variance.Covariant | Invariant) -> Some (index, var)
+    List.filter_mapi wildcards ~f:(fun index -> function
+      | wildcard, (Variance.Covariant | Invariant) -> Some (index, wildcard)
       | _, (Contravariant | Bivariant) -> None)
   in
   if not (List.is_empty sealed)
   then (
     let sealed_ids =
       Int.Set.of_list
-        (List.map sealed ~f:(fun (_, (var : (Type.ty, Nothing.t) Type.Var.t)) ->
-           var.id))
+        (List.map sealed ~f:(fun (_, (wildcard : Frame_wildcard.t)) ->
+           wildcard.var.id))
     in
     let args =
       List.filter_map (Type.ty_vars ty) ~f:(fun var ->
         Option.some_if (not (Set.mem sealed_ids var.id)) (Type.TVar var))
     in
-    List.iter sealed ~f:(fun (index, var) ->
-      let frame = Type.TFrame { id = Sealed { value; index }; args } in
+    List.iter sealed ~f:(fun (index, { var; ability; loc = _ }) ->
+      let frame = Type.TFrame { id = Sealed { value; index; ability }; args } in
       match Unify.unify_ty fresh ~ty1:(TVar var) ~ty2:frame with
       | Ok () -> ()
       | Error error ->
         raise_s
           [%message
             "Frame_seal: a fresh frame variable is any frame"
-              (error : Unification_error.t)]))
+              (error : Unification_error.t)]));
+  List.filter_map wildcards ~f:(fun ((wildcard : Frame_wildcard.t), variance) ->
+    match wildcard.ability, variance with
+    | Opaque, _ | (Free | Copy), (Covariant | Invariant) -> None
+    | (Free | Copy), (Contravariant | Bivariant) ->
+      Some (Typecheck_error.create ~loc:wildcard.loc Frame_ability_unsealed))
 ;;
 
 module Abstract_types = struct
@@ -127,7 +131,7 @@ let open_ fresh ~rank ~value ~abstract_types ty =
   let ty, abstracts = open_abstract_types fresh ~rank ~abstract_types ty in
   let frames = Frame_id.Table.create () in
   let needs_rewrite : Frame_id.t -> bool = function
-    | Sealed { value = value'; index = _ } -> Canonical_name.equal value value'
+    | Sealed { value = value'; _ } -> Canonical_name.equal value value'
     | Literal _ -> false
   in
   let ty =
@@ -142,7 +146,7 @@ let open_ fresh ~rank ~value ~abstract_types ty =
           Hashtbl.find_or_add frames id ~default:(fun () ->
             let index =
               match id with
-              | Sealed { index; value = _ } -> index
+              | Sealed { index; _ } -> index
               | Literal _ -> raise_s [%message "Frame_seal.open_: a literal"]
             in
             { Opened.Frame.id

@@ -567,11 +567,17 @@ module Ty_wire = struct
          Out.bool out false;
          Out.i64 out (Int64.of_int id);
          Out.loc out loc
-       | Sealed { value; index } ->
+       | Sealed { value; index; ability } ->
          Out.bool out true;
          write_path out value.module_;
          Out.string out value.name;
-         Out.u32 out index);
+         Out.u32 out index;
+         Out.u8
+           out
+           (match ability with
+            | Opaque -> 0
+            | Free -> 1
+            | Copy -> 2));
       indices args
     | Code { inner; context; mode } ->
       tag Code;
@@ -645,7 +651,14 @@ module Ty_wire = struct
           let module_ = read_path r in
           let name = In.string r in
           let index = In.u32 r in
-          Sealed { value = Canonical_name.create module_ name; index })
+          let ability : Frame_ability.t =
+            match In.u8 r with
+            | 0 -> Opaque
+            | 1 -> Free
+            | 2 -> Copy
+            | n -> In.fail r (sprintf "frame ability %d" n)
+          in
+          Sealed { value = Canonical_name.create module_ name; index; ability })
         else (
           let id = Int64.to_int_exn (In.i64 r) in
           let loc = In.loc r in

@@ -282,9 +282,17 @@ module Error_key = struct
       | Misplaced_modality
       | Frame_wildcard_in_declaration
       | Type_wildcard_outside_annotation
+      | Frame_ability_outside_signature
+      | Frame_ability_unsealed
       | Sealed_frame_not_determined of
           { name : string
           ; index : int
+          }
+      | Sealed_frame_ability_not_held of
+          { name : string
+          ; index : int
+          ; ability : Frame_ability.t
+          ; reason : string
           }
       | Abstract_type_not_inferred of
           { type_name : string
@@ -593,8 +601,12 @@ module Error_key = struct
       | Misplaced_modality -> Misplaced_modality
       | Frame_wildcard_in_declaration -> Frame_wildcard_in_declaration
       | Type_wildcard_outside_annotation -> Type_wildcard_outside_annotation
+      | Frame_ability_outside_signature -> Frame_ability_outside_signature
+      | Frame_ability_unsealed -> Frame_ability_unsealed
       | Sealed_frame_not_determined { name; index } ->
         Sealed_frame_not_determined { name; index }
+      | Sealed_frame_ability_not_held { name; index; ability; reason } ->
+        Sealed_frame_ability_not_held { name; index; ability; reason }
       | Abstract_type_not_inferred { type_name; value } ->
         Abstract_type_not_inferred { type_name; value }
       | Yield_outside_coroutine what -> Yield_outside_coroutine what

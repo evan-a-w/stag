@@ -507,9 +507,8 @@ module Annotation_vars : sig
       default sizedness watcher. *)
   val pre_register_unsized : t -> Syntax.Type_expr.t -> unit
 
-  (** The variables of the coroutine frames written [_] or not at all, in the
-      order elaborated. *)
-  val frame_wildcards : t -> (Type.ty, Nothing.t) Type.Var.t list
+  (** The coroutine frames written [_] or not at all, in the order elaborated. *)
+  val frame_wildcards : t -> Frame_wildcard.t list
 
   (** Verifies that no variable explicitly marked [: unsized] has since acquired
       a sizedness watcher (e.g. from being used in a by-value parameter or

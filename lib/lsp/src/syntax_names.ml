@@ -375,13 +375,13 @@ let collect ?(walk_expansion = Fn.const true) f =
       recurse yield;
       recurse ret;
       Option.iter frame ~f:(function
-        | Wildcard -> ()
+        | Wildcard _ -> ()
         | Type ty -> recurse ty)
     | Unboxed_arrow { arg; ret; frame } ->
       recurse arg;
       recurse ret;
       Option.iter frame ~f:(function
-        | Wildcard -> ()
+        | Wildcard _ -> ()
         | Type ty -> recurse ty)
   and walk_row ~quoted ~kind (row : Syntax.Type_expr.row) =
     let add = add ~quoted in

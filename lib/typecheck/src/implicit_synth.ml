@@ -79,17 +79,16 @@ let target_synth_kind (ob : Implicit_resolve.Obligation.t)
   | _ -> None
 ;;
 
-let format_sub_err ~where (err : Typecheck_error.t) : string =
+let failure_reason (err : Typecheck_error.t) : string =
   match err.kind with
-  | No_implicit_found { trace = first :: _; _ } ->
-    sprintf "in %s: %s" where first
+  | No_implicit_found { trace = first :: _; _ } -> first
   | No_implicit_found { sig_name; target_types; trace = []; _ } ->
     let t =
       if String.is_empty target_types
       then ""
       else sprintf " for %s" target_types
     in
-    sprintf "in %s: missing %s%s" where sig_name t
+    sprintf "missing %s%s" sig_name t
   | Ambiguous_implicit { sig_name; target_types; candidates } ->
     let t =
       if String.is_empty target_types
@@ -97,13 +96,14 @@ let format_sub_err ~where (err : Typecheck_error.t) : string =
       else sprintf " for %s" target_types
     in
     sprintf
-      "in %s: ambiguous %s%s (%s)"
-      where
+      "ambiguous %s%s (%s)"
       sig_name
       t
       (String.concat ~sep:", " candidates)
-  | _ -> sprintf "in %s: %s" where (Typecheck_error.message err)
+  | _ -> Typecheck_error.message err
 ;;
+
+let format_sub_err ~where err = sprintf "in %s: %s" where (failure_reason err)
 
 (* Walks a row collecting distinct non-Absent entries in order (skipping
    shadowed duplicate labels) and classifying the tail as closed or open. *)
@@ -147,6 +147,7 @@ end
 let create_fallback
   ?(row_args = Int.Map.empty)
   ?(close_non_escaping_variant = Fn.const false)
+  ?(assumed = Int.Set.empty)
   ()
   : Implicit_resolve.Fallback.t
   =
@@ -181,7 +182,10 @@ let create_fallback
       let sig_name = sig_name_of_kind kind in
       let canon = Type.canonical_ty target_ty in
       (match canon with
-       | TVar { state = Unbound _ | Generic; _ } -> `Not_applicable
+       | TVar ({ state = Unbound _ | Generic; _ } as var) ->
+         if Set.mem assumed var.id
+         then mk_synth kind target_ty Trivial
+         else `Not_applicable
        | TCon (cn, _) when Canonical_name.equal cn (Builtin_type.name Error) ->
          `Not_applicable
        | _ ->
@@ -243,12 +247,71 @@ let create_fallback
              in
              mk_synth ~shape ~children kind target_ty (build ops)
          in
-         (match canon with
-          | TCoroutine { frame; _ } ->
-            (* A sealed frame is abstract to its users, as in another file,
-               where its implementation is not seen. *)
-            (match Type.canonical_ty frame with
-             | TFrame { id = Literal id; args } ->
+         (* A sealed frame is abstract to its users, as in another file, where
+            its implementation is not seen, unless its signature says it allows
+            [kind]: then it is as its implementation's. *)
+         let rec of_frame frame =
+           match Type.canonical_ty frame with
+           | TFrame { id = Sealed { ability; value; index = _ } as id; args } ->
+             if Frame_ability.allows
+                  ability
+                  (match kind with
+                   | Free -> `Free
+                   | Copy -> `Copy)
+             then (
+               let expand () =
+                 Frames.expand_sealed
+                   program.frames
+                   ~id:(fun () -> Fresh.id fresh)
+                   id
+                   args
+               in
+               match
+                 match expand () with
+                 | Some _ as expanded -> expanded
+                 | None ->
+                   Program_env.match_seal_now
+                     program
+                     ~viewpoint
+                     value.module_;
+                   expand ()
+               with
+               | Some frame -> of_frame frame
+               | None
+                 when Option.exists
+                        (Module_scope.find_module_at_path
+                           viewpoint
+                           value.module_)
+                        ~f:(fun owner ->
+                          Option.is_some
+                            (Module_scope.interface_stub_of owner)) ->
+                 (* Known by its interface only, so the program is never run
+                    and its frames never laid out: what the signature promises
+                    is checked, but the instance is never called. *)
+                 derive
+                   Tuple
+                   (List.mapi args ~f:(fun i ty ->
+                      ( None
+                      , sprintf "what the frame is over (%d)" (i + 1)
+                      , ty )))
+                   ~build:(fun _ -> Trivial)
+               | None ->
+                 `Refused
+                   "the coroutine's frame is sealed by a signature whose \
+                    implementation is not known here")
+             else
+               `Refused
+                 (let kind =
+                    match kind with
+                    | Free -> "Free"
+                    | Copy -> "Copy"
+                  in
+                  sprintf
+                    "the coroutine's frame is sealed by a signature, which \
+                     does not say it allows `%s` (as `[_ : %s]` would)"
+                    kind
+                    kind)
+           | TFrame { id = Literal id; args } ->
                (match Frames.find_literal program.frames id with
                 | None -> `Refused "the coroutine's frame is not known yet"
                 | Some info ->
@@ -272,12 +335,11 @@ let create_fallback
                               { layout = info.layout
                               ; held = List.zip_exn held ops
                               }))))
-             | TVar _ -> `Refused "the coroutine's frame is not known here"
-             | _ ->
-               `Refused
-                 "the coroutine's frame is sealed by a signature, which does \
-                  not say what it holds")
-          | TFrame _ -> `Not_applicable
+           | _ -> `Refused "the coroutine's frame is not known here"
+         in
+         (match canon with
+          | TCoroutine { frame; _ } -> of_frame frame
+          | TFrame _ -> of_frame canon
           | TArrow _ | TCode _ | TImplicit _ ->
             (match kind with
              | Free -> mk_synth kind target_ty Trivial

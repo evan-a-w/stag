@@ -435,12 +435,25 @@ module Kind : sig
     (** [t @@ m] other than as a field's or constructor argument's type or
         [ptr]'s argument. *)
     | Frame_wildcard_in_declaration
-    | Type_wildcard_outside_annotation
     (** A coroutine type in a declaration with its frame [_] or unwritten. *)
+    | Type_wildcard_outside_annotation
+    | Frame_ability_outside_signature
+    (** [(a =[y]=> r)[_ : Copy]] other than in a signature. *)
+    | Frame_ability_unsealed
+    (** [_ : Copy] on a frame a signature does not seal: one its value takes
+        rather than gives. *)
     | Sealed_frame_not_determined of
         { name : string
         ; index : int
         }
+    | Sealed_frame_ability_not_held of
+        { name : string
+        ; index : int
+        ; ability : Frame_ability.t
+        ; reason : string
+        }
+    (** The [index]th frame of the [val name] written [_ : Copy] (or [Free]),
+        whose implementation's frame does not allow it, as [reason] says. *)
     (** A signature's [val name] seals the frame of its [index]th coroutine type
         written [_] (from 0), and its implementation gives no one frame there. *)
     | Abstract_type_not_inferred of

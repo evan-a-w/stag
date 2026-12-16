@@ -381,7 +381,18 @@ module Make (B : Builder) = struct
          | None -> con "Splice" [ expr e ])
 
     and frame : Type_expr.Frame.t -> B.t = function
-      | Wildcard -> con (stag [ "Type_expr"; "Frame" ] "Wildcard") []
+      | Wildcard ability ->
+        con
+          (stag [ "Type_expr"; "Frame" ] "Wildcard")
+          [ con
+              (stag
+                 [ "Type_expr"; "Frame_ability" ]
+                 (match ability with
+                  | Opaque -> "Opaque"
+                  | Free -> "Free"
+                  | Copy -> "Copy"))
+              []
+          ]
       | Type ty -> con (stag [ "Type_expr"; "Frame" ] "Type") [ type_expr ty ]
 
     and bound_lock ({ txt; loc = _ } : Type_expr.Bound.Lock.t Located.t) =

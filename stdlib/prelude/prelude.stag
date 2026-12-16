@@ -1053,8 +1053,13 @@ module Stag = struct
       (* [a => b], [(a => b)['k]], or [(a => b)[_]]. *)
       | Unboxed_arrow of ptr[{`arg : t; `ret : t; `frame : option[Frame.t]}]
 
+    (* What a signature's sealed frame [_ : Copy] lets users do with it. *)
+    module Frame_ability = struct
+      type t = Opaque | Free | Copy
+    end
+
     module Frame = struct
-      type t = Wildcard | Type of Type_expr.t
+      type t = Wildcard of Frame_ability.t | Type of Type_expr.t
     end
 
     (* Labels are those of polymorphic records and variants, except in the
