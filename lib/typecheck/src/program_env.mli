@@ -243,16 +243,12 @@ type t = private
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
-  ; functor_instances : Module_scope.t Module_path.Table.t
-  (** The instances of functors applied, by path, with where each was applied
-      from: their frames are those of the functor's ([Instance_frames]). *)
-  ; frame_instances : Typed.Toplevel_ident.t Synth_key.Table.t
-  (** The functions of the instances of sealed frames ([Sealed_frame] plans), by
-      their key. *)
-  ; pending_frame_instances :
-      (Frame_id.t * (Fresh.t -> Toplevel_binding.t option)) Queue.t
-  (** Builds of [frame_instances] (of the frame), each run once its seal is
-      matched. *)
+  ; seals_to_match : (Module_scope.t * string) Module_path.Table.t
+  (** The seals of the program's modules, by the sealed module's path: the
+      enclosing module and the name ([match_frame_seal]). *)
+  ; matched_seals : Module_path.Hash_set.t
+  (** The modules whose seals are matched, or being matched. *)
+  ; mutable match_frame_seal : viewpoint:Module_scope.t -> Frame_id.t -> unit
   ; mutable evaluate_sig_splice :
       Module_scope.t
       -> Syntax.Expr.t
@@ -602,17 +598,15 @@ val set_ensure_module_implicits : t -> (Module_scope.t -> unit) -> unit
     registered in [t.implicit_store]. *)
 val ensure_module_implicits : t -> Module_scope.t -> unit
 
-(** The function of the instance of the sealed frame [frame] of key [key] used
-    before its seal is matched, made by [create] the first time: its ident, and
-    its build, run once the seal is matched ([pending_frame_instances]),
-    returning the toplevel to check. *)
-val frame_instance
+val set_match_frame_seal
   :  t
-  -> Synth_key.t
-  -> frame:Frame_id.t
-  -> create:
-       (unit -> Typed.Toplevel_ident.t * (Fresh.t -> Toplevel_binding.t option))
-  -> Typed.Toplevel_ident.t
+  -> (viewpoint:Module_scope.t -> Frame_id.t -> unit)
+  -> unit
+
+(** Matches the seal that seals [frame], if not yet matched: of the module it is
+    of, or of the functor instance it is of. Its record ([Frames.find_sealed])
+    is then there, unless the seal failed. *)
+val match_frame_seal : t -> viewpoint:Module_scope.t -> Frame_id.t -> unit
 
 (** Registers the callback that evaluates a signature splice [include .~e] at
     compile time. *)

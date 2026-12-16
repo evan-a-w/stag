@@ -151,9 +151,10 @@ val suspensions : t -> Suspension.t list
     a cell, shared with what refers to it, rather than its value. *)
 val is_shared_cell : t -> Typed.Ident.t -> bool
 
-(** Whether [ident] is the [Coroutine] instance a [yield_from] of a user
-    coroutine resumes it through, made once: the frame holds it by reference,
-    shared by its copies and freed by none. *)
+(** Whether [ident] is a local [Coroutine] instance a [yield_from] of a user
+    coroutine resumes it through (its resume, or what that is read from), made
+    once: the frame holds it by reference, shared by its copies and freed by
+    none. *)
 val is_instance : t -> Typed.Ident.t -> bool
 
 (** A use of the local [ident], at the type and mode its info gives. *)

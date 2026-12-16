@@ -12,17 +12,13 @@ type self_val_lookup =
 type frame_instance_lookup =
   Implicit_resolve.Synthesized.t -> [ `Free | `Copy ] -> Typed.Expr.t
 
-let specialize_template =
-  ref
-    (fun
-        (_ : Program_env.t)
-        ~viewpoint:(_ : Module_scope.t)
-        ~loc:(_ : Loc.t)
-        ~template:(_ : Toplevel_binding.t)
-        (_ : Implicit_resolve.Resolved.t list)
-        : (Toplevel_binding.t, Typecheck_error.t) Result.t
-      -> raise_s [%message "Implicit_synth.specialize_template: unset"])
-;;
+type specialize =
+  Program_env.t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> template:Toplevel_binding.t
+  -> Implicit_resolve.Resolved.t list
+  -> (Toplevel_binding.t, Typecheck_error.t) Result.t
 
 let frame_template_args (synth : Implicit_resolve.Synthesized.t) =
   match synth.plan with
@@ -36,8 +32,14 @@ let frame_template_args (synth : Implicit_resolve.Synthesized.t) =
   | _ -> raise_s [%message "Implicit_synth: not a sealed frame's plan"]
 ;;
 
-let frame_template (program : Program_env.t) frame fn_kind =
-  let%bind.Option { instances; _ } = Frames.find_sealed program.frames frame in
+let frame_template (program : Program_env.t) ~viewpoint frame fn_kind =
+  let%bind.Option { instances; _ } =
+    match Frames.find_sealed program.frames frame with
+    | Some sealed -> Some sealed
+    | None ->
+      Program_env.match_frame_seal program ~viewpoint frame;
+      Frames.find_sealed program.frames frame
+  in
   let%bind.Option { free; copy } = instances in
   let%bind.Option name =
     match fn_kind with
@@ -858,6 +860,7 @@ let rec materialize_static_in
   ~self_refs
   ~self_mods
   ~materialize_sub
+  ~specialize
   (synth : Implicit_resolve.Synthesized.t)
   : (Module_path.t * Module_scope.t, Typecheck_error.t) Result.t
   =
@@ -923,6 +926,7 @@ let rec materialize_static_in
             ~self_refs
             ~self_mods
             ~materialize_sub
+            ~specialize
             child_synth
         | Apply_implicit { functor_path; args } when List.exists args ~f:has_rec
           ->
@@ -977,6 +981,7 @@ let rec materialize_static_in
           create_synth_module_and_toplevels
             program
             ~materialize_sub
+            ~specialize
             ~viewpoint
             ~loc
             ~self_refs
@@ -1057,6 +1062,7 @@ let rec materialize_static_in
             populate_synth_module
               program
               ~materialize_sub
+              ~specialize
               ~type_already_declared:true
               ~viewpoint
               ~loc
@@ -1072,6 +1078,7 @@ let rec materialize_static_in
 and create_synth_module_and_toplevels
   (program : Program_env.t)
   ~materialize_sub
+  ~specialize
   ~viewpoint
   ~loc
   ~self_refs
@@ -1104,6 +1111,7 @@ and create_synth_module_and_toplevels
   populate_synth_module
     program
     ~materialize_sub
+    ~specialize
     ~viewpoint
     ~loc
     ~self_refs
@@ -1118,6 +1126,7 @@ and populate_synth_module
   ?(type_already_declared = false)
   (program : Program_env.t)
   ~materialize_sub
+  ~specialize
   ~viewpoint
   ~loc
   ~self_refs
@@ -1235,7 +1244,13 @@ and populate_synth_module
               ~level:0
               ~lookup_self
               ~lookup_sub
-              ~frame_instance:(frame_instance program ~viewpoint ~loc)
+              ~frame_instance:
+                (frame_instance
+                   program
+                   ~viewpoint
+                   ~loc
+                   ~specialize
+                   ~resolve_toplevel)
               ~kind:fn_kind
               ~arg_ident
               synth)
@@ -1251,162 +1266,39 @@ and frame_instance
   (program : Program_env.t)
   ~viewpoint
   ~loc
+  ~(specialize : specialize)
+  ~resolve_toplevel
   (synth : Implicit_resolve.Synthesized.t)
   fn_kind
   =
-  let fn_ty, arg_mode =
+  let fn_ty =
     match fn_kind with
-    | `Free -> free_ty synth.target_ty, local_const
-    | `Copy -> copy_ty synth.target_ty, Arrow_modes.default_const
-  in
-  let key : Program_env.Synth_key.t =
-    { is_copy =
-        (match fn_kind with
-         | `Copy -> true
-         | `Free -> false)
-    ; target = Type_key.of_ty synth.target_ty
-    ; plan = synth_key_of_plan ~ancestors:[] synth.plan
-    }
+    | `Free -> free_ty synth.target_ty
+    | `Copy -> copy_ty synth.target_ty
   in
   let frame =
     match synth.plan with
     | Sealed_frame { frame; _ } -> frame
     | _ -> raise_s [%message "Implicit_synth: not a sealed frame's plan"]
   in
-  match frame_template program frame fn_kind with
+  match frame_template program ~viewpoint frame fn_kind with
+  | None ->
+    (* Its seal failed, as reported. *)
+    mk_expr ~loc fn_ty (Error [])
   | Some template ->
     (match
-       !specialize_template
-         program
-         ~viewpoint
-         ~loc
-         ~template
-         (frame_template_args synth)
+       specialize program ~viewpoint ~loc ~template (frame_template_args synth)
      with
      | Ok spec ->
-       let callee = spec.ident in
-       Program_env.demand_emission_dep
-         program
-         ~viewpoint
-         (Specialization (Typed.Toplevel_ident.name callee));
-       mk_expr ~loc fn_ty (Var (Bound (Toplevel callee), []))
+       mk_expr ~loc fn_ty (Var (Bound (Toplevel (resolve_toplevel spec)), []))
      | Error error ->
        raise_s
          [%message
            "Implicit_synth: a sealed frame's instance"
              (error : Typecheck_error.t)])
-  | None ->
-    (* Used before its seal is matched: by a function built once it is. *)
-    let ident =
-      Program_env.frame_instance program key ~frame ~create:(fun () ->
-        let scope =
-          Module_scope.create_synth_module
-            ~within:viewpoint
-            ~name:(sprintf "$frame_%d" (Program_env.fresh_synth_id program))
-            ~types:[]
-            ~values:[ "instance" ]
-        in
-        let ident =
-          Program_env.fresh_toplevel_ident
-            program
-            (Canonical_name.create (Module_scope.path scope) "instance")
-        in
-        let arg_ident =
-          mk_local_ident
-            program
-            ~level:0
-            ~name:"$x"
-            ~ty:synth.target_ty
-            ~mode_const:arg_mode
-        in
-        let tl =
-          Toplevel_binding.create
-            ~ident
-            ~module_:scope
-            ~kind:
-              (Function
-                 (Nonempty_list.singleton
-                    (( Syntax.Binder.Name (Located.create ~loc "$x")
-                     , { ty = None; mode = None } )
-                     : Syntax.Binding.t)))
-            ~annot:None
-            ~mode:None
-            ~declared:false
-            ~loc
-            ~name_loc:loc
-            ~expr:(Located.create ~loc (Syntax.Expr.Lit Unit))
-            ~export:None
-            ~generated:None
-            ()
-        in
-        (* The specialisation of the frame's [Frame_template], set by the build
-           run once its seal is matched, before [tl] is checked. *)
-        let implementation = ref None in
-        Program_env.add_synth_toplevel
-          program
-          tl
-          { ty = fn_ty
-          ; arg = arg_ident
-          ; build =
-              (fun ~resolve_toplevel ->
-                let implementation_fn =
-                  match !implementation with
-                  | Some implementation_fn -> implementation_fn
-                  | None ->
-                    raise_s
-                      [%message
-                        "Implicit_synth: a sealed frame's instance checked \
-                         before its implementation is known"]
-                in
-                let callee = resolve_toplevel implementation_fn in
-                let callee_ty =
-                  match implementation_fn.state with
-                  | Done { entry; _ } -> entry.scheme
-                  | In_progress { ty; _ } -> ty
-                  | Unchecked ->
-                    raise_s
-                      [%message
-                        "Implicit_synth: a sealed frame's implementation \
-                         unchecked"]
-                in
-                mk_expr
-                  ~loc
-                  (match fn_kind with
-                   | `Free -> Type.unit
-                   | `Copy -> synth.target_ty)
-                  (App
-                     ( mk_expr ~loc callee_ty (Var (Bound (Toplevel callee), []))
-                     , mk_expr
-                         ~loc
-                         synth.target_ty
-                         (Var (Bound (Local arg_ident), [])) )))
-          };
-        ( ident
-        , fun (_ : Fresh.t) ->
-            match tl.state with
-            | In_progress _ | Done _ -> None
-            | Unchecked ->
-              let%bind.Option template = frame_template program frame fn_kind in
-              let%map.Option implementation_fn =
-                !specialize_template
-                  program
-                  ~viewpoint
-                  ~loc
-                  ~template
-                  (frame_template_args synth)
-                |> Result.ok
-              in
-              implementation := Some implementation_fn;
-              tl ))
-    in
-    Program_env.demand_emission_dep
-      program
-      ~viewpoint
-      (Specialization (Typed.Toplevel_ident.name ident));
-    mk_expr ~loc fn_ty (Var (Bound (Toplevel ident), []))
 ;;
 
-let materialize_static program ~viewpoint ~loc ~materialize_sub synth =
+let materialize_static program ~viewpoint ~loc ~materialize_sub ~specialize synth =
   let self_refs = Int.Table.create () in
   let self_mods = Int.Table.create () in
   materialize_static_in
@@ -1416,5 +1308,6 @@ let materialize_static program ~viewpoint ~loc ~materialize_sub synth =
     ~self_refs
     ~self_mods
     ~materialize_sub
+    ~specialize
     synth
 ;;

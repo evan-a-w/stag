@@ -2284,7 +2284,11 @@ let rec register_compiled_sig
                ; fallback = im.fallback
                ; decl_scope = scope
                });
-        if List.is_empty type_params && List.is_empty implicit_params
+        (* A module of type parameters only is one module, whose members are
+           polymorphic in them; one of implicit parameters has its members per
+           instance. *)
+        ignore type_params;
+        if List.is_empty implicit_params
         then register_compiled_sig ~viewer ~hooks ~declare_structural sub sig_
         else sub.compiled_seal <- Some sig_;
         hooks.declare_item scope item)

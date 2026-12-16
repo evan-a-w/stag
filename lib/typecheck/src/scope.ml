@@ -546,8 +546,11 @@ let unifies ids t ~ty1 ~ty2 ~loc =
       false)
 ;;
 
-let subtypes ids t ~lower ~upper ~loc =
-  Type_env.with_viewpoint t.program.type_env t.module_ (fun () ->
+let subtypes ?viewpoint ids t ~lower ~upper ~loc =
+  Type_env.with_viewpoint
+    t.program.type_env
+    (Option.value viewpoint ~default:t.module_)
+    (fun () ->
     match Unify.sub_ty ids ~lower ~upper with
     | Ok () -> true
     | Error error ->

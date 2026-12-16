@@ -41,6 +41,16 @@ val is_trivial
 (** Whether [r] transitively mentions a [Recursive_self] placeholder. *)
 val has_rec : Implicit_resolve.Resolved.t -> bool
 
+(** Specialises a [Frame_template] for static instances
+    ([Implicit_specialize.specialize_toplevel_static]). *)
+type specialize =
+  Program_env.t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> template:Toplevel_binding.t
+  -> Implicit_resolve.Resolved.t list
+  -> (Toplevel_binding.t, Typecheck_error.t) Result.t
+
 (** Materialises a static (local-free, open-row-free) synthesised [Free]/[Copy]
     plan into a memoised synthetic [Module_scope.t] with standard [Typed]
     toplevels registered via [Program_env.add_synth_toplevel]. *)
@@ -51,6 +61,7 @@ val materialize_static
   -> materialize_sub:
        (Implicit_resolve.Resolved.t
         -> (Module_path.t * Module_scope.t, Typecheck_error.t) Result.t)
+  -> specialize:specialize
   -> Implicit_resolve.Synthesized.t
   -> (Module_path.t * Module_scope.t, Typecheck_error.t) Result.t
 
@@ -72,21 +83,12 @@ type self_val_lookup =
 type frame_instance_lookup =
   Implicit_resolve.Synthesized.t -> [ `Free | `Copy ] -> Typed.Expr.t
 
-(** Specialises a [Frame_template] for static instances: set by
-    [Implicit_specialize]. *)
-val specialize_template
-  : (Program_env.t
-     -> viewpoint:Module_scope.t
-     -> loc:Loc.t
-     -> template:Toplevel_binding.t
-     -> Implicit_resolve.Resolved.t list
-     -> (Toplevel_binding.t, Typecheck_error.t) Result.t)
-      ref
-
-(** The [Frame_template] function of the sealed frame of [frame] for [kind], if
-    its seal is matched. *)
+(** The [Frame_template] function of the sealed frame of [frame] for [kind],
+    matching its seal first if it is not yet ([Program_env.match_frame_seal]):
+    [None] if the seal failed. *)
 val frame_template
   :  Program_env.t
+  -> viewpoint:Module_scope.t
   -> Frame_id.t
   -> [ `Free | `Copy ]
   -> Toplevel_binding.t option
@@ -99,12 +101,14 @@ val frame_template_args
 
 (** The function of the instance of the sealed frame of [synth] (a
     [Sealed_frame] plan) for instances known statically, used from [viewpoint]:
-    made once per program and instances, and built once the frame's seal is
-    matched, as the specialisation of its [Frame_template]. *)
+    the specialisation of its [Frame_template], used through
+    [resolve_toplevel] (which checks it, as any use of a toplevel). *)
 val frame_instance
   :  Program_env.t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
+  -> specialize:specialize
+  -> resolve_toplevel:(Toplevel_binding.t -> Typed.Toplevel_ident.t)
   -> frame_instance_lookup
 
 (** Builds the [Typed.Expr.t] body of a synthesised [free] or [copy] function

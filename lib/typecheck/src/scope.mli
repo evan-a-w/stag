@@ -242,9 +242,11 @@ val mode_var : t -> Syntax.Mode_expr.Var_name.t -> loc:Loc.t -> Mode.Var.t
 val unifies : Fresh.t -> t -> ty1:Type.ty -> ty2:Type.ty -> loc:Loc.t -> bool
 
 (** Like [unifies], but what has [lower] may be used as an [upper]: the modes in
-    them are related by variance. *)
+    them are related by variance. Types are seen from [viewpoint] (default
+    [t]'s module). *)
 val subtypes
-  :  Fresh.t
+  :  ?viewpoint:Module_scope.t
+  -> Fresh.t
   -> t
   -> lower:Type.ty
   -> upper:Type.ty

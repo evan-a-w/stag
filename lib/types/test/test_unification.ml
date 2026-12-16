@@ -2212,6 +2212,7 @@ let%expect_test "a nominal type's arguments of unknown variances are equated; \
           | _ -> None)
     ; crossing = (fun ?viewpoint:_ _ -> Mode.Crossing.none)
     ; current_viewpoint = (fun () -> None)
+    ; seen_through = (fun _ _ -> None)
     };
   let returning locality =
     TArrow

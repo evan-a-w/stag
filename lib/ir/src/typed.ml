@@ -855,8 +855,8 @@ module Expr = struct
           { child : 'e
           ; child_is_ptr : bool [@sexp.bool]
           ; arg : 'e
-          ; instance : 'e option
           ; resume : 'e
+          ; local_instance : bool [@sexp.bool]
           ; yield_ty : Type.ty
           }
       | Expect of string Located.t
@@ -1014,20 +1014,14 @@ module Expr = struct
             all live ~f:(fun slots -> all slots ~f:instance)
           in
           M.return (Desc.Coroutine_frame { op; frame; captures; live })
-        | Yield_from { child; child_is_ptr; arg; instance; resume; yield_ty } ->
+        | Yield_from
+            { child; child_is_ptr; arg; resume; local_instance; yield_ty } ->
           let%bindl_fun child = same child in
           let%bindl_fun arg = same arg in
-          let%bindl_fun instance =
-            match instance with
-            | None -> M.return None
-            | Some e ->
-              let%bindl_fun e = same e in
-              M.return (Some e)
-          in
           let%bindl_fun resume = same resume in
           M.return
             (Desc.Yield_from
-               { child; child_is_ptr; arg; instance; resume; yield_ty })
+               { child; child_is_ptr; arg; resume; local_instance; yield_ty })
         | Annotated (e, annot) ->
           let%bindl_fun e = same e in
           M.return (Desc.Annotated (e, annot))
@@ -1243,13 +1237,14 @@ module Expr = struct
           ; captures = List.map captures ~f:instance
           ; live = List.map live ~f:(List.map ~f:instance)
           }
-      | Yield_from { child; child_is_ptr; arg; instance; resume; yield_ty } ->
+      | Yield_from
+          { child; child_is_ptr; arg; resume; local_instance; yield_ty } ->
         Yield_from
           { child = sub child
           ; child_is_ptr
           ; arg = sub arg
-          ; instance = Option.map instance ~f:sub
           ; resume = sub resume
+          ; local_instance
           ; yield_ty = f yield_ty
           }
       | Annotated (e, annot) -> Annotated (sub e, annot)

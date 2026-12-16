@@ -510,18 +510,18 @@ let _ = dup "v" (V 1)
 |};
   [%expect
     {|
-    File "a.stag", line 15, characters 14-18:
-    15 |   let mut b = copy a in
-                       ^^^^
-    Error: Unsupported: copying or freeing, with a local instance, a sealed frame whose signature is not matched yet
-    File "a.stag", line 16, characters 2-6:
-    16 |   free a;
-           ^^^^
-    Error: Unsupported: copying or freeing, with a local instance, a sealed frame whose signature is not matched yet
-    File "a.stag", line 17, characters 2-6:
-    17 |   free b
-           ^^^^
-    Error: Unsupported: copying or freeing, with a local instance, a sealed frame whose signature is not matched yet
+    module A : sig
+      module H : sig
+        val hold : 'a -> (unit =[int]=> int)[<frame 0 of A.H.hold : Copy>]
+      end
+      type v = V of int
+      val dup : string -> v -> unit
+      val _ : unit
+    end
+    --- output ---
+    copy v
+    free v
+    free v
     |}]
 ;;
 

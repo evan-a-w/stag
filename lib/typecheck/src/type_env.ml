@@ -6627,6 +6627,14 @@ let create
           in
           mode_crossing_at ~viewpoint t ty)
     ; current_viewpoint
+    ; seen_through =
+        (fun name args ->
+          Option.bind t.viewpoint ~f:(fun viewpoint ->
+            match
+              open_type_for_viewpoint fresh t ~viewpoint (TCon (name, args))
+            with
+            | TCon (name', _) when Canonical_name.equal name name' -> None
+            | opened -> Some opened))
     };
   Set_once.set_exn
     t.layouts

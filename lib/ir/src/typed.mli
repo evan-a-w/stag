@@ -728,14 +728,13 @@ module Expr : sig
           { child : 'e (** A [TCoroutine] place, or a [ptr] to one. *)
           ; child_is_ptr : bool
           ; arg : 'e (** The child's first argument. *)
-          ; instance : 'e option
-          (** Of a user coroutine (not a [TCoroutine]): its [Coroutine] instance
-              [C], as a package, made once before the first resume and held,
-              shared by the frame's copies. *)
           ; resume : 'e
-          (** Of a [TCoroutine], [C.resume] of its instance [C]: of type
-              [ptr[C.t] @ local -> C.arg -> step[C.yield, C.ret]]. With
-              [instance], what takes it first. *)
+          (** [C.resume] of the child's [Coroutine] instance [C]: of type
+              [ptr[C.t] @ local -> C.arg -> step[C.yield, C.ret]]. *)
+          ; local_instance : bool
+          (** Whether [C] is a local module (of a user coroutine, not a
+              [TCoroutine]): [resume] is then made once, before the first
+              resume, and held by reference, shared by the frame's copies. *)
           ; yield_ty : Type.ty (** [C.yield]. *)
           }
       (** Runs [child] to completion, yielding what it yields and resuming it

@@ -56,10 +56,11 @@ let rec materialize_static_module
       ~viewpoint
       ~loc
       ~materialize_sub:(materialize_static_module program ~viewpoint ~loc)
+      ~specialize:(fun program ~viewpoint ~loc ~template args ->
+        specialize_toplevel_static program ~viewpoint ~loc ~template args)
       synth
-;;
 
-let local_module_of_static
+and local_module_of_static
   fresh
   (program : Program_env.t)
   ~viewpoint
@@ -81,9 +82,8 @@ let local_module_of_static
          entry
          mod_scope
      | _ -> Local_module.of_static_module ~viewpoint mod_scope)
-;;
 
-let specialize_toplevel_static
+and specialize_toplevel_static
   ?(row_keys = [])
   ?bound_row_scheme
   (program : Program_env.t)
@@ -196,11 +196,6 @@ let specialize_toplevel_static
       use spec_tl)
 ;;
 
-let () =
-  Implicit_synth.specialize_template
-  := fun program ~viewpoint ~loc ~template args ->
-       specialize_toplevel_static program ~viewpoint ~loc ~template args
-;;
 
 (* Enumerate syntax once, independently of bidirectional checking, retries and
    settlement order. Physical identity is local to this index only. *)

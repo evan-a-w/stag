@@ -437,7 +437,8 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
            (Suspend { value; resume = resume.id; loc = e.loc });
          Builder.switch b resume;
          var arg ~loc:e.loc
-       | Yield_from { child; child_is_ptr; arg; instance; resume; yield_ty } ->
+       | Yield_from
+           { child; child_is_ptr; arg; resume; local_instance; yield_ty } ->
          (* [yield_from (&place)] takes the place's address anew at each resume:
             the frame keeps the place, not a borrow of it. What the place's path
             evaluates (a pointer, an array and its index) is evaluated once,
@@ -479,8 +480,8 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
               ~child_is_ptr
               ~child_atom
               ~arg_atom
-              ~instance
               ~resume
+              ~local_instance
               ~yield_ty)
        | Let { yielding = true; ident; args; body; in_; _ } ->
          split
@@ -688,9 +689,9 @@ and refresh_fn (b : Builder.t) ctx f (fn : Ctx.Fn.t) : Ctx.Fn.t =
 (* [loop a: match resume child a with Yield y -> a <- yield y; loop a | Return r -> r].
    [resume], the typechecker's, is evaluated afresh at each resume if it has no
    effects ([effect_free]): the frame then holds what it refers to, not the
-   function, which (as a closure) would have no [Copy]. A user coroutine's
-   [instance] is made once, before the loop, and held ([is_instance]): [resume]
-   takes it first. *)
+   function, which (as a closure) would have no [Copy]. A local instance's
+   ([local_instance]) is made once, before the loop, and held by reference
+   ([is_instance]): if it is a local, that local is. *)
 and yield_from
   b
   (ctx : Ctx.t)
@@ -699,8 +700,8 @@ and yield_from
   ~child_is_ptr
   ~child_atom
   ~(arg_atom : Typed.Expr.t)
-  ~(instance : Typed.Expr.t option)
   ~(resume : Typed.Expr.t)
+  ~local_instance
   ~yield_ty
   =
   let loc = e.loc in
@@ -722,29 +723,40 @@ and yield_from
   let arg =
     Builder.fresh b ~name:"$arg" ~ty:arg_atom.ty ~mode:arg_atom.made.at
   in
-  (* An instance made where it is used (an implicit functor's application, whose
-     body may have effects) is made once, and held. *)
   let resume =
-    if effect_free ctx resume
+    if local_instance
+    then (
+      (* Read from a local (the instance's module, or its package): that local
+         is held by reference. *)
+      let rec root (e : Typed.Expr.t) =
+        match (Typed.Expr.unwrap e).desc with
+        | Var ((Bound (Local ident) | Persistent (Local ident)), _) -> Some ident
+        | Package_get { pkg; _ } -> root pkg
+        | _ -> None
+      in
+      match root resume with
+      | Some ident ->
+        Hash_set.add b.instances ident;
+        resume
+      | None ->
+        (match split b ctx ~kind:Value ~stable:false resume with
+         | None ->
+           raise_s
+             [%message "Suspension_plan: [yield_from]'s instance suspends"]
+         | Some atom ->
+           let ident =
+             Builder.fresh b ~name:"$instance" ~ty:atom.ty ~mode:atom.made.at
+           in
+           Builder.emit b (Let { ident; value = atom });
+           Hash_set.add b.instances ident;
+           var ident ~loc))
+    else if effect_free ctx resume
     then resume
     else (
       match split b ctx ~kind:Value ~stable:true resume with
       | Some atom -> atom
       | None ->
         raise_s [%message "Suspension_plan: [yield_from]'s resume suspends"])
-  in
-  let instance =
-    Option.map instance ~f:(fun instance ->
-      match split b ctx ~kind:Value ~stable:false instance with
-      | None ->
-        raise_s [%message "Suspension_plan: [yield_from]'s instance suspends"]
-      | Some atom ->
-        let ident =
-          Builder.fresh b ~name:"$instance" ~ty:atom.ty ~mode:atom.made.at
-        in
-        Builder.emit b (Let { ident; value = atom });
-        Hash_set.add b.instances ident;
-        var ident ~loc)
   in
   let loop = Builder.new_block b ~params:[ arg ] ~handlers:ctx.handlers in
   Builder.terminate b (Jump { target = loop.id; args = [ arg_atom ] });
@@ -764,11 +776,6 @@ and yield_from
         [%message
           "Suspension_plan: [yield_from]'s resume is not a function"
             (ty : Type.ty)]
-  in
-  let resume_atom =
-    match instance with
-    | None -> resume_atom
-    | Some instance -> apply resume_atom instance
   in
   let resume_child = apply resume_atom child_ptr in
   let scrutinee = expr ~loc step_ty (App (resume_child, var arg ~loc)) in

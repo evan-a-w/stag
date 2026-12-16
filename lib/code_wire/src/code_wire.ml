@@ -1335,7 +1335,7 @@ module Writer = struct
           { child
           ; child_is_ptr = _
           ; arg
-          ; instance = _
+          ; local_instance = _
           ; resume = _
           ; yield_ty = _
           } ->

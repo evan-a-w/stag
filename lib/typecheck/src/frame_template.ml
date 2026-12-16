@@ -10,7 +10,8 @@ let create
   match ability with
   | Opaque -> None
   | (Free | Copy) when Module_scope.in_functor_body owner ->
-    (* Each instance of the functor has its own, by [Instance_frames]. *)
+    (* Each instance of the functor has its own, of its own code, by matching
+       its seal ([Program_env.match_frame_seal]). *)
     None
   | Free | Copy ->
     let id = Program_env.fresh_synth_id program in

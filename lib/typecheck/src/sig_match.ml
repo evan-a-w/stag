@@ -457,7 +457,7 @@ let check_value_type
     Frame_seal.open_
       t
       ~rank:scope.rank
-      ~value:(Canonical_name.create sig_self name)
+      ~value:(Canonical_name.create frames_at name)
       ~abstract_types
       expected
   in
@@ -499,12 +499,6 @@ let check_value_type
       match Frame_seal.witnesses t opened with
       | Ok { frames; abstract_types = inferred } ->
         List.iter frames ~f:(fun (id, witness) ->
-          (* What the signature's [self] seals is the frame of the value users
-             see at [frames_at]. *)
-          let id =
-            Frame_id.map_value id ~f:(fun value ->
-              Canonical_name.create frames_at value.name)
-          in
           let owner = force owner in
           if Option.is_none (Frames.find_sealed program.frames id)
           then
@@ -2296,8 +2290,9 @@ and match_sig_with_mismatched
         "Sig_match.match_sig_with_mismatched: a functor type"
           ~target:(Module_scope.path target : Module_path.t)]
   | Sig { self = sig_self; items; _ } ->
-    (* The path users see the module's sealed frames at: [sig_self] but for a
-       seal of an alias, whose [sig_self] is the alias's target. *)
+    (* The path the signature's sealed frames are of, as users see them:
+       [sig_self] but for a seal of an alias, whose [sig_self] is the alias's
+       target ([Compiled_sig.instantiate_top_at]). *)
     let frames_at = Option.value frames_at ~default:sig_self in
     let view = Module_scope.view viewpoint (Module_scope.path target) in
     let missing ?namespace ~kind ~loc item_name =
@@ -2570,6 +2565,8 @@ and match_sig_with_mismatched
                then sub_sig
                else
                  Compiled_sig.substitute_paths
+                   ~frame_substitution:
+                     [ sub_self, Module_path.child frames_at (Name module_name) ]
                    t
                    [ sub_self, Module_scope.path sub_target ]
                    sub_sig
