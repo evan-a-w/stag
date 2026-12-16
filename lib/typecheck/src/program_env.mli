@@ -243,9 +243,9 @@ type t = private
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
-  ; sealed_frame_owners : Module_scope.t Frame_id.Table.t
-  (** Of each frame a signature seals with an ability, the sealed module, from
-      within which its implementation's instance is resolved. *)
+  ; functor_instances : Module_path.Hash_set.t
+  (** The instances of functors applied, whose frames are those of the
+      functor's, at the instance's path ([Instance_frames]). *)
   ; frame_instances : Typed.Toplevel_ident.t Synth_key.Table.t
   (** The functions of the instances of sealed frames ([Sealed_frame] plans), by
       their key. *)

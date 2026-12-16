@@ -45,12 +45,23 @@ val mark_site_dependent : t -> Coroutine_id.t -> unit
     may differ). Once false, it stays false. *)
 val resumes_by_type : t -> Coroutine_id.t -> bool
 
-(** Records a sealed frame's witness, keeping an earlier one: an implementation
-    is checked against its signature once, so a second is of the same
-    definition. *)
-val record_sealed : t -> Frame_id.t -> Frame_witness.t -> unit
+module Sealed : sig
+  (** What a sealed frame stands for, and the module whose implementation gives
+      it: the instances of the frame are made there. *)
+  type t =
+    { witness : Frame_witness.t
+    ; owner : Module_path.t
+    }
+end
 
-val find_sealed : t -> Frame_id.t -> Frame_witness.t option
+(** Records a sealed frame, keeping an earlier record: an implementation is
+    checked against its signature once, so a second is of the same definition. *)
+val record_sealed : t -> Frame_id.t -> Sealed.t -> unit
+
+val find_sealed : t -> Frame_id.t -> Sealed.t option
+
+(** Every sealed frame recorded, in no particular order. *)
+val sealed : t -> (Frame_id.t * Sealed.t) list
 
 (** The type [TFrame { id; args }] stands for, if [id] is sealed and has a
     witness. *)

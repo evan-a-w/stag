@@ -9495,6 +9495,7 @@ let match_seal t program module_ ~name =
               Module_scope.root_path sealed (Module_scope.path sealed)
           in
           Sig_match.match_sig
+            ~frames_at:(Module_scope.path sealed)
             ~loc:(Module_scope.loc sealed)
             sig_match_callbacks
             t
@@ -9540,6 +9541,7 @@ let match_seal t program module_ ~name =
                   uninstantiated
               in
               Sig_match.match_module
+                ~frames_at:(Module_scope.path sealed)
                 ~loc:(Module_scope.loc sealed)
                 sig_match_callbacks
                 t
@@ -10012,6 +10014,7 @@ let check_pending_applications
                     ~functor_:functor_name
                     arg
                     compiled_sig;
+                  Hash_set.add program.functor_instances applied;
                   Sig_match.witness_parameter_frames
                     sig_match_callbacks
                     t
@@ -10092,7 +10095,12 @@ let drain_instances ?within_seal t (program : Program_env.t) module_ =
       Queue.blit_transfer ~src:unbuilt ~dst:pending ();
       !ran_any
     in
-    if had_new || had_apps || had_specs || had_frame_instances
+    let had_instance_frames = Instance_frames.record t program in
+    if had_new
+       || had_apps
+       || had_specs
+       || had_frame_instances
+       || had_instance_frames
     then
       loop true (deferred @ check_pending ?within_seal t program module_ pending)
     else ran, deferred

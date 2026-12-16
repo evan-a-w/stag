@@ -1343,6 +1343,7 @@ and frame_instance
               implementation_instance
                 program
                 fresh
+                ~viewpoint
                 ~loc
                 ~materialize_sub
                 ~fn_kind
@@ -1364,6 +1365,7 @@ and frame_instance
 and implementation_instance
   (program : Program_env.t)
   fresh
+  ~viewpoint
   ~loc
   ~materialize_sub
   ~fn_kind
@@ -1371,8 +1373,10 @@ and implementation_instance
   =
   match synth.plan with
   | Sealed_frame { frame; args } ->
-    let%bind.Option witness = Frames.find_sealed program.frames frame in
-    let%bind.Option owner = Hashtbl.find program.sealed_frame_owners frame in
+    let%bind.Option { witness; owner } =
+      Frames.find_sealed program.frames frame
+    in
+    let%bind.Option owner = Module_scope.at_path viewpoint owner in
     let vars = List.map witness.params ~f:(fun _ -> Fresh.var fresh ~rank:1) in
     let implementation =
       Frame_witness.instantiate

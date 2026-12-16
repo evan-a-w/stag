@@ -27,7 +27,8 @@
   sealed_refs
   sealed_refs_views
   sealed_refs_modalities
-  sealed_frame_interface)
+  sealed_frame_interface
+  sealed_frame_review)
  (deps
   %{bin:stag-build}
   %{bin:stag}

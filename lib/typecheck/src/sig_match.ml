@@ -372,6 +372,8 @@ let check_value_type
   ~(scope : Scope.t)
   ~display
   ~sig_self
+  ~frames_at
+  ~(owner : Scope.t)
   ~(compiled_val : Compiled_sig.Val.t)
   ~got
   ~got_scheme
@@ -497,11 +499,19 @@ let check_value_type
       match Frame_seal.witnesses t opened with
       | Ok { frames; abstract_types = inferred } ->
         List.iter frames ~f:(fun (id, witness) ->
-          Frames.record_sealed program.frames id witness;
-          Hashtbl.set program.sealed_frame_owners ~key:id ~data:scope.module_;
+          (* What the signature's [self] seals is the frame of the value users
+             see at [frames_at]. *)
+          let id =
+            Frame_id.map_value id ~f:(fun value ->
+              Canonical_name.create frames_at value.name)
+          in
+          Frames.record_sealed
+            program.frames
+            id
+            { witness; owner = Module_scope.path owner.module_ };
           check_frame_ability
             t
-            scope
+            owner
             ~report:(report program)
             ~name
             ~loc
@@ -562,6 +572,7 @@ let check_value_type
 (* The value of [toplevel] as [viewpoint] sees it, checked against
    [compiled_val]. *)
 let match_value
+  ?frames_at
   ?(shown = [])
   ?abstract_types
   ?on_inferred
@@ -733,6 +744,8 @@ let match_value
     ~scope
     ~display:(Shown.ty t shown)
     ~sig_self
+    ~frames_at:(Option.value frames_at ~default:sig_self)
+    ~owner:(callbacks.toplevel_scope t program toplevel.module_)
     ?abstract_types
     ?on_inferred
     ~compiled_val
@@ -1289,6 +1302,8 @@ let match_compiled_value
       ~scope
       ~display:(Shown.ty t shown)
       ~sig_self
+      ~frames_at:sig_self
+      ~owner:scope
       ~compiled_val
       ~got
       ~got_scheme:(Some got_val.scheme)
@@ -2241,6 +2256,7 @@ and match_real_module
             (Functor_signature_mismatch { name; reason = "it is not a functor" })))
 
 and match_sig_with_mismatched
+  ?frames_at
   ?(shown = [])
   ?(known = Compiled_modules.empty)
   ?(report =
@@ -2266,6 +2282,9 @@ and match_sig_with_mismatched
         "Sig_match.match_sig_with_mismatched: a functor type"
           ~target:(Module_scope.path target : Module_path.t)]
   | Sig { self = sig_self; items; _ } ->
+    (* The path users see the module's sealed frames at: [sig_self] but for a
+       seal of an alias, whose [sig_self] is the alias's target. *)
+    let frames_at = Option.value frames_at ~default:sig_self in
     let view = Module_scope.view viewpoint (Module_scope.path target) in
     let missing ?namespace ~kind ~loc item_name =
       let error : Typecheck_error.Kind.t =
@@ -2448,6 +2467,7 @@ and match_sig_with_mismatched
                { compiled_val with scheme = unexpand_ty compiled_val.scheme }
              in
              match_value
+               ~frames_at
                ~shown
                ~known
                ~equiv_sig:(equivalent_module_types t program ~viewpoint ~rank:0)
@@ -2541,6 +2561,7 @@ and match_sig_with_mismatched
                    sub_sig
              in
              match_sig_with_mismatched
+               ~frames_at:(Module_path.child frames_at (Name module_name))
                ~shown
                ~known
                ~report
@@ -2819,6 +2840,7 @@ let match_implicits
 ;;
 
 let match_sig
+  ?frames_at
   ?(report =
     fun program error ->
       ignore (Program_env.report program error : Error_sink.Reported.t))
@@ -2842,6 +2864,7 @@ let match_sig
          (Invalid_constraint "A structure is not a functor"))
   | Sig _ ->
     match_sig_with_mismatched
+      ?frames_at
       ~report
       ~mismatched_types:(Canonical_name.Hash_set.create ())
       callbacks
@@ -2854,6 +2877,7 @@ let match_sig
 ;;
 
 let match_module
+  ?frames_at
   ?(report =
     fun program error ->
       ignore (Program_env.report program error : Error_sink.Reported.t))
@@ -2868,7 +2892,17 @@ let match_module
   =
   match compiled with
   | Sig _ ->
-    match_sig ~report ~loc callbacks t program ~viewpoint ~path target compiled
+    match_sig
+      ?frames_at
+      ~report
+      ~loc
+      callbacks
+      t
+      program
+      ~viewpoint
+      ~path
+      target
+      compiled
   | Functor { witness = Some witness; _ } ->
     Program_env.note_explained program ~loc witness
   | Functor { witness = None; _ } ->

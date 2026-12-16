@@ -1,8 +1,15 @@
 open! Import
 
+module Sealed = struct
+  type t =
+    { witness : Frame_witness.t
+    ; owner : Module_path.t
+    }
+end
+
 type t =
   { literals : (Coroutine_id.t * Frame_decl.t) Coroutine_id.Table.t
-  ; sealed : Frame_witness.t Frame_id.Table.t
+  ; sealed : Sealed.t Frame_id.Table.t
   ; not_by_type : Coroutine_id.Hash_set.t
   }
 
@@ -37,15 +44,16 @@ let find_literal t id = Option.map (Hashtbl.find t.literals id) ~f:snd
 let mark_site_dependent t id = Hash_set.add t.not_by_type id
 let resumes_by_type t id = not (Hash_set.mem t.not_by_type id)
 
-let record_sealed t id witness =
-  match Hashtbl.add t.sealed ~key:id ~data:witness with
+let record_sealed t id sealed =
+  match Hashtbl.add t.sealed ~key:id ~data:sealed with
   | `Ok | `Duplicate -> ()
 ;;
 
 let find_sealed t id = Hashtbl.find t.sealed id
+let sealed t = Hashtbl.to_alist t.sealed
 
 let expand_sealed t ~id frame args =
-  let%map.Option witness = find_sealed t frame in
+  let%map.Option { Sealed.witness; owner = _ } = find_sealed t frame in
   Frame_witness.instantiate witness ~id args
 ;;
 
