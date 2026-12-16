@@ -138,8 +138,9 @@ end
 
     Checking goes on past errors: what did not check has type [Type.error], so
     that what uses it is not in error too, and splices whose code did not check
-    are not run, generating nothing. *)
-(** The modules of each of [units] are a library's units (see
+    are not run, generating nothing.
+
+    The modules of each of [units] are a library's units (see
     {!Module_scope.add}). *)
 val typecheck
   :  ?units:Module_path.t list
