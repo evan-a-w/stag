@@ -222,7 +222,12 @@ val instantiate_top_at
   -> t
 
 (** The result of the functor [t] applied to [args], the instance at [at]. *)
-val apply : Fresh.t -> t -> args:Module_path.t list -> at:Module_path.t -> t option
+val apply
+  :  Fresh.t
+  -> t
+  -> args:Module_path.t list
+  -> at:Module_path.t
+  -> t option
 
 (** Descends [t] along [segments] (entering [Module] items, instantiating
     [Functor] items on [Apply], or selecting a functor parameter). *)
@@ -261,10 +266,10 @@ val substitute_root_ty
   -> Type.ty
   -> Type.ty
 
-(** Applies [Module_path.substitute] throughout [t]. *)
-(** With [frame_substitution], the frames the signature seals are of the values
-    at its paths rather than [substitution]'s: of the paths an alias's seal
-    gives them, distinct from its target's own. *)
+(** Applies [Module_path.substitute] throughout [t]. With [frame_substitution],
+    the frames the signature seals are of the values at its paths rather than
+    [substitution]'s: of the paths an alias's seal gives them, distinct from its
+    target's own. *)
 val substitute_paths
   :  ?frame_substitution:(Module_path.t * Module_path.t) list
   -> Fresh.t

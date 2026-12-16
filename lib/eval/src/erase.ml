@@ -434,8 +434,13 @@ let expr_or_error
       let%bind value = go names value in
       node (Yield value)
     | Yield_from
-        { child; child_is_ptr = _; arg; local_instance = _; resume = _; yield_ty = _ }
-      ->
+        { child
+        ; child_is_ptr = _
+        ; arg
+        ; local_instance = _
+        ; resume = _
+        ; yield_ty = _
+        } ->
       let%bind child = go names child in
       let%bind arg = go names arg in
       node (Yield_from (child, arg))

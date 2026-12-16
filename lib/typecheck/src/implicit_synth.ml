@@ -32,23 +32,6 @@ let frame_template_args (synth : Implicit_resolve.Synthesized.t) =
   | _ -> raise_s [%message "Implicit_synth: not a sealed frame's plan"]
 ;;
 
-let frame_template (program : Program_env.t) ~viewpoint frame fn_kind =
-  let%bind.Option { instances; _ } =
-    match Frames.find_sealed program.frames frame with
-    | Some sealed -> Some sealed
-    | None ->
-      Program_env.match_frame_seal program ~viewpoint frame;
-      Frames.find_sealed program.frames frame
-  in
-  let%bind.Option { free; copy } = instances in
-  let%bind.Option name =
-    match fn_kind with
-    | `Free -> Some free
-    | `Copy -> copy
-  in
-  Program_env.find_toplevel program name
-;;
-
 let local_const : Mode.Const.t =
   { Arrow_modes.default_const with locality = Local }
 ;;
@@ -71,6 +54,91 @@ let copy_ty (target_ty : Type.ty) : Type.ty =
       ; res = Fixed Arrow_modes.default_const
       ; curry = Arrow_modes.default_curry
       } )
+;;
+
+let interface_owner ~viewpoint (frame : Frame_id.t) =
+  match frame with
+  | Literal _ -> None
+  | Sealed { value; _ } ->
+    let%bind.Option owner = Module_scope.at_path viewpoint value.module_ in
+    Option.map
+      (Module_scope.interface_stub_of owner)
+      ~f:(fun (_ : Module_path.t) -> owner)
+;;
+
+let frame_template (program : Program_env.t) ~viewpoint ~arity frame fn_kind =
+  match interface_owner ~viewpoint frame with
+  | Some owner ->
+    (match
+       let%bind.Option { free; copy } =
+         Frame_template.create_interface
+           program
+           ~owner
+           ~fn_ty:(fun kind ty ->
+             match kind with
+             | `Free -> free_ty ty
+             | `Copy -> copy_ty ty)
+           frame
+           ~arity
+       in
+       let%bind.Option name =
+         match fn_kind with
+         | `Free -> Some free
+         | `Copy -> copy
+       in
+       Program_env.find_toplevel program name
+     with
+     | Some declared -> `Interface declared
+     | None -> `Failed)
+  | None ->
+    let ready =
+      match Frames.find_sealed program.frames frame with
+      | Some _ -> `Ready
+      | None -> Program_env.match_frame_seal program ~viewpoint frame
+    in
+    let owner =
+      match ready, Frames.find_sealed program.frames frame, frame with
+      | `Ready, Some { owner; _ }, _ ->
+        Option.map (Module_scope.at_path viewpoint owner) ~f:(fun owner ->
+          owner, true)
+      | `Ready, None, _ | _, _, Literal _ -> None
+      | `Not_ready, _, Sealed { value; _ } ->
+        (* Its implementation is the value's own code: what a struct sealed in
+           the recursive component being checked gives it. *)
+        Option.map (Program_env.find_toplevel program value) ~f:(fun toplevel ->
+          toplevel.Toplevel_binding.module_, false)
+    in
+    (match ready, owner with
+     | `Ready, None -> `Failed
+     | `Not_ready, None -> `Not_ready
+     | _, Some (owner, matched) ->
+       (match
+          let%bind.Option { free; copy } =
+            Frame_template.create
+              program
+              ~owner
+              ~loc:(Module_scope.loc owner)
+              frame
+              ~arity
+          in
+          let%bind.Option name =
+            match fn_kind with
+            | `Free -> Some free
+            | `Copy -> copy
+          in
+          Program_env.find_toplevel program name
+        with
+        | Some template -> `Template (template, matched)
+        | None -> `Failed))
+;;
+
+let frame_not_ready ~loc =
+  Typecheck_error.create
+    ~loc
+    (Unsupported
+       "copying or freeing a sealed frame, within the recursive component that \
+        defines it, with a local instance or before its signature can be \
+        matched")
 ;;
 
 let is_trivial ~viewpoint (type_env : Type_env.t) ~kind (ty : Type.ty) : bool =
@@ -1276,21 +1344,42 @@ and frame_instance
     | `Free -> free_ty synth.target_ty
     | `Copy -> copy_ty synth.target_ty
   in
+  let args = frame_template_args synth in
   let frame =
     match synth.plan with
     | Sealed_frame { frame; _ } -> frame
     | _ -> raise_s [%message "Implicit_synth: not a sealed frame's plan"]
   in
-  match frame_template program ~viewpoint frame fn_kind with
-  | None ->
+  match
+    frame_template program ~viewpoint ~arity:(List.length args) frame fn_kind
+  with
+  | `Failed ->
     (* Its seal failed, as reported. *)
     mk_expr ~loc fn_ty (Error [])
-  | Some template ->
-    (match
-       specialize program ~viewpoint ~loc ~template (frame_template_args synth)
-     with
+  | `Not_ready ->
+    ignore
+      (Program_env.report program (frame_not_ready ~loc)
+       : Error_sink.Reported.t);
+    mk_expr ~loc fn_ty (Error [])
+  | `Interface declared ->
+    mk_expr ~loc fn_ty (Var (Bound (Toplevel (resolve_toplevel declared)), []))
+  | `Template (template, matched) ->
+    (match specialize program ~viewpoint ~loc ~template args with
      | Ok spec ->
-       mk_expr ~loc fn_ty (Var (Bound (Toplevel (resolve_toplevel spec)), []))
+       (* Used as any toplevel is once its seal is matched; before (a use in the
+          recursive component that defines it), checked at the end, so as not to
+          match the seal of values not inferred yet. *)
+       let ident =
+         if matched
+         then resolve_toplevel spec
+         else (
+           Program_env.demand_emission_dep
+             program
+             ~viewpoint
+             (Specialization (Typed.Toplevel_ident.name spec.ident));
+           spec.ident)
+       in
+       mk_expr ~loc fn_ty (Var (Bound (Toplevel ident), []))
      | Error error ->
        raise_s
          [%message
@@ -1298,7 +1387,14 @@ and frame_instance
              (error : Typecheck_error.t)])
 ;;
 
-let materialize_static program ~viewpoint ~loc ~materialize_sub ~specialize synth =
+let materialize_static
+  program
+  ~viewpoint
+  ~loc
+  ~materialize_sub
+  ~specialize
+  synth
+  =
   let self_refs = Int.Table.create () in
   let self_mods = Int.Table.create () in
   materialize_static_in

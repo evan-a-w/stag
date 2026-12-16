@@ -661,9 +661,8 @@ and unify_structure state ~ty1 ~ty2 =
     else
       Error (Type_mismatch (ty1, ty2, Args_length_mismatch (length1, length2)))
   in
-  (* Distinct structures may be equal as the current viewpoint sees them: a
-     type the seal of a module it is in hides is what that module defines it
-     as. *)
+  (* Distinct structures may be equal as the current viewpoint sees them: a type
+     the seal of a module it is in hides is what that module defines it as. *)
   let or_seen_through error =
     let seen (ty : Type.ty) =
       match ty with

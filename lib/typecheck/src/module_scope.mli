@@ -489,7 +489,9 @@ end
 
 (** Visibility of the type [name] as seen from [t]: [Abstract] if a crossed seal
     declares it only abstract, [Hidden] if a crossed seal omits it entirely, or
-    [Transparent] if no crossed seal abstracts or hides it. *)
+    [Transparent] if no crossed seal abstracts or hides it, or if [t] can't
+    reach its module (a dependency's viewpoint on a dependent's type: the
+    dependency's code is checked as the dependent sees it, generically). *)
 val type_visibility : t -> Canonical_name.t -> Type_visibility.t
 
 (** If [name] refers to a type through a view that is seen as its target from

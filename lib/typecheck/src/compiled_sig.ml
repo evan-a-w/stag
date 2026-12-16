@@ -1242,7 +1242,8 @@ let substitute_paths ?frame_substitution fresh substitution t =
       ; path_hits = (fun _ -> true)
       ; con_hits = (fun _ -> true)
       ; rewrite_path = (fun path -> Module_path.substitute path substitution)
-      ; rewrite_frame_path = (fun path -> Module_path.substitute path frame_substitution)
+      ; rewrite_frame_path =
+          (fun path -> Module_path.substitute path frame_substitution)
       ; rewrite_con = (fun _ _ -> `Unchanged)
       ; unexpand_abbrev = Fn.const false
       }
@@ -1362,7 +1363,8 @@ let apply_result fresh ~(params : Param.t list) ~result ~args ~at =
 
 let apply fresh t ~args ~at =
   match t with
-  | Functor { params; result; _ } -> apply_result fresh ~params ~result ~args ~at
+  | Functor { params; result; _ } ->
+    apply_result fresh ~params ~result ~args ~at
   | Sig _ -> None
 ;;
 

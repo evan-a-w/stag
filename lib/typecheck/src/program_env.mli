@@ -248,7 +248,11 @@ type t = private
       enclosing module and the name ([match_frame_seal]). *)
   ; matched_seals : Module_path.Hash_set.t
   (** The modules whose seals are matched, or being matched. *)
-  ; mutable match_frame_seal : viewpoint:Module_scope.t -> Frame_id.t -> unit
+  ; mutable match_frame_seal :
+      viewpoint:Module_scope.t -> Frame_id.t -> [ `Ready | `Not_ready ]
+  ; frame_instances : Frames.Sealed.Instances.t Frame_id.Table.t
+  (** The [Frame_template] instances of sealed frames users free or copy, made
+      on their first use, maybe before their seal is matched. *)
   ; mutable evaluate_sig_splice :
       Module_scope.t
       -> Syntax.Expr.t
@@ -600,13 +604,20 @@ val ensure_module_implicits : t -> Module_scope.t -> unit
 
 val set_match_frame_seal
   :  t
-  -> (viewpoint:Module_scope.t -> Frame_id.t -> unit)
+  -> (viewpoint:Module_scope.t -> Frame_id.t -> [ `Ready | `Not_ready ])
   -> unit
 
 (** Matches the seal that seals [frame], if not yet matched: of the module it is
     of, or of the functor instance it is of. Its record ([Frames.find_sealed])
-    is then there, unless the seal failed. *)
-val match_frame_seal : t -> viewpoint:Module_scope.t -> Frame_id.t -> unit
+    is then there, unless the seal failed. [`Not_ready] if the module's values
+    are not all inferred yet (some are in the recursive component being
+    checked): matching it now would see types not yet generalised, so it is left
+    to its turn. *)
+val match_frame_seal
+  :  t
+  -> viewpoint:Module_scope.t
+  -> Frame_id.t
+  -> [ `Ready | `Not_ready ]
 
 (** Registers the callback that evaluates a signature splice [include .~e] at
     compile time. *)

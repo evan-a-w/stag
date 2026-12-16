@@ -29,7 +29,8 @@
   sealed_refs_modalities
   sealed_frame_interface
   sealed_frame_review
-  sealed_frame_review2)
+  sealed_frame_review2
+  sink_gaps)
  (deps
   %{bin:stag-build}
   %{bin:stag}

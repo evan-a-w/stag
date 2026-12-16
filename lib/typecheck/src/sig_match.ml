@@ -505,18 +505,7 @@ let check_value_type
             Frames.record_sealed
               program.frames
               id
-              { witness
-              ; owner = Module_scope.path owner.module_
-              ; instances =
-                  Frame_template.create
-                    program
-                    ~owner:owner.module_
-                    ~loc
-                    witness
-                    (match id with
-                     | Sealed { ability; _ } -> ability
-                     | Literal _ -> Opaque)
-              };
+              { witness; owner = Module_scope.path owner.module_ };
           check_frame_ability
             t
             owner
@@ -2566,7 +2555,8 @@ and match_sig_with_mismatched
                else
                  Compiled_sig.substitute_paths
                    ~frame_substitution:
-                     [ sub_self, Module_path.child frames_at (Name module_name) ]
+                     [ sub_self, Module_path.child frames_at (Name module_name)
+                     ]
                    t
                    [ sub_self, Module_scope.path sub_target ]
                    sub_sig

@@ -792,6 +792,12 @@ val add_slice : t -> Slice.t -> unit
     or exception. *)
 val set_found : t -> (Canonical_name.t -> unit) -> unit
 
+val fresh : t -> Fresh.t
+
+(** [declare_later t name declare]: the first lookup of [name] that misses runs
+    [declare] first, which declares it. *)
+val declare_later : t -> Canonical_name.t -> (unit -> unit) -> unit
+
 module Attribute : sig
   (** [within name f] runs [f], checking the declaration of type [name]. *)
   type t = { within : 'a. Canonical_name.t -> (unit -> 'a) -> 'a }

@@ -253,7 +253,9 @@ type t =
   ; mutable ensure_module_implicits : Module_scope.t -> unit
   ; seals_to_match : (Module_scope.t * string) Module_path.Table.t
   ; matched_seals : Module_path.Hash_set.t
-  ; mutable match_frame_seal : viewpoint:Module_scope.t -> Frame_id.t -> unit
+  ; mutable match_frame_seal :
+      viewpoint:Module_scope.t -> Frame_id.t -> [ `Ready | `Not_ready ]
+  ; frame_instances : Frames.Sealed.Instances.t Frame_id.Table.t
   ; mutable evaluate_sig_splice :
       Module_scope.t
       -> Syntax.Expr.t
@@ -850,7 +852,8 @@ let create
       ; ensure_module_implicits = (fun _ -> ())
       ; seals_to_match = Module_path.Table.create ()
       ; matched_seals = Module_path.Hash_set.create ()
-      ; match_frame_seal = (fun ~viewpoint:_ _ -> ())
+      ; match_frame_seal = (fun ~viewpoint:_ _ -> `Ready)
+      ; frame_instances = Frame_id.Table.create ()
       ; evaluate_sig_splice =
           (fun _ _ ~loc:_ ->
             raise_s [%message "Program_env.evaluate_sig_splice: unset"])
@@ -1195,7 +1198,6 @@ let ensure_module_implicits t scope =
 
 let set_match_frame_seal t f = t.match_frame_seal <- f
 let match_frame_seal t ~viewpoint frame = t.match_frame_seal ~viewpoint frame
-
 let set_evaluate_sig_splice t f = t.evaluate_sig_splice <- f
 
 let evaluate_sig_splice t module_ (expr : Syntax.Expr.t) ~loc =

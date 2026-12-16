@@ -3935,8 +3935,33 @@ and applies_type_parameterised
    specialised inline for local ones. *)
 and sealed_frame_instance t (scope : Scope.t) ~loc synth kind =
   let args = Implicit_synth.frame_template_args synth in
-  if not (List.exists args ~f:Implicit_resolve.Resolved.contains_local)
-  then
+  let fn_ty =
+    match kind with
+    | `Free -> Implicit_synth.free_ty synth.target_ty
+    | `Copy -> Implicit_synth.copy_ty synth.target_ty
+  in
+  let template =
+    match synth.plan with
+    | Sealed_frame { frame; _ } ->
+      Implicit_synth.frame_template
+        scope.program
+        ~viewpoint:scope.module_
+        ~arity:(List.length args)
+        frame
+        kind
+    | _ -> raise_s [%message "sealed_frame_instance: not a sealed frame"]
+  in
+  match template with
+  | `Failed ->
+    (* Its seal failed, as reported. *)
+    expr_node ~loc (Error []) fn_ty
+  | `Interface declared ->
+    (match toplevel_entry t scope declared ~loc with
+     | Ok (_ : Env.Entry.t) ->
+       expr_node ~loc (Var (Bound (Toplevel declared.ident), [])) fn_ty
+     | Error error -> expr_fail scope ~loc error)
+  | (`Not_ready | `Template _)
+    when not (List.exists args ~f:Implicit_resolve.Resolved.contains_local) ->
     Implicit_synth.frame_instance
       scope.program
       ~viewpoint:scope.module_
@@ -3955,51 +3980,34 @@ and sealed_frame_instance t (scope : Scope.t) ~loc synth kind =
         callee.ident)
       synth
       kind
-  else (
-    let template =
-      match synth.plan with
-      | Sealed_frame { frame; _ } ->
-        Implicit_synth.frame_template
-          scope.program
-          ~viewpoint:scope.module_
-          frame
-          kind
-      | _ -> None
-    in
-    match template with
-    | None ->
-      (* Its seal failed, as reported. *)
-      expr_node
-        ~loc
-        (Error [])
-        (match kind with
-         | `Free -> Implicit_synth.free_ty synth.target_ty
-         | `Copy -> Implicit_synth.copy_ty synth.target_ty)
-    | Some template ->
-      specialize_inline_expr
-        t
-        scope
-        ~at:(Mode_rules.Expected.fresh (Scope.modes scope))
-        ~loc
-        ~memo_id:(Some (Typed.Toplevel_ident.stamp template.ident))
-        ~name:(Typed.Toplevel_ident.name template.ident).name
-        ~nonrec_:false
-        ~def_module:template.module_
-        ~def_locals:(Env.create ())
-        ~def_local_modules:String.Map.empty
-        ~def_local_modules_by_path:Module_path.Map.empty
-        ~def_local_implicits:[]
-        ~def_row_args:Int.Map.empty
-        ~def_local_implicit_funs:String.Map.empty
-        ~functor_body_binding:""
-        ~functor_body_sites:None
-        ~implicit_params:template.implicit_params
-        ~args:(List.map (Toplevel_binding.args template) ~f:Source.Expr.binding)
-        ~annot:template.annot
-        ~mode_annot:template.mode
-        ~whole_annot:template.whole_annot
-        ~body:(Source.Expr.Syntax template.expr)
-        ~resolved_args:args)
+  | `Not_ready | `Template (_, false) ->
+    (* Inline, its code would match the seal now. *)
+    expr_fail scope ~loc (Implicit_synth.frame_not_ready ~loc)
+  | `Template (template, true) ->
+    specialize_inline_expr
+      t
+      scope
+      ~at:(Mode_rules.Expected.fresh (Scope.modes scope))
+      ~loc
+      ~memo_id:(Some (Typed.Toplevel_ident.stamp template.ident))
+      ~name:(Typed.Toplevel_ident.name template.ident).name
+      ~nonrec_:false
+      ~def_module:template.module_
+      ~def_locals:(Env.create ())
+      ~def_local_modules:String.Map.empty
+      ~def_local_modules_by_path:Module_path.Map.empty
+      ~def_local_implicits:[]
+      ~def_row_args:Int.Map.empty
+      ~def_local_implicit_funs:String.Map.empty
+      ~functor_body_binding:""
+      ~functor_body_sites:None
+      ~implicit_params:template.implicit_params
+      ~args:(List.map (Toplevel_binding.args template) ~f:Source.Expr.binding)
+      ~annot:template.annot
+      ~mode_annot:template.mode
+      ~whole_annot:template.whole_annot
+      ~body:(Source.Expr.Syntax template.expr)
+      ~resolved_args:args
 
 and materialize_resolved_as_local
   ?(self_entries = Int.Table.create ())
@@ -5184,9 +5192,7 @@ and specialize_inline_expr
               }
             in
             (* As a toplevel's body is checked from its module. *)
-            Type_env.with_viewpoint
-              spec_base.program.type_env
-              spec_module
+            Type_env.with_viewpoint spec_base.program.type_env spec_module
             @@ fun () ->
             let spec_scope =
               bind_specialised_implicits_into_scope
@@ -5700,8 +5706,8 @@ and instantiate_and_defer_implicit
                 node (Lit Unit) call_ty)
             else (
               let specialize_toplevel_call toplevel ~seals ~views ~name =
-                (* Through a seal, the specialisation's type and the call's
-                   are compared as the implementation sees them. *)
+                (* Through a seal, the specialisation's type and the call's are
+                   compared as the implementation sees them. *)
                 let viewpoint =
                   Option.some_if
                     (not (List.is_empty seals))
@@ -8212,12 +8218,7 @@ and coroutine_resume t (scope : Scope.t) ~loc ~content ~resume_ty =
     }
   in
   match
-    Implicit_specialize.resolve_at_site
-      scope
-      ~slot:(Parameter 0)
-      ~loc
-      ctx
-      ob
+    Implicit_specialize.resolve_at_site scope ~slot:(Parameter 0) ~loc ctx ob
   with
   | Error error -> expr_fail scope ~loc error, false
   | Ok resolved ->
@@ -9720,8 +9721,8 @@ let match_seal t (program : Program_env.t) module_ ~name =
 
 (* Matches the seal that seals [frame] ([Program_env.match_frame_seal]): of the
    module whose value it is a frame of, or, for a functor instance's value, of
-   the instance by the functor's result signature, as its own code (with its
-   own frames) implements it. *)
+   the instance by the functor's result signature, as its own code (with its own
+   frames) implements it. *)
 (* The signature the module at [path] is sealed by: its own, or, for a functor
    instance, its functor's result, or as an enclosing module's signature
    describes it. *)
@@ -9752,12 +9753,32 @@ and instance_signature t program ~viewpoint path =
      | Sig _ ->
        (* The functor's own seal, of its result: of its body's paths. *)
        Some
-         (Compiled_sig.substitute_paths t [ functor_path, path ] functor_sig))
+         (Compiled_sig.substitute_paths t [ functor_path, path ] functor_sig
+          |> Compiled_sig.instantiate_top t ~target:path))
   | Some (_, (Name _ | Struct_arg _)) | None -> None
 ;;
 
 let match_frame_seal t (program : Program_env.t) ~viewpoint (frame : Frame_id.t)
   =
+  (* Whether the values of the module at [path] are all inferred: a seal is
+     matched against their generalised types, not those of a recursive component
+     still being checked (which a use within it would see). *)
+  let values_inferred path =
+    Hashtbl.for_alli program.toplevels ~f:(fun ~key ~data ->
+      (not (Module_path.is_prefix key.Canonical_name.module_ ~prefix:path))
+      ||
+      match Lazy.is_val data with
+      | false -> false
+      | true ->
+        let toplevel = Lazy.force data in
+        (not toplevel.of_module_code)
+        || Toplevel_binding.is_specialization toplevel
+        || Hashtbl.mem program.synth_builders toplevel.ident
+        ||
+          (match toplevel.state with
+          | Done _ -> true
+          | Unchecked | In_progress _ -> false))
+  in
   let match_instance path =
     if Hash_set.strict_add program.matched_seals path
        |> Hash_set.Ok_or_duplicate.is_ok
@@ -9820,22 +9841,33 @@ let match_frame_seal t (program : Program_env.t) ~viewpoint (frame : Frame_id.t)
      first: an enclosing module's signature may seal its submodules'. *)
   let rec match_within (path : Module_path.t) =
     let found () = Option.is_some (Frames.find_sealed program.frames frame) in
-    (match Module_path.split_last path with
-     | Some (parent, _) -> match_within parent
-     | None -> ());
-    if not (found ())
-    then (
-      match Hashtbl.find program.seals_to_match path with
-      | Some (module_, name) -> match_seal t program module_ ~name
-      | None ->
-        (match Module_path.split_last path with
-         | Some (_, Apply _) -> match_instance path
-         | Some (parent, Name param) -> match_parameter path ~parent ~param
-         | Some (_, Struct_arg _) | None -> ()))
+    let ready =
+      match Module_path.split_last path with
+      | Some (parent, _) -> match_within parent
+      | None -> `Ready
+    in
+    match ready with
+    | `Not_ready -> `Not_ready
+    | `Ready when found () -> `Ready
+    | `Ready ->
+      (match Hashtbl.find program.seals_to_match path with
+       | Some (module_, name) ->
+         if values_inferred path
+         then (
+           match_seal t program module_ ~name;
+           `Ready)
+         else `Not_ready
+       | None ->
+         (match Module_path.split_last path with
+          | Some (_, Apply _) -> match_instance path
+          | Some (parent, Name param) -> match_parameter path ~parent ~param
+          | Some (_, Struct_arg _) | None -> ());
+         `Ready)
   in
   match frame with
-  | Literal _ -> ()
+  | Literal _ -> `Ready
   | Sealed { value; _ } -> match_within value.module_
+;;
 
 module Deferred = struct
   type t =
@@ -10177,8 +10209,7 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
     | Sealed_module (name, _, _) ->
       let sealed = Module_scope.enter module_ name.txt in
       if not (Module_scope.is_declared sealed)
-      then (
-        enqueue_seal module_ name.txt)
+      then enqueue_seal module_ name.txt
       else if Option.is_none
                 (failed_seal_in_ancestors program (Module_scope.path module_))
       then Module_scope.ensure_declared_populated sealed
@@ -10192,8 +10223,7 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
       Module_scope.ensure_view_populated (Module_scope.enter module_ name.txt);
       if Option.is_some mty then enqueue_seal module_ name.txt;
       Queue.enqueue views (module_, name.txt)
-    | Functor { name; result = Some _; _ } ->
-      enqueue_seal module_ name.txt
+    | Functor { name; result = Some _; _ } -> enqueue_seal module_ name.txt
     | Module_type (name, mty) ->
       let canon_name = Module_scope.canonical_name module_ name.txt in
       Program_env.with_muted
@@ -10749,7 +10779,9 @@ let rec check_unit
   Program_env.set_ensure_module_implicits
     program_env
     (ensure_module_implicits fresh program_env);
-  Program_env.set_match_frame_seal program_env (match_frame_seal fresh program_env);
+  Program_env.set_match_frame_seal
+    program_env
+    (match_frame_seal fresh program_env);
   Program_env.set_evaluate_sig_splice program_env (fun module_ expr ~loc ->
     Compile_time.evaluate_sig_splice
       ~check_expr:compile_time_check_expr

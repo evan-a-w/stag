@@ -375,6 +375,7 @@ type t =
   (** Variances of declarations, by declaration and viewpoint. *)
   ; mutable import : Module_path.t -> bool
   ; declare_on_demand : (unit -> unit) Module_path.Table.t
+  ; declare_later : (unit -> unit) Canonical_name.Table.t
   (** What declares the types of a signature being elaborated, by its path. *)
   ; mutable found : (Canonical_name.t -> unit) option
   ; mutable attribute : Attribute.t
@@ -445,6 +446,7 @@ let create_tables
   ; variances = Viewed_key.Table.create ()
   ; import = (fun _ -> false)
   ; declare_on_demand = Module_path.Table.create ()
+  ; declare_later = Canonical_name.Table.create ()
   ; found = None
   ; attribute = { within = (fun _ f -> f ()) }
   ; seal_lookup = (fun ~viewpoint:_ _ -> None)
@@ -725,16 +727,27 @@ let find t table name =
     | Some _ as found -> found
     | None ->
       let module_ = name.Canonical_name.module_ in
-      (match Hashtbl.find t.declare_on_demand module_ with
+      (match Hashtbl.find_and_remove t.declare_later name with
        | Some declare ->
          declare ();
          Hashtbl.find table name
-       | None -> if t.import module_ then Hashtbl.find table name else None)
+       | None ->
+         (match Hashtbl.find t.declare_on_demand module_ with
+          | Some declare ->
+            declare ();
+            Hashtbl.find table name
+          | None -> if t.import module_ then Hashtbl.find table name else None))
   in
   (match t.found, found with
    | Some on_found, Some _ -> on_found name
    | _ -> ());
   found
+;;
+
+let fresh t = t.fresh
+
+let declare_later t name declare =
+  Hashtbl.set t.declare_later ~key:name ~data:declare
 ;;
 
 let set_found t on_found = t.found <- Some on_found
@@ -3609,7 +3622,6 @@ let is_unsized_abstract t (name : Canonical_name.t) =
   | Some viewpoint ->
     (not (Module_path.mentions_self name.module_))
     && (not (Module_path.is_local name.module_))
-    && Option.is_some (Module_scope.at_path viewpoint name.module_)
     && Module_scope.Type_visibility.equal
          (Module_scope.type_visibility viewpoint name)
          Abstract_unsized
@@ -3636,7 +3648,6 @@ let is_abstract_from_viewpoint t (name : Canonical_name.t) =
   | Some viewpoint ->
     (not (Module_path.mentions_self name.module_))
     && (not (Module_path.is_local name.module_))
-    && Option.is_some (Module_scope.at_path viewpoint name.module_)
     && Module_scope.Type_visibility.is_abstract
          (Module_scope.type_visibility viewpoint name)
 ;;
@@ -4204,7 +4215,6 @@ let con t ~viewpoint name args =
   let unexpanded = Type.TCon (name, args) in
   let is_abstract () =
     (not (Module_path.mentions_self name.module_))
-    && Option.is_some (Module_scope.at_path viewpoint name.module_)
     && Module_scope.Type_visibility.is_abstract
          (Module_scope.type_visibility viewpoint name)
   in

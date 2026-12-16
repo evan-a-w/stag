@@ -4874,8 +4874,7 @@ let param_manifest t (module_ : module_) type_name =
    out through polymorphism); otherwise [Transparent]. *)
 let type_visibility
   t
-  ({ Canonical_name.module_; name = type_name } as canonical_name :
-    Canonical_name.t)
+  ({ Canonical_name.module_; name = type_name } : Canonical_name.t)
   : Type_visibility.t
   =
   if Module_path.mentions_self module_ || Module_path.is_local module_
@@ -4885,11 +4884,7 @@ let type_visibility
     | [] -> Transparent
     | _ :: _ ->
       (match module_at t module_ with
-       | None ->
-         raise_s
-           [%message
-             "Module_scope.type_visibility: unknown module"
-               (canonical_name : Canonical_name.t)]
+       | None -> Transparent
        | Some module_ ->
          let views = seal_views ~direct:true t module_ type_name in
          if List.is_empty views

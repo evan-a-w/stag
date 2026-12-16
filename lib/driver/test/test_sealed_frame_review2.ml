@@ -1,8 +1,8 @@
 open! Import
 
 (* Adversarial reproducers from an independent review of sealed [[_ : Copy]]
-   frames (frame templates, instance frames, placeholder instances) and of
-   [yield_from]'s held [Instance] slot. The expectations are the correct
+   frames (frame templates, instance frames, uses before the seal is matched)
+   and of the [Coroutine] instance [yield_from] resumes through. The expectations are the correct
    behaviour. *)
 
 let run source = File_check.check ~run:true source
@@ -357,8 +357,8 @@ let _ =
 ;;
 
 let%expect_test "a sealed frame copied in a toplevel splice, at compile time" =
-  (* The placeholder [$frame_N.instance] (a use before the seal is matched) is
-     called at compile time, before the seal is matched and its body built. *)
+  (* The frame's instance is used at compile time: its template, checked (and
+     the seal matched) as any toplevel the splice uses. *)
   run
     {|
 module H : sig
@@ -431,9 +431,8 @@ let _ =
 let%expect_test "yield_from of a local instance: a copied frame and the \
                  original each resume through it after the original's scope"
   =
-  (* The frame holds the instance ([Instance], shared by copies) and also the
-     local module it was made from (a closure, without [Copy]), which it no
-     longer needs once the instance is made. *)
+  (* The frame holds the local instance by reference (shared by copies, never
+     freed), not the local module it was made from. *)
   run
     {|
 type once = { v : string }
@@ -632,8 +631,7 @@ end
 let%expect_test "yield_from of a local instance closing over a local-mode \
                  value, the coroutine escaping"
   =
-  (* Rightly refused, but reported twice, the first error located in the
-     prelude's [coroutine_instance] (the package [yield_from] holds). *)
+  (* Rightly refused, once, at the user's code. *)
   run
     {|
 type once = { v : string }

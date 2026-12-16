@@ -1171,24 +1171,39 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
 ### Copying frames: remaining gaps
 
 - A frame sealed `[_ : Copy]` (or `[_ : Free]`) is copied by its exported
-  instance: a `Frame_template`, a toplevel the sealing module owns, made when
-  the seal is matched (`$frameN_copy {A_i : Copy} x`, over an alias of the
-  implementation's frame), and specialised for the instances of what the frame
-  is over at each use (`Implicit_synth.frame_instance`), inline for local ones.
-  Each functor instance gets its own (`Instance_frames`), with the functor's
-  paths substituted by the instance's. Uses never look into the implementation
-  beyond the template, so the result is the same checked against an interface
-  or whole. Uses checked before the seal is matched (the same file) go through
-  an indirection built once it is (`Program_env.pending_frame_instances`);
-  with a local instance (`let implicit module` closing over locals) the
-  template must already exist, so such a use is refused until the module
-  sealing the frame is checked first (eg. in an earlier file).
-- `yield_from` of a hand-written `Coroutine` makes its instance once
-  (`coroutine_instance`, a package) and holds it in the frame
-  (`Frame_decl.Held.Storage.Instance`): the frame's copies share it, and none
-  frees it, as with a static instance. It is held even when the instance is a
-  static path (one pointer), as the frame is planned before implicit arguments
-  settle.
+  instance: a `Frame_template`, a toplevel owned by the module whose
+  implementation gives the frame (`Frames.Sealed.owner`), made on first use
+  (`Program_env.frame_instances`), `$frameN_copy {A_i : Copy with type t =
+  'a_i} (x : $frameN['a..])`. Its type is the signature's; `$frameN` (an alias
+  of the implementation's frame) is declared lazily (`Type_env.declare_later`)
+  when the body is checked, which matches the seal. Each use specialises it for
+  the instances of what the frame is over (`Implicit_synth.frame_instance`),
+  inline for local ones. Seals are matched on demand
+  (`Program_env.match_frame_seal`): a sealing module, a functor instance
+  (`F(M)`, application by application, its parameters substituted), or a
+  functor parameter, once all of the module's values are inferred; a sealed
+  frame's id is always the user-visible path's (`Compiled_sig.instantiate_top_at`,
+  `frames_at`). A frame of a module known by its interface only
+  (`Interface_stub`) has declared instances of the signature's types, without
+  code (`Frame_template.create_interface`), so checking against an interface
+  agrees with checking the whole program.
+  Remaining gap: within the recursive component that defines the sealed frame,
+  before the module's values are all inferred, only static instances of a value
+  with its own toplevel work (the template is checked at the end); a local
+  instance there, or an alias-sealed module in the cycle, is refused
+  (`Implicit_synth.frame_not_ready`).
+- `yield_from` of a hand-written `Coroutine` resolves the instance where it is
+  written (`coroutine_resume`). A static instance is called directly (no slot);
+  a local one (`let implicit module`) is held by reference
+  (`Frame_decl.Held.Storage.Instance`, rooted at the local the instance is
+  bound to): copies of the frame share it and none frees it, which is sound as
+  packages and closures are GC-allocated.
+- A viewpoint that can't reach a module (a dependency's code specialised for a
+  dependent's types, `Type_env.with_viewpoint` at the dependency) sees its
+  types as transparent (`Module_scope.type_visibility`). The specialised code
+  is generic in those types, and the call is also checked in the user's scope,
+  but judging such types from the user's viewpoint instead (a viewpoint stack,
+  with caches keyed by it) would be the exact rule.
 - A partial application of a toplevel function held across a suspension makes
   the frame uncopyable: it is held as a closure, since its arity and whether
   it is a `let mut` are not known when the suspension plan is made. Partial

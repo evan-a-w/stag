@@ -551,13 +551,13 @@ let subtypes ?viewpoint ids t ~lower ~upper ~loc =
     t.program.type_env
     (Option.value viewpoint ~default:t.module_)
     (fun () ->
-    match Unify.sub_ty ids ~lower ~upper with
-    | Ok () -> true
-    | Error error ->
-      ignore
-        (report t (Typecheck_error.unification_error ~loc error)
-         : Error_sink.Reported.t);
-      false)
+       match Unify.sub_ty ids ~lower ~upper with
+       | Ok () -> true
+       | Error error ->
+         ignore
+           (report t (Typecheck_error.unification_error ~loc error)
+            : Error_sink.Reported.t);
+         false)
 ;;
 
 let elaborate_resolved ?(allow_implicit = false) t annot =

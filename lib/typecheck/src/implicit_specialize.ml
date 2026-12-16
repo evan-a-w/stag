@@ -196,7 +196,6 @@ and specialize_toplevel_static
       use spec_tl)
 ;;
 
-
 (* Enumerate syntax once, independently of bidirectional checking, retries and
    settlement order. Physical identity is local to this index only. *)
 let index_sites ?(parent = []) root =

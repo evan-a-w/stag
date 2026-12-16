@@ -11,7 +11,6 @@ module Sealed = struct
   type t =
     { witness : Frame_witness.t
     ; owner : Module_path.t
-    ; instances : Instances.t option
     }
 end
 
@@ -61,9 +60,7 @@ let find_sealed t id = Hashtbl.find t.sealed id
 let sealed t = Hashtbl.to_alist t.sealed
 
 let expand_sealed t ~id frame args =
-  let%map.Option { Sealed.witness; owner = _; instances = _ } =
-    find_sealed t frame
-  in
+  let%map.Option { Sealed.witness; owner = _ } = find_sealed t frame in
   Frame_witness.instantiate witness ~id args
 ;;
 

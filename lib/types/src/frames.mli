@@ -55,13 +55,11 @@ module Sealed : sig
       }
   end
 
-  (** What a sealed frame stands for, the module whose implementation gives it,
-      and, if its signature lets users free (or copy) it, its instances, made in
-      [owner]. *)
+  (** What a sealed frame stands for, and the module whose implementation gives
+      it. *)
   type t =
     { witness : Frame_witness.t
     ; owner : Module_path.t
-    ; instances : Instances.t option
     }
 end
 

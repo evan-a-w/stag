@@ -786,8 +786,13 @@ module Expr = struct
         }
     | Yield inner -> Yield (sub inner)
     | Yield_from
-        { child; child_is_ptr = _; arg; local_instance = _; resume = _; yield_ty = _ }
-      -> Yield_from (sub child, sub arg)
+        { child
+        ; child_is_ptr = _
+        ; arg
+        ; local_instance = _
+        ; resume = _
+        ; yield_ty = _
+        } -> Yield_from (sub child, sub arg)
     | Expect expected -> Expect expected
     | Type ty -> Type ty
     | Coroutine_frame { op; _ } ->

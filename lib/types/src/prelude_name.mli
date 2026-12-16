@@ -20,8 +20,8 @@ val box : Canonical_name.t
 val call : Canonical_name.t
 val resume : Canonical_name.t
 
-(** The module type of an implicit a [yield_from] of a user coroutine resumes
-    it through. *)
+(** The module type of an implicit a [yield_from] of a user coroutine resumes it
+    through. *)
 val coroutine : Canonical_name.t
 
 val call_read_only : Canonical_name.t

@@ -64,8 +64,8 @@ library by its interface only:
   5
   M free
 
-The functor's result resealed in the dependent (`module R : S = F (M)`) raises
-"the instance of a sealed frame was not built" in both modes:
+The functor's result resealed in the dependent (`module R : S = F (M)`), in
+both modes:
 
   $ cat > gen/gen.stagi <<'X'
   > module G : sig
@@ -94,3 +94,29 @@ The functor's result resealed in the dependent (`module R : S = F (M)`) raises
   M copy
   5
   M free
+
+A frame of a plain (non-functor) module known by its interface only is copied
+through the instance its interface declares, checked without its code:
+
+  $ cat > gen/g.stag <<'X'
+  > let make (n : int) = fun (_ : unit) => (yield 0; n)
+  > X
+  $ cat > gen/gen.stagi <<'X'
+  > module G : sig
+  >   val make : int -> (unit =[int]=> int)[_ : Copy]
+  > end
+  > X
+  $ cat > bin/main.stag <<'X'
+  > let main =
+  >   let mut a = Gen.G.make 4 in
+  >   let _ = a () in
+  >   let mut b = copy a in
+  >   (match b () with Return n -> print_endline (Int.to_string n) | Yield _ -> ());
+  >   free a;
+  >   free b
+  > X
+  $ stag-build build -explain
+  gen: checked
+  main: checked without gen/g.stag
+  $ stag-build exec main
+  4

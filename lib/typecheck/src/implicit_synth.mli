@@ -83,15 +83,28 @@ type self_val_lookup =
 type frame_instance_lookup =
   Implicit_resolve.Synthesized.t -> [ `Free | `Copy ] -> Typed.Expr.t
 
-(** The [Frame_template] function of the sealed frame of [frame] for [kind],
-    matching its seal first if it is not yet ([Program_env.match_frame_seal]):
-    [None] if the seal failed. *)
+(** The [Frame_template] function of the sealed frame [frame] for [kind], over
+    [arity] types, and whether its seal is matched: matching it first if not yet
+    ([Program_env.match_frame_seal]). Before its seal can be matched (used in
+    the recursive component that defines it), made from the value's own code, if
+    it has one. [`Interface] if its implementation is known by its interface
+    only ([Frame_template.create_interface]). [`Failed] if the seal failed, as
+    reported. *)
 val frame_template
   :  Program_env.t
   -> viewpoint:Module_scope.t
+  -> arity:int
   -> Frame_id.t
   -> [ `Free | `Copy ]
-  -> Toplevel_binding.t option
+  -> [ `Template of Toplevel_binding.t * bool
+     | `Interface of Toplevel_binding.t
+     | `Failed
+     | `Not_ready
+     ]
+
+(** The error for a sealed frame copied or freed where its instance cannot be
+    made yet. *)
+val frame_not_ready : loc:Loc.t -> Typecheck_error.t
 
 (** The instances of what the frame of a [Sealed_frame] plan is over, which its
     [Frame_template] takes. *)
@@ -101,8 +114,8 @@ val frame_template_args
 
 (** The function of the instance of the sealed frame of [synth] (a
     [Sealed_frame] plan) for instances known statically, used from [viewpoint]:
-    the specialisation of its [Frame_template], used through
-    [resolve_toplevel] (which checks it, as any use of a toplevel). *)
+    the specialisation of its [Frame_template], used through [resolve_toplevel]
+    (which checks it, as any use of a toplevel). *)
 val frame_instance
   :  Program_env.t
   -> viewpoint:Module_scope.t

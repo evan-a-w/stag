@@ -730,7 +730,8 @@ and yield_from
          is held by reference. *)
       let rec root (e : Typed.Expr.t) =
         match (Typed.Expr.unwrap e).desc with
-        | Var ((Bound (Local ident) | Persistent (Local ident)), _) -> Some ident
+        | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
+          Some ident
         | Package_get { pkg; _ } -> root pkg
         | _ -> None
       in
