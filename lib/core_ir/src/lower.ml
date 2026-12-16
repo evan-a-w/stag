@@ -960,7 +960,7 @@ let lower_intrinsic_saturated
        constant non-negative integer size"
   | Coroutine_resume ->
     Or_error.error_string
-      "coroutines are not supported by native compilation yet"
+      "Intrinsic.coroutine_resume must be applied to a frame and its argument"
 ;;
 
 let add_calling_conv_params b layout =
@@ -1008,6 +1008,7 @@ let make_simple_fn_ctx ~prog ~b ~ret_layout ~ret_out ~alloc_ret_dst : Fn_ctx.t =
   ; param_slots = [||]
   ; fn_region_slot = None
   ; inner_regions = ref []
+  ; machine_blocks = ref [||]
   ; ret_layout
   ; ret_out
   ; ret_dst_base
@@ -2449,6 +2450,32 @@ let lower_expr
             Builder.emit_void
               b
               (Clear_region_ptrs { first_word = base_word + first_word; count })))
+      | Machine { entry; blocks } ->
+        let targets =
+          Array.map blocks ~f:(fun _ -> fst (Builder.new_block b ()))
+        in
+        let join, _ = Builder.new_block b () in
+        let enclosing = !(ctx.machine_blocks) in
+        ctx.machine_blocks := targets;
+        let lower_part part =
+          let%map () = lower_expr ctx part ~tail:false ~dst_layout ~dst in
+          if not (Builder.is_terminated b)
+          then Builder.terminate b (Jump { target = join; args = [] })
+        in
+        let%map () =
+          let%bind () = lower_part entry in
+          Array.foldi blocks ~init:(Ok ()) ~f:(fun i acc block ->
+            let%bind () = acc in
+            Builder.switch_to b targets.(i);
+            lower_part block)
+        in
+        ctx.machine_blocks := enclosing;
+        Builder.switch_to b join
+      | Goto block ->
+        Builder.terminate
+          b
+          (Jump { target = !(ctx.machine_blocks).(block); args = [] });
+        Ok ()
       | Exclave inner ->
         (match !(ctx.inner_regions) with
          | mark_slot :: rest ->
@@ -3481,6 +3508,7 @@ let lower_user_fn
     ; param_slots = fn.params
     ; fn_region_slot
     ; inner_regions = ref []
+    ; machine_blocks = ref [||]
     ; ret_layout = fn.result_layout
     ; ret_out
     ; ret_dst_base
@@ -3793,6 +3821,7 @@ let lower_global_init
     ; param_slots = [||]
     ; fn_region_slot
     ; inner_regions = ref []
+    ; machine_blocks = ref [||]
     ; ret_layout = Eval_slot.unit_layout
     ; ret_out = None
     ; ret_dst_base = None_
@@ -3999,6 +4028,7 @@ let lower_extra_unit
     ; param_slots = [||]
     ; fn_region_slot
     ; inner_regions = ref []
+    ; machine_blocks = ref [||]
     ; ret_layout = Eval_slot.unit_layout
     ; ret_out = None
     ; ret_dst_base = None_
@@ -4142,6 +4172,10 @@ let collect_reachable_new
       go first;
       go second
     | Region { body; _ } | Exclave body -> go body
+    | Machine { entry; blocks } ->
+      go entry;
+      Array.iter blocks ~f:go
+    | Goto _ -> ()
     | Match { scrutinee; cases; exception_cases; _ } ->
       go scrutinee;
       let rec scan_pat (p : Compiled.Pattern.t) =

@@ -38,7 +38,7 @@ let seal_val fresh type_env ~viewpoint ~value ~wildcards ty =
 
 module Abstract_types = struct
   type t =
-    { witnesses : Sealed_frames.Witness.t option Canonical_name.Table.t
+    { witnesses : Frame_witness.t option Canonical_name.Table.t
     ; reported : Canonical_name.Hash_set.t
     }
 
@@ -109,7 +109,11 @@ let open_abstract_types fresh ~rank ~abstract_types ty =
       ~rewrite_con:(fun ~expanding:_ name args ->
         match Hashtbl.find abstract_types.witnesses name, ty_args args with
         | Some (Some witness), Some args ->
-          `Replace (Sealed_frames.Witness.instantiate witness fresh args)
+          `Replace
+            (Frame_witness.instantiate
+               witness
+               ~id:(fun () -> Fresh.id fresh)
+               args)
         | Some None, Some args ->
           let var = Type.TVar (Fresh.var fresh ~rank) in
           Queue.enqueue abstracts { Opened.Abstract.name; args; var };
@@ -182,11 +186,11 @@ let witness fresh ~params definition =
         Type.Var.create (Fresh.id fresh) Generic)
     in
     Some
-      { Sealed_frames.Witness.params = params'
+      { Frame_witness.params = params'
       ; definition =
-          Sealed_frames.Witness.instantiate
+          Frame_witness.instantiate
             { params; definition }
-            fresh
+            ~id:(fun () -> Fresh.id fresh)
             (List.map params' ~f:(fun var -> Type.TVar var))
       }
 ;;
@@ -226,8 +230,8 @@ let is_itself (frame : Opened.Frame.t) ~params =
 
 module Found = struct
   type t =
-    { frames : (Frame_id.t * Sealed_frames.Witness.t) list
-    ; abstract_types : (Canonical_name.t * Sealed_frames.Witness.t) list
+    { frames : (Frame_id.t * Frame_witness.t) list
+    ; abstract_types : (Canonical_name.t * Frame_witness.t) list
     }
 end
 
@@ -262,7 +266,11 @@ let abstract_type_witnesses fresh (opened : Opened.t) =
         Unify.unify_ty
           fresh
           ~ty1:var
-          ~ty2:(Sealed_frames.Witness.instantiate witness fresh args)
+          ~ty2:
+            (Frame_witness.instantiate
+               witness
+               ~id:(fun () -> Fresh.id fresh)
+               args)
         |> Result.map ~f:(fun () -> found)
         |> Result.map_error ~f:(fun (_ : Unification_error.t) -> not_found)
       | None ->

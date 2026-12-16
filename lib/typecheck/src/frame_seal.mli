@@ -29,7 +29,7 @@ module Abstract_types : sig
   val add : t -> Canonical_name.t -> unit
 
   (** [name] is inferred to be [witness] (over its parameters). *)
-  val infer : t -> Canonical_name.t -> Sealed_frames.Witness.t -> unit
+  val infer : t -> Canonical_name.t -> Frame_witness.t -> unit
 
   (** [name] could not be inferred, and that was reported. *)
   val reported : t -> Canonical_name.t -> unit
@@ -62,9 +62,9 @@ val open_
 
 module Found : sig
   type t =
-    { frames : (Frame_id.t * Sealed_frames.Witness.t) list
+    { frames : (Frame_id.t * Frame_witness.t) list
     (** Each sealed frame the implementation gives one, other than itself. *)
-    ; abstract_types : (Canonical_name.t * Sealed_frames.Witness.t) list
+    ; abstract_types : (Canonical_name.t * Frame_witness.t) list
     }
 end
 

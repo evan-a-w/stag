@@ -16,6 +16,10 @@ module Ident_info : sig
     ; mode : Mode.Var.t option
     (** What it is bound at, if bound by a local binder: as its type's mode
         variables, generic where it is generalised. *)
+    ; polymorphic : bool
+    (** Its binder is a [let] generalising variables of its type: its uses are
+        instances. Decided as the [let] is generalised, as variables of an
+        enclosing [let] generalised later are generic in [ty] too. *)
     }
   [@@deriving sexp_of]
 end
@@ -699,6 +703,11 @@ module Expr : sig
           ; unboxed_closure : bool
           (** [fun p =>> e]: [body] is the value each resume yields. *)
           ; body : 'e
+          ; reached : Ident.t list
+          (** The locals of its context it refers to only through the
+              polymorphic locals it captures (as their bodies do, at any depth):
+              its frame holds them, as their instances in it are made apart from
+              where it is. *)
           }
       (** [fun p => e], of type [TCoroutine], its frame [TFrame (Literal id)]:
           an unboxed value holding what [body] captures. *)

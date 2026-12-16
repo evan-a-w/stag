@@ -242,6 +242,9 @@ module Step_result = struct
   type t =
     | Done
     | Tail_call
+    | Goto of int
+    (** Continue at this block of the enclosing [Machine]: only of what is in
+        tail position of one ([Compiled.machine]). *)
 end
 
 module Tail_scratch = struct
@@ -359,7 +362,7 @@ let create_with_config ?gc_config ~stamps () =
   let state = Runtime_state.create ?gc_config () in
   let pending_exn = Runtime_state.alloc_global state Slot.ptr_layout in
   let tail_owner = Runtime_state.alloc_global state Slot.ptr_layout in
-  let lower = Lower.create () in
+  let lower = Lower.create ~stamps () in
   Runtime_state.set_fn_owner state (Lower.fn_owner lower);
   { state
   ; lower
@@ -409,6 +412,7 @@ let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
 let set_viewpoint_seal t seal = Lower.set_viewpoint_seal t.lower seal
 let set_fresh_type_id t f = Lower.set_fresh_type_id t.lower f
+let set_frames t frames = Lower.set_frames t.lower frames
 
 let add_type_decl t ~name ~decl =
   Lower.add_type_decl t.lower ~name ~decl;
@@ -1653,6 +1657,14 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
       ~f:(fun () ->
         ignore (eval_expr t frame body ~tail:false ~dst : Step_result.t));
     Done
+  | Machine { entry; blocks } ->
+    let rec run expr : Step_result.t =
+      match eval_expr t frame expr ~tail:false ~dst with
+      | Goto block -> run blocks.(block)
+      | (Done | Tail_call) as result -> result
+    in
+    run entry
+  | Goto block -> Goto block
   | Exclave inner ->
     let rt = Runtime_state.rt t.state in
     let frame =
@@ -2596,6 +2608,10 @@ and call_fn t ~loc (init_fn : Compiled.Fn.t) ~env_owner ~init_params ~dst =
       in
       match eval_expr t frame fn.body ~tail:true ~dst with
       | Done -> ()
+      | Goto block ->
+        raise_s
+          [%message
+            "Runtime_eval: a Goto outside any Machine" (block : int) fn.name]
       | Tail_call ->
         let scratch = t.tail_scratch in
         let next_fn = Option.value_exn scratch.next_fn in
@@ -3249,5 +3265,9 @@ let check_run_code t code ~ty ~level =
 let stamps t = t.stamps
 
 let add_embedded t ~owner ~name ~ty =
-  Typed.Ident.fresh ~owner t.stamps name ~info:{ ty; level = 0; mode = None }
+  Typed.Ident.fresh
+    ~owner
+    t.stamps
+    name
+    ~info:{ ty; level = 0; mode = None; polymorphic = false }
 ;;

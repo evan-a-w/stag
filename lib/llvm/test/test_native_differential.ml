@@ -3286,7 +3286,7 @@ let%expect_test "native parity: runtime shutdown/re-init resets counters, \
   let captured_x_template =
     let x =
       Typed.Ident.fresh
-        ~info:{ ty = Type.string; level = 0; mode = None }
+        ~info:{ ty = Type.string; level = 0; mode = None; polymorphic = false }
         (Stamp_counter.create ())
         "x"
     in

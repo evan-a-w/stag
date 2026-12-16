@@ -64,9 +64,14 @@ module Yield_target : sig
     | Coroutine of Coroutine_ctx.t
     | Behind_function of Loc.t
     (** Within a [->] function (at [Loc.t]) within a coroutine. *)
+    | Behind_region of Typecheck_error.Region_kind.t * Loc.t
+    (** Within a [region_] or [exclave_] (at [Loc.t]) within a coroutine. *)
 
   (** Entering a [->] function at [loc]. *)
   val enter_function : t -> loc:Loc.t -> t
+
+  (** Entering a [region_] or [exclave_] at [loc]. *)
+  val enter_region : t -> Typecheck_error.Region_kind.t -> loc:Loc.t -> t
 end
 
 module Local_spec_key : sig

@@ -97,6 +97,7 @@ type t =
   ; blocks : Block.t array
   ; captures : Typed.Ident.t list
   ; suspensions : Suspension.t list
+  ; shared_cells : Typed.Ident.Set.t
   }
 [@@deriving sexp_of]
 
@@ -105,14 +106,13 @@ let unboxed_closure t = t.unboxed_closure
 let start t = t.start
 let block t id = t.blocks.(id)
 let blocks t = Array.to_list t.blocks
+let is_shared_cell t ident = Set.mem t.shared_cells ident
 
-let exprs t =
-  Array.to_list t.blocks
-  |> List.concat_map ~f:(fun (block : Block.t) ->
-    List.concat_map block.stmts ~f:Stmt.exprs
-    @ Terminator.exprs block.terminator)
+let block_exprs (block : Block.t) =
+  List.concat_map block.stmts ~f:Stmt.exprs @ Terminator.exprs block.terminator
 ;;
 
+let exprs t = Array.to_list t.blocks |> List.concat_map ~f:block_exprs
 let captures t = t.captures
 let suspensions t = t.suspensions
 
@@ -191,7 +191,7 @@ module Builder = struct
 
   let fresh t ~name ~ty ~mode =
     Typed.Ident.fresh
-      ~info:{ Typed.Ident_info.ty; level = t.level; mode }
+      ~info:{ Typed.Ident_info.ty; level = t.level; mode; polymorphic = false }
       t.stamps
       name
   ;;
@@ -775,13 +775,73 @@ and split_match
     None)
 ;;
 
-let uses (e : Typed.Expr.t) =
-  Captures.free_locals ~bound:Typed.Ident.Set.empty ~in_scope:(fun _ -> true) e
+let is_polymorphic ident =
+  match Typed.Ident.find_info ident with
+  | Some info -> info.polymorphic
+  | None -> false
+;;
+
+let definition_reaches ~ident ~args body =
+  Captures.run_time_free_locals
+    ~bound:(Typed.Ident.Set.of_list (ident :: args))
+    ~in_scope:(fun _ -> true)
+    body
+;;
+
+(* [idents], and what the polymorphic locals among them reach, at any depth. *)
+let close_over_reaches idents ~reaches =
+  let seen = Typed.Ident.Hash_set.create () in
+  let order = Queue.create () in
+  let rec visit ident =
+    if not (Hash_set.mem seen ident)
+    then (
+      Hash_set.add seen ident;
+      Queue.enqueue order ident;
+      if is_polymorphic ident
+      then List.iter (Option.value (reaches ident) ~default:[]) ~f:visit)
+  in
+  List.iter idents ~f:visit;
+  Queue.to_list order
+;;
+
+let reached ~captures ~reaches =
+  let captured = Typed.Ident.Set.of_list captures in
+  close_over_reaches captures ~reaches
+  |> List.filter ~f:(fun ident -> not (Set.mem captured ident))
+;;
+
+(* A polymorphic local's instances are made where it is used, so a use of it
+   uses what its definition refers to. *)
+let uses ~reaches (e : Typed.Expr.t) =
+  Captures.run_time_free_locals
+    ~bound:Typed.Ident.Set.empty
+    ~in_scope:(fun _ -> true)
+    e
+  |> close_over_reaches ~reaches
   |> Typed.Ident.Set.of_list
+;;
+
+(* The polymorphic locals [blocks] bind, by what their definitions refer to. *)
+let block_reaches (blocks : Block.t array) =
+  let reaches = Typed.Ident.Table.create () in
+  Array.iter blocks ~f:(fun (block : Block.t) ->
+    List.iter block.stmts ~f:(function
+      | Stmt.Let { ident; value } when is_polymorphic ident ->
+        Hashtbl.set
+          reaches
+          ~key:ident
+          ~data:
+            (Captures.run_time_free_locals
+               ~bound:Typed.Ident.Set.empty
+               ~in_scope:(fun _ -> true)
+               value)
+      | Let _ | Let_mut _ | Drop _ -> ()));
+  Hashtbl.find reaches
 ;;
 
 (* What is live on entry to each block, but for what entering it binds. *)
 let liveness (blocks : Block.t array) =
+  let uses = uses ~reaches:(block_reaches blocks) in
   let entry_binds =
     Array.map blocks ~f:(fun (block : Block.t) -> block.params)
   in
@@ -863,7 +923,44 @@ let binding_order (blocks : Block.t array) =
   order
 ;;
 
-let create ~id ~(arg : Typed.Pattern.t) ~body ~unboxed_closure ~stamps ~level =
+(* The cells of the body's [let mut]s that something nested in it refers to,
+   which it keeps for itself: a closure, a coroutine literal or a quote. *)
+let shared_cells blocks =
+  let cells =
+    Array.fold
+      blocks
+      ~init:Typed.Ident.Set.empty
+      ~f:(fun acc (block : Block.t) ->
+        List.fold block.stmts ~init:acc ~f:(fun acc -> function
+          | Stmt.Let_mut { ident; _ } -> Set.add acc ident
+          | Let _ | Drop _ -> acc))
+  in
+  let shared = Typed.Ident.Hash_set.create () in
+  let rec walk (e : Typed.Expr.t) =
+    let nested (e : Typed.Expr.t) =
+      Hash_set.iter (Typed.Expr.locals e) ~f:(fun ident ->
+        if Set.mem cells ident then Hash_set.add shared ident)
+    in
+    match e.desc with
+    | Fun _ | Coroutine _ | Quote _ -> nested e
+    | Let { args = _ :: _; body; in_; _ } ->
+      nested body;
+      walk in_
+    | _ -> Typed.Expr.iter_children e ~f:(fun _ child -> walk child)
+  in
+  Array.iter blocks ~f:(fun block -> List.iter (block_exprs block) ~f:walk);
+  Typed.Ident.Set.of_hash_set shared
+;;
+
+let create
+  ~id
+  ~(arg : Typed.Pattern.t)
+  ~body
+  ~reached
+  ~unboxed_closure
+  ~stamps
+  ~level
+  =
   let ctx =
     { Ctx.handlers = []
     ; fns = Typed.Ident.Map.empty
@@ -910,10 +1007,11 @@ let create ~id ~(arg : Typed.Pattern.t) ~body ~unboxed_closure ~stamps ~level =
       })
   in
   let captures =
-    Captures.free_locals
+    Captures.run_time_free_locals
       ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents arg))
       ~in_scope:(fun _ -> true)
       body
+    @ reached
   in
   let captured = Typed.Ident.Set.of_list captures in
   let live_in = liveness blocks in
@@ -949,6 +1047,7 @@ let create ~id ~(arg : Typed.Pattern.t) ~body ~unboxed_closure ~stamps ~level =
   ; blocks
   ; captures
   ; suspensions
+  ; shared_cells = shared_cells blocks
   }
 ;;
 

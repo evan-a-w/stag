@@ -84,7 +84,7 @@ let is_indirection name =
    what another frame it holds by value holds. [within] are the frames being
    looked into: one held again within itself is infinite too, but is reported at
    its own literal. *)
-let holds_frame type_env fresh ~frames ~sealed ~id ty =
+let holds_frame type_env fresh ~frames ~id ty =
   let rec go ~within ~seen (ty : Type.ty) =
     let ty = Type.canonical_ty ty in
     if List.mem seen ty ~equal:phys_equal
@@ -99,7 +99,7 @@ let holds_frame type_env fresh ~frames ~sealed ~id ty =
         else if List.mem within literal ~equal:Coroutine_id.equal
         then false
         else (
-          match Hashtbl.find frames literal with
+          match Frames.find_literal frames literal with
           | None -> List.exists args ~f:go
           | Some info ->
             (match Coroutine_frame_info.held_at info fresh ~args with
@@ -108,7 +108,7 @@ let holds_frame type_env fresh ~frames ~sealed ~id ty =
                  go_in ~within:(literal :: within) ty)
              | None -> false))
       | TFrame { id = Sealed _; args } ->
-        (match Sealed_frames.resolve sealed fresh ty with
+        (match Frames.resolve frames ~id:(fun () -> Fresh.id fresh) ty with
          | TFrame { id = Sealed _; _ } -> List.exists args ~f:go
          | resolved -> go resolved)
       | TCoroutine { frame; _ } -> go frame
@@ -138,7 +138,7 @@ let holds_frame type_env fresh ~frames ~sealed ~id ty =
   go_in ~within:[ id ] ty
 ;;
 
-let check type_env fresh ~frames ~sealed ({ plan; _ } : Pending.t) ~report =
+let check type_env fresh ~frames ({ plan; _ } : Pending.t) ~report =
   let id = Suspension_plan.coroutine_id plan in
   let reported = Typed.Ident.Hash_set.create () in
   List.iter (Suspension_plan.suspensions plan) ~f:(fun suspension ->
@@ -146,7 +146,7 @@ let check type_env fresh ~frames ~sealed ({ plan; _ } : Pending.t) ~report =
       match Typed.Ident.find_info ident with
       | Some info
         when (not (Hash_set.mem reported ident))
-             && holds_frame type_env fresh ~frames ~sealed ~id info.ty ->
+             && holds_frame type_env fresh ~frames ~id info.ty ->
         Hash_set.add reported ident;
         report
           (Typecheck_error.create
@@ -156,7 +156,7 @@ let check type_env fresh ~frames ~sealed ({ plan; _ } : Pending.t) ~report =
       | Some _ | None -> ()))
 ;;
 
-let finish type_env fresh ~frames ~sealed pending ~report =
+let finish type_env fresh ~frames pending ~report =
   List.iter pending ~f:(close fresh);
-  List.iter pending ~f:(check type_env fresh ~frames ~sealed ~report)
+  List.iter pending ~f:(check type_env fresh ~frames ~report)
 ;;

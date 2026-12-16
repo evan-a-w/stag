@@ -63,3 +63,6 @@ module Timings = Stag_common.Timings
 module Decl_ref = Stag_syntax.Decl_ref
 module Traverse = Stag_syntax.Traverse
 module Type_table = Stag_types.Type_table
+module Frames = Stag_types.Frames
+module Frame_decl = Stag_types.Frame_decl
+module Frame_witness = Stag_types.Frame_witness

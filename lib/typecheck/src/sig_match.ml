@@ -446,7 +446,7 @@ let check_value_type
       match Frame_seal.witnesses t opened with
       | Ok { frames; abstract_types = inferred } ->
         List.iter frames ~f:(fun (id, witness) ->
-          Sealed_frames.record program.sealed_frames id witness);
+          Frames.record_sealed program.frames id witness);
         List.iter inferred ~f:(fun (type_name, witness) ->
           Frame_seal.Abstract_types.infer abstract_types type_name witness;
           on_inferred type_name witness)
@@ -2244,7 +2244,12 @@ and match_sig_with_mismatched
       in
       let defined =
         { decl with
-          kind = Alias (Sealed_frames.Witness.instantiate witness t params)
+          kind =
+            Alias
+              (Frame_witness.instantiate
+                 witness
+                 ~id:(fun () -> Fresh.id t)
+                 params)
         }
       in
       Type_env.declare_compiled_type program.type_env target ~loc defined;

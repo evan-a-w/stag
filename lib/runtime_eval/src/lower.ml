@@ -288,7 +288,7 @@ module Local_uses = struct
     ?(sub_captures = [])
     ~params
     ~self
-    (body : Typed.Expr.t)
+    (bodies : Typed.Expr.t list)
     : t
     =
     let flags = Typed.Ident.Table.create () in
@@ -456,6 +456,13 @@ module Local_uses = struct
           Hashtbl.set bind_depth ~key:arg ~data:child_depth);
         let bound = List.fold args ~init:bound ~f:Set.add in
         scan ~bound ~subst_ident ~closure_depth:child_depth body
+      | Coroutine { arg; body; _ } ->
+        let child_depth = closure_depth + 1 in
+        let args = Typed.Pattern.idents arg in
+        List.iter args ~f:(fun arg ->
+          Hashtbl.set bind_depth ~key:arg ~data:child_depth);
+        let bound = List.fold args ~init:bound ~f:Set.add in
+        scan ~bound ~subst_ident ~closure_depth:child_depth body
       | Let { ident; args = _ :: _ as args; body; in_; _ } ->
         Hashtbl.set bind_depth ~key:ident ~data:closure_depth;
         let bound_with_ident = Set.add bound ident in
@@ -480,7 +487,9 @@ module Local_uses = struct
     List.iter init_list ~f:(fun id -> Hashtbl.set bind_depth ~key:id ~data:0);
     let init_bound = Typed.Ident.Set.of_list init_list in
     let init_subst = compose_sub_captures Typed.Ident.Map.empty sub_captures in
-    scan ~bound:init_bound ~subst_ident:init_subst ~closure_depth:0 body;
+    List.iter
+      bodies
+      ~f:(scan ~bound:init_bound ~subst_ident:init_subst ~closure_depth:0);
     if not (List.is_empty sub_captures)
     then collect_sub_leaves ~subst_ident:Typed.Ident.Map.empty sub_captures;
     { flags; captured_order = Queue.to_list captured_order; addressed_captures }
@@ -503,6 +512,22 @@ module Frame_ctx = struct
     }
 end
 
+(* Where a coroutine's frame was built: its resume is lowered in the same
+   instance, so that the two agree on what the frame holds. *)
+module Frame_instance = struct
+  type t =
+    { plan : Suspension_plan.t
+    ; decl : Frame_decl.t
+    ; site : Frame_ctx.t
+    ; statics : Binding.t Typed.Ident.Map.t
+    (** The literal's polymorphic captures, which the frame does not hold
+        ([static_binding]). *)
+    ; coroutine_ty : Type.ty
+    ; frame_layout : Layout.t
+    ; loc : Loc.t
+    }
+end
+
 (** What lowering added to the tables, so it can be removed: by a failed
     transaction, or once the run that owns it is freed. An entry is removed only
     while it is still the one added. *)
@@ -518,6 +543,7 @@ module Added = struct
         (Static_buf_key.t * Compiled.Static_buf_site.t) list
     ; mutable static_buf_sites : int
     (** Of a run: how many [Compiled.Static_buf_site.Run] it has numbered. *)
+    ; mutable coroutine_plans : (Coroutine_id.t * Typed.Expr.t) list
     }
 
   let create () =
@@ -528,6 +554,7 @@ module Added = struct
     ; persistent = []
     ; static_buf_memos = []
     ; static_buf_sites = 0
+    ; coroutine_plans = []
     }
   ;;
 end
@@ -577,9 +604,13 @@ type t =
   ; global_owners : Run_owner.t Compiled.Global_id.Table.t
   ; mutable viewpoint_seal : Viewpoint_seal.t option
   ; mutable fresh_type_id : unit -> int
+  ; stamps : Stamp_counter.t
+  ; coroutine_plans :
+      (Typed.Expr.t * Suspension_plan.t) list Coroutine_id.Table.t
+  (** By literal, each copy of it with binders of its own by its tree. *)
   }
 
-let create () =
+let create ~stamps () =
   { runtime_types = Runtime_types.create Runtime_types.Resolver.empty
   ; toplevels = Typed.Toplevel_ident.Table.create ()
   ; observes_memo = Observes_modes.Memo.create ()
@@ -607,6 +638,8 @@ let create () =
   ; global_owners = Compiled.Global_id.Table.create ()
   ; viewpoint_seal = None
   ; fresh_type_id = Type_layout_util.fresh_id
+  ; stamps
+  ; coroutine_plans = Coroutine_id.Table.create ()
   }
 ;;
 
@@ -614,6 +647,7 @@ let runtime_types t = t.runtime_types
 let set_viewpoint_seal t seal = t.viewpoint_seal <- Some seal
 let viewpoint_seal t = t.viewpoint_seal
 let set_fresh_type_id t f = t.fresh_type_id <- f
+let set_frames t frames = Runtime_types.set_frames t.runtime_types frames
 let fresh_type_id t = t.fresh_type_id
 
 let add_type_decl t ~name ~decl =
@@ -673,10 +707,20 @@ let set_global t id (g : Compiled.Global.t) =
   record t ~f:(fun added -> added.globals <- g :: added.globals)
 ;;
 
-let register_synthetic_persistent t ~name entry =
+let add_coroutine_plan t id expr plan =
+  Hashtbl.add_multi t.coroutine_plans ~key:id ~data:(expr, plan);
+  record t ~f:(fun added ->
+    added.coroutine_plans <- (id, expr) :: added.coroutine_plans)
+;;
+
+let synthetic_ident t ~name =
   let stamp = t.next_synthetic_stamp in
   t.next_synthetic_stamp <- stamp - 1;
-  let ident = Typed.Ident.create ~name ~stamp () in
+  Typed.Ident.create ~name ~stamp ()
+;;
+
+let register_synthetic_persistent t ~name entry =
+  let ident = synthetic_ident t ~name in
   Hashtbl.set t.persistent ~key:ident ~data:entry;
   record t ~f:(fun added ->
     added.persistent <- (ident, entry) :: added.persistent);
@@ -714,6 +758,14 @@ let remove_added t (added : Added.t) : Freed.t =
        : bool));
   List.iter added.persistent ~f:(fun (ident, data) ->
     ignore (remove_if_same t.persistent ident ~data ~equal:phys_equal : bool));
+  List.iter added.coroutine_plans ~f:(fun (id, expr) ->
+    Hashtbl.change t.coroutine_plans id ~f:(fun plans ->
+      match
+        List.filter (Option.value plans ~default:[]) ~f:(fun (e, _) ->
+          not (phys_equal e expr))
+      with
+      | [] -> None
+      | plans -> Some plans));
   let fns =
     List.filter added.fns ~f:(fun (fn : Compiled.Fn.t) ->
       let removed = remove_if_same t.fns fn.id ~data:fn ~equal:phys_equal in
@@ -732,6 +784,7 @@ let remove_added t (added : Added.t) : Freed.t =
   added.fns <- [];
   added.globals <- [];
   added.persistent <- [];
+  added.coroutine_plans <- [];
   { fns; globals }
 ;;
 
@@ -1875,6 +1928,171 @@ let observes_modes t ident ~body ~env ~captures =
          | Some (Value _) | None -> None))
 ;;
 
+let frames t = Runtime_types.frames t.runtime_types
+
+(* A concrete coroutine type's literal frame, sealed frames seen through: the
+   frame, by which a resume finds where its frame was built, and its literal. *)
+let literal_frame t (coroutine_ty : Type.ty) =
+  match
+    Frames.resolve_deep
+      (frames t)
+      ~id:(fresh_id t)
+      (Mono_type.Subst.expand_aliases
+         (resolver t)
+         ~fresh_id:(fresh_id t)
+         coroutine_ty)
+    |> Type.canonical_ty
+  with
+  | TCoroutine { frame; _ } ->
+    (match Type.canonical_ty frame with
+     | TFrame { id = Literal id; _ } as frame -> Ok (id, frame)
+     | frame ->
+       Or_error.error_s
+         [%message
+           "Lower: a coroutine whose frame is not known"
+             ~frame:(Type.to_string_hum frame : string)])
+  | ty ->
+    Or_error.error_s
+      [%message
+        "Lower: expected a coroutine" ~ty:(Type.to_string_hum ty : string)]
+;;
+
+let frame_decl t id =
+  match Frames.find_literal (frames t) id with
+  | Some decl -> Ok decl
+  | None ->
+    Or_error.error_s
+      [%message
+        "Lower: a coroutine literal's frame is not known" (id : Coroutine_id.t)]
+;;
+
+(* The case of the frame's union and the place in it of each held value [case]
+   stores, by its index into [decl.held]. *)
+(* A frame is [{ resume; state }] (see [Runtime_types.shape]): its resume's
+   closure first, so that a pointer to a frame of any type resumes it, then the
+   union of its states. *)
+let frame_resume_place frame_layout = Layout.place frame_layout [ Field 0 ]
+let frame_state_place frame_layout = Layout.place frame_layout [ Field 1 ]
+let frame_state_layout frame_layout = (frame_state_place frame_layout).layout
+
+let frame_discriminant state_layout =
+  match Layout.discriminant state_layout with
+  | Some discriminant -> Ok discriminant
+  | None ->
+    Or_error.error_s
+      [%message
+        "Lower: a frame's state is not a union" (state_layout : Layout.t)]
+;;
+
+(* The index of [case] in the frame's state union, and where in a state each
+   value it holds is, by its index in [decl.held]. *)
+let frame_case (decl : Frame_decl.t) frame_layout case =
+  let index =
+    Frame_decl.Case.index case ~suspensions:(List.length decl.layout.live)
+  in
+  let held =
+    List.Assoc.find_exn
+      (Frame_decl.cases decl)
+      case
+      ~equal:Frame_decl.Case.equal
+  in
+  ( index
+  , List.mapi held ~f:(fun j held ->
+      ( held
+      , Layout.place (frame_state_layout frame_layout) [ Case index; Field j ] ))
+  )
+;;
+
+let raise_exn (ctx : Frame_ctx.t) exn ~loc =
+  Compiled.Expr.Intrinsic_call
+    { intrinsic = Raise
+    ; args = [| exn |]
+    ; arg_slots = [| Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout |]
+    ; intrinsic_info = None
+    ; placement = Heap
+    ; loc
+    }
+;;
+
+let raise_prelude_exn ctx name ~loc =
+  let%map payload_layout =
+    Layout.of_shape (Shape.Struct { repr = Default; fields = [] })
+  in
+  raise_exn
+    ctx
+    (Compiled.Expr.Construct_exn
+       { name = Canonical_name.prelude [] name
+       ; payload_layout
+       ; args = [||]
+       ; arg_tys = [||]
+       })
+    ~loc
+;;
+
+let construct_case (ctx : Frame_ctx.t) union_layout ~case args =
+  Compiled.Expr.Construct
+    { case
+    ; write_plan = write_plan_opt union_layout ~case
+    ; args =
+        Array.of_list_map args ~f:(fun ((place : Layout.Place.t), value) ->
+          place, Frame_layout.Builder.alloc ctx.builder place.layout, value)
+    }
+;;
+
+let seq (ctx : Frame_ctx.t) first second =
+  Compiled.Expr.Seq
+    { first
+    ; first_slot = Frame_layout.Builder.alloc ctx.builder Slot.unit_layout
+    ; second
+    }
+;;
+
+(* Every binder of [plan]'s blocks, and its captures. *)
+let plan_binders plan =
+  let pattern_idents cases =
+    List.concat_map cases ~f:(fun (pattern, _) -> Typed.Pattern.idents pattern)
+  in
+  Suspension_plan.captures plan
+  @ List.concat_map
+      (Suspension_plan.blocks plan)
+      ~f:(fun (block : Suspension_plan.Block.t) ->
+        block.params
+        @ List.filter_map block.stmts ~f:(function
+          | Let { ident; _ } | Let_mut { ident; _ } -> Some ident
+          | Drop _ -> None)
+        @ (match block.terminator with
+           | Match { cases; _ } -> pattern_idents cases
+           | Return _ | Jump _ | Suspend _ -> [])
+        @ List.concat_map block.handlers ~f:(fun handler ->
+          pattern_idents handler.cases))
+;;
+
+(* The blocks of [plan] in depth-first preorder from its start, following
+   suspensions to where they resume: a block comes after every block that
+   dominates it, so after where what it uses is bound. *)
+let plan_block_order plan =
+  let seen = Int.Hash_set.create () in
+  let order = Queue.create () in
+  let rec visit id =
+    let index = Suspension_plan.Block_id.to_int id in
+    if not (Hash_set.mem seen index)
+    then (
+      Hash_set.add seen index;
+      let block = Suspension_plan.block plan id in
+      Queue.enqueue order block;
+      (match block.terminator with
+       | Return _ -> ()
+       | Jump { target; _ } -> visit target
+       | Suspend { resume; _ } -> visit resume
+       | Match { cases; _ } ->
+         List.iter cases ~f:(fun (_, target) -> visit target));
+      List.iter block.handlers ~f:(fun handler ->
+        List.iter handler.cases ~f:(fun (_, target) -> visit target)))
+  in
+  visit (Suspension_plan.start plan);
+  Queue.to_list order
+;;
+
 let rec specialize_toplevel_fn
   ?(default_poly = false)
   t
@@ -2097,7 +2315,7 @@ and specialize_toplevel_global_unowned
             ~env:Typed.Ident.Map.empty
             ~params:[]
             ~self:None
-            top.body
+            [ top.body ]
         in
         let ctx : Frame_ctx.t =
           { builder
@@ -2167,7 +2385,7 @@ and compile_fn_body
       (param, slot, ty, layout) :: acc)
     >>| List.rev
   in
-  let local_uses = Local_uses.analyze ~env ~params ~self:None body in
+  let local_uses = Local_uses.analyze ~env ~params ~self:None [ body ] in
   let%bind env, capture_vals =
     Map.to_alist env
     |> List.fold_result ~init:(env, []) ~f:(fun (env, acc) (ident, binding) ->
@@ -2383,7 +2601,7 @@ and specialize_generic_fn
   ~def_region_id
   ~instance_ty
   =
-  let uses = Local_uses.analyze ~env ~params ~self:(Some ident) body in
+  let uses = Local_uses.analyze ~env ~params ~self:(Some ident) [ body ] in
   let%bind env_layout, env_fields, captures, base_env =
     build_capture_env
       t
@@ -2443,7 +2661,7 @@ and specialize_captured_poly_fn
   in
   let sub_env = bind_sub_captures ~env sub_captures in
   let uses =
-    Local_uses.analyze ~env ~sub_captures ~params ~self:(Some self) body
+    Local_uses.analyze ~env ~sub_captures ~params ~self:(Some self) [ body ]
   in
   let%bind env_layout, env_fields, captures, base_env =
     build_capture_env
@@ -2902,7 +3120,7 @@ and specialize_persistent_poly_value
       bind_persistent_captures t ~captures ~env:Typed.Ident.Map.empty
     in
     let local_uses =
-      Local_uses.analyze ~env:child_env ~params:[] ~self:None body
+      Local_uses.analyze ~env:child_env ~params:[] ~self:None [ body ]
     in
     let pv_ctx : Frame_ctx.t =
       { builder
@@ -3101,7 +3319,7 @@ and inline_poly_value
       ~finally:(fun () -> set_evaluating false)
       ~f:(fun () ->
         let local_uses =
-          Local_uses.analyze ~env:value_env ~params:[] ~self:None body
+          Local_uses.analyze ~env:value_env ~params:[] ~self:None [ body ]
         in
         lower_expr
           t
@@ -3231,6 +3449,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               head.ty
           in
           Compiled.Expr.Lit (Syntax.Lit.Int (Int64.of_int bytes))
+        | Coroutine_resume, [ c; a ] -> lower_resume t ctx env ~c ~a ~tail ~loc
         | _, _ :: _ ->
           let arity = Intrinsic.arity intrinsic in
           let given = List.length args in
@@ -4313,14 +4532,26 @@ and lower_pattern
          })
 
 and lower_match_cases
-  t
-  (ctx : Frame_ctx.t)
-  env
-  ~scrutinee_ty
-  ~scrutinee_layout
-  ~tail
-  cases
+  : 'body.
+  ?bound:(Typed.Ident.t -> Binding.t option)
+  -> t
+  -> Frame_ctx.t
+  -> Binding.t Typed.Ident.Map.t
+  -> scrutinee_ty:Type.ty
+  -> scrutinee_layout:Layout.t
+  -> lower_body:
+       (Binding.t Typed.Ident.Map.t -> 'body -> Compiled.Expr.t Or_error.t)
+  -> (Typed.Pattern.t * 'body) list
+  -> Compiled.Match_case.t array Or_error.t
   =
+  fun ?(bound = fun _ -> None)
+    t
+    ctx
+    env
+    ~scrutinee_ty
+    ~scrutinee_layout
+    ~lower_body
+    cases ->
   List.fold_result cases ~init:[] ~f:(fun acc (pattern, body) ->
     (* Allocate one frame slot per distinct ident bound by [pattern] so both
        branches of an [Or] pattern share the same slots. *)
@@ -4331,7 +4562,11 @@ and lower_match_cases
         ~f:(fun acc ident ->
           let%bind info = Typed.Ident.info ident in
           let%map concrete_ty, layout = layout_of_ty t ctx.subst info.ty in
-          let slot = Frame_layout.Builder.alloc ctx.builder layout in
+          let slot =
+            match bound ident with
+            | Some (Local { slot; _ }) -> slot
+            | Some _ | None -> Frame_layout.Builder.alloc ctx.builder layout
+          in
           Map.set acc ~key:ident ~data:(slot, concrete_ty))
     in
     let%bind compiled_pat =
@@ -4352,7 +4587,10 @@ and lower_match_cases
           if Local_uses.is_addressed ctx.local_uses ident
           then (
             let cell_slot =
-              Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+              match bound ident with
+              | Some (Local { cell = Imm_cell cell_slot; _ }) -> cell_slot
+              | Some _ | None ->
+                Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
             in
             let value_slot =
               Frame_layout.Builder.alloc ctx.builder slot.layout
@@ -4373,7 +4611,7 @@ and lower_match_cases
             in
             arm_env, cells))
     in
-    let%map compiled_body = lower_expr t ctx arm_env body ~tail in
+    let%map compiled_body = lower_body arm_env body in
     let compiled_body =
       List.fold
         pat_cells
@@ -4777,42 +5015,957 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
     ; level = ctx.level
     }
 
-and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
-  : Compiled.Expr.t Or_error.t
+and coroutine_plan
+  t
+  (expr : Typed.Expr.t)
+  ~id
+  ~arg
+  ~body
+  ~reached
+  ~unboxed_closure
+  ~level
+  =
+  let plans = Hashtbl.find t.coroutine_plans id |> Option.value ~default:[] in
+  match List.find plans ~f:(fun (e, _) -> phys_equal e expr) with
+  | Some (_, plan) -> plan
+  | None ->
+    let plan =
+      Suspension_plan.create
+        ~id
+        ~arg
+        ~body
+        ~reached
+        ~unboxed_closure
+        ~stamps:t.stamps
+        ~level
+    in
+    add_coroutine_plan t id expr plan;
+    plan
+
+(* A polymorphic capture of a literal, as its resume binds it: what its
+   instances refer to is in the frame ([Typed.Expr.Desc.Coroutine]'s [reached]),
+   bound there by its own ident, not in what made the frame. Its instances are
+   the resume's own (a fresh [scope_id]): those of what made the frame are
+   compiled against where it held what they refer to. *)
+and static_binding t env ident ~loc : Binding.t Or_error.t =
+  match (Map.find env ident : Binding.t option) with
+  | Some (Generic_fn fn) ->
+    Ok (Binding.Generic_fn { fn with scope_id = alloc_scope_id t })
+  | Some (Captured_poly_fn fn) ->
+    Ok
+      (Captured_poly_fn
+         { fn with sub_captures = []; scope_id = alloc_scope_id t })
+  | Some (Captured_poly_value value) ->
+    Ok (Captured_poly_value { value with sub_captures = [] })
+  | Some
+      (( Generic_value _
+       | Persistent_value _
+       | Persistent_poly_fn _
+       | Persistent_poly_value _ ) as binding) -> Ok binding
+  | Some (Local _ | Capture _ | Known_fn _ | Self_fn _) ->
+    Or_error.error_s
+      [%message
+        "Lower: a coroutine's polymorphic capture is bound in what made its \
+         frame"
+          (ident : Typed.Ident.t)
+          (loc : Loc.t)]
+  | None ->
+    Or_error.error_s
+      [%message
+        "Lower: a coroutine captures a polymorphic local it cannot find"
+          (ident : Typed.Ident.t)
+          (loc : Loc.t)]
+
+(* The cell of the [let mut] [ident], as a pointer. *)
+and cell_ptr env ident ~loc =
+  match Map.find env ident with
+  | Some (Binding.Local { slot; cell = Mut_cell; _ }) ->
+    Ok (Compiled.Expr.Local slot)
+  | Some (Capture { place; cell = Mut_cell; _ }) ->
+    Ok (Compiled.Expr.Capture place)
+  | Some _ | None ->
+    Or_error.error_s
+      [%message
+        "Lower: a coroutine shares a cell it cannot find"
+          (ident : Typed.Ident.t)
+          (loc : Loc.t)]
+
+(* [fun p => e]: its frame at [Start], holding what it captures. *)
+and lower_coroutine
+  t
+  (ctx : Frame_ctx.t)
+  env
+  (expr : Typed.Expr.t)
+  ~id
+  ~arg
+  ~body
+  ~reached
+  ~unboxed_closure
+  =
+  let plan =
+    coroutine_plan
+      t
+      expr
+      ~id
+      ~arg
+      ~body
+      ~reached
+      ~unboxed_closure
+      ~level:ctx.level
+  in
+  let%bind coroutine_ty, frame_layout = layout_of_ty t ctx.subst expr.ty in
+  let%bind _, frame_ty = literal_frame t coroutine_ty in
+  let%bind decl = frame_decl t id in
+  let held = Array.of_list decl.held in
+  let%bind captures =
+    match List.zip (Suspension_plan.captures plan) decl.layout.captures with
+    | Ok captures -> Ok captures
+    | Unequal_lengths ->
+      Or_error.error_s
+        [%message
+          "Lower: a coroutine's captures do not fit its frame"
+            (id : Coroutine_id.t)]
+  in
+  let%bind statics =
+    List.filter_map captures ~f:(fun (ident, index) ->
+      match held.(index).storage with
+      | Static -> Some (ident, static_binding t env ident ~loc:expr.loc)
+      | Value | Cell -> None)
+    |> List.map ~f:(fun (ident, binding) ->
+      Or_error.map binding ~f:(fun binding -> ident, binding))
+    |> Or_error.all
+  in
+  let statics =
+    Typed.Ident.Map.of_alist_reduce statics ~f:(fun first _ -> first)
+  in
+  let case, fields = frame_case decl frame_layout Start in
+  let by_held =
+    Int.Table.of_alist_exn (List.map captures ~f:(fun (i, h) -> h, i))
+  in
+  let%bind args =
+    List.map fields ~f:(fun (index, place) ->
+      let ident = Hashtbl.find_exn by_held index in
+      let%map value =
+        match held.(index).storage with
+        | Cell -> cell_ptr env ident ~loc:expr.loc
+        | Value | Static ->
+          lower_expr
+            t
+            ctx
+            env
+            (Suspension_plan.var ident ~loc:expr.loc)
+            ~tail:false
+      in
+      place, value)
+    |> Or_error.all
+  in
+  let fn_id = alloc_fn_id t in
+  let%bind () =
+    compile_resume_fn
+      t
+      { Frame_instance.plan
+      ; decl
+      ; site = ctx
+      ; statics
+      ; coroutine_ty
+      ; frame_layout
+      ; loc = expr.loc
+      }
+      ~fn_id
+  in
+  (* The resume captures nothing, so one static closure serves every frame; but
+     a function of a run holds the run's owner, so its closures are made. *)
+  let%map resume =
+    match t.run_owner with
+    | Some _ ->
+      Ok
+        (Compiled.Expr.Make_closure
+           { fn = fn_id
+           ; placement = Heap
+           ; env_layout = Slot.unit_layout
+           ; captures = [||]
+           })
+    | None ->
+      let%map resume_ty =
+        match Frame_decl.Resume.closure coroutine_ty with
+        | Some ty -> Ok ty
+        | None ->
+          Or_error.error_s
+            [%message
+              "Lower: a coroutine literal not of a coroutine type"
+                ~ty:(Type.to_string_hum coroutine_ty : string)]
+      in
+      let resume = alloc_global_id t in
+      set_global
+        t
+        resume
+        { id = resume
+        ; name = "resume"
+        ; ident = synthetic_ident t ~name:"resume"
+        ; layout = Slot.ptr_layout
+        ; ty = resume_ty
+        ; kind = Function fn_id
+        };
+      Compiled.Expr.Global { id = resume; loc = expr.loc }
+  in
+  Compiled.Expr.Tuple
+    [| frame_resume_place frame_layout, resume
+     ; ( frame_state_place frame_layout
+       , construct_case ctx (frame_state_layout frame_layout) ~case args )
+    |]
+
+(* [Copy.copy] or [Free.free] of a frame: of each value it holds, in the order
+   it holds them, by [captures] and [live]'s instances. *)
+and lower_coroutine_frame
+  t
+  (ctx : Frame_ctx.t)
+  env
+  (expr : Typed.Expr.t)
+  ~(op : Typed.Frame_op.t)
+  ~(frame : Typed.Expr.t)
+  ~captures
+  ~live
+  =
+  let loc = expr.loc in
+  let%bind coroutine_ty, frame_layout = layout_of_ty t ctx.subst frame.ty in
+  let%bind id, _ = literal_frame t coroutine_ty in
+  let%bind decl = frame_decl t id in
+  let held = Array.of_list decl.held in
+  let instances = Int.Table.create () in
+  let state_layout = frame_state_layout frame_layout in
+  let resume_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+  let%bind () =
+    match
+      List.zip (decl.layout.captures :: decl.layout.live) (captures :: live)
+    with
+    | Unequal_lengths ->
+      Or_error.error_s
+        [%message
+          "Lower: a frame's instances do not fit it" (id : Coroutine_id.t)]
+    | Ok groups ->
+      List.fold_result groups ~init:() ~f:(fun () (indices, instances_of) ->
+        match List.zip indices instances_of with
+        | Unequal_lengths ->
+          Or_error.error_s
+            [%message
+              "Lower: a frame's instances do not fit it" (id : Coroutine_id.t)]
+        | Ok pairs ->
+          List.iter pairs ~f:(fun (index, instance) ->
+            Hashtbl.set instances ~key:index ~data:instance);
+          Ok ())
+  in
+  let%bind scrutinee = lower_expr t ctx env frame ~tail:false in
+  let scrutinee_slot = Frame_layout.Builder.alloc ctx.builder frame_layout in
+  let%bind discriminant = frame_discriminant state_layout in
+  let copied state =
+    Compiled.Expr.Tuple
+      [| frame_resume_place frame_layout, Local resume_slot
+       ; frame_state_place frame_layout, state
+      |]
+  in
+  let%bind cases =
+    List.map (Frame_decl.cases decl) ~f:(fun (case, _) ->
+      let index, fields = frame_case decl frame_layout case in
+      let fields =
+        List.map fields ~f:(fun (held_index, place) ->
+          held_index, place, Frame_layout.Builder.alloc ctx.builder place.layout)
+      in
+      let pattern =
+        Compiled.Pattern.Tuple
+          [| frame_resume_place frame_layout, Compiled.Pattern.Bind resume_slot
+           ; ( frame_state_place frame_layout
+             , Construct
+                 { discriminant
+                 ; case = index
+                 ; args =
+                     Array.of_list_map fields ~f:(fun (_, place, slot) ->
+                       place, Compiled.Pattern.Bind slot)
+                 } )
+          |]
+      in
+      let%map body =
+        match case with
+        | Running -> raise_prelude_exn ctx "Coroutine_running" ~loc
+        | Done ->
+          Ok
+            (match op with
+             | Copy -> copied (construct_case ctx state_layout ~case:index [])
+             | Free -> Compiled.Expr.Lit Unit)
+        | Start | Suspended _ ->
+          let%map ops =
+            List.map fields ~f:(fun (held_index, place, slot) ->
+              let (held : Frame_decl.Held.t) = held.(held_index) in
+              let%bind content_ty, content_layout =
+                match held.storage with
+                | Value | Static -> Ok (Type.unit, place.layout)
+                | Cell -> layout_of_ty t ctx.subst held.ty
+              in
+              let content =
+                match held.storage with
+                | Value | Static -> Compiled.Expr.Local slot
+                | Cell ->
+                  Deref
+                    { ptr = Local slot
+                    ; ptr_slot =
+                        Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+                    ; content_layout
+                    }
+              in
+              let%map applied =
+                match Hashtbl.find instances held_index |> Option.join with
+                | None -> Ok None
+                | Some instance ->
+                  let%map fn = lower_expr t ctx env instance ~tail:false in
+                  Some
+                    (Compiled.Expr.Call_indirect
+                       { fn
+                       ; fn_slot =
+                           Frame_layout.Builder.alloc
+                             ctx.builder
+                             Slot.ptr_layout
+                       ; arg = content
+                       ; arg_slot =
+                           Frame_layout.Builder.alloc ctx.builder content_layout
+                       ; tail = false
+                       ; loc
+                       })
+              in
+              match op, held.storage with
+              | Free, _ ->
+                Option.to_list applied, (place, Compiled.Expr.Local slot)
+              | Copy, (Value | Static) ->
+                ( []
+                , ( place
+                  , Option.value applied ~default:(Compiled.Expr.Local slot) ) )
+              | Copy, Cell ->
+                ( []
+                , ( place
+                  , Compiled.Expr.Ptr_make
+                      { value = Option.value applied ~default:content
+                      ; value_slot =
+                          Frame_layout.Builder.alloc ctx.builder content_layout
+                      ; content_layout
+                      ; content_ty
+                      ; placement = Heap
+                      } ) ))
+            |> Or_error.all
+          in
+          (match op with
+           | Free ->
+             List.fold_right
+               (List.concat_map ops ~f:fst)
+               ~init:(Compiled.Expr.Lit Unit)
+               ~f:(seq ctx)
+           | Copy ->
+             copied
+               (construct_case
+                  ctx
+                  state_layout
+                  ~case:index
+                  (List.map ops ~f:snd)))
+      in
+      { Compiled.Match_case.pattern; body })
+    |> Or_error.all
+  in
+  Ok
+    (Compiled.Expr.Match
+       { scrutinee
+       ; scrutinee_slot
+       ; scrutinee_ty = coroutine_ty
+       ; cases = Array.of_list cases
+       ; exception_cases = [||]
+       ; loc
+       })
+
+(* [Intrinsic.coroutine_resume c a]: a call of the resume [c]'s frame holds,
+   which is known even where the frame's type is not. *)
+and lower_resume t (ctx : Frame_ctx.t) env ~(c : Typed.Expr.t) ~a ~tail ~loc =
+  let%bind _, ptr_layout = layout_of_ty t ctx.subst c.ty in
+  let%bind _, input_layout = layout_of_ty t ctx.subst (TTuple [ c.ty; a.ty ]) in
+  let%bind frame = lower_expr t ctx env c ~tail:false in
+  let%map arg = lower_expr t ctx env a ~tail:false in
+  let alloc layout = Frame_layout.Builder.alloc ctx.builder layout in
+  let ptr_slot = alloc ptr_layout in
+  Compiled.Expr.Let
+    { slot = ptr_slot
+    ; body = frame
+    ; in_ =
+        Call_indirect
+          { fn =
+              Deref
+                { ptr = Local ptr_slot
+                ; ptr_slot = alloc Slot.ptr_layout
+                ; content_layout = Slot.ptr_layout
+                }
+          ; fn_slot = alloc Slot.ptr_layout
+          ; arg =
+              Tuple
+                [| Layout.place input_layout [ Field 0 ], Local ptr_slot
+                 ; Layout.place input_layout [ Field 1 ], arg
+                |]
+          ; arg_slot = alloc input_layout
+          ; tail
+          ; loc
+          }
+    }
+
+(* The resume of a frame: [(ptr[frame], arg) -> step[yield, ret]], running the
+   blocks of its plan from where the frame is to its next suspension or end.
+   Each binder of the plan has one binding, made where the block that binds it
+   is lowered: blocks are lowered after those that dominate them, and the
+   dispatch on the frame's state last, to restore the bindings it resumes. *)
+and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
+  let { Frame_instance.plan
+      ; decl
+      ; site
+      ; statics
+      ; coroutine_ty
+      ; frame_layout
+      ; loc
+      }
+    =
+    instance
+  in
+  let%bind arg_ty, yield_ty, ret_ty =
+    match Type.canonical_ty coroutine_ty with
+    | TCoroutine { arg; yield; ret; _ } -> Ok (arg, yield, ret)
+    | ty ->
+      Or_error.error_s
+        [%message
+          "Lower: expected a coroutine" ~ty:(Type.to_string_hum ty : string)]
+  in
+  let builder = Frame_layout.Builder.create ~with_owner:true () in
+  let owner_slot =
+    Option.map t.run_owner ~f:(fun _ ->
+      Frame_layout.Builder.alloc builder Slot.ptr_layout)
+  in
+  let input_ty = Frame_decl.Resume.input ~coroutine:coroutine_ty ~arg:arg_ty in
+  let%bind input_layout = layout_of_concrete_ty t input_ty in
+  let input_slot = Frame_layout.Builder.alloc builder input_layout in
+  let input_ptr = Layout.place input_layout [ Field 0 ] in
+  let input_arg = Layout.place input_layout [ Field 1 ] in
+  let frame_ptr = Frame_layout.Builder.alloc builder input_ptr.layout in
+  let arg_slot = Frame_layout.Builder.alloc builder input_arg.layout in
+  let step_ty = Frame_decl.Resume.step ~yield:yield_ty ~ret:ret_ty in
+  let%bind step_layout = layout_of_concrete_ty t step_ty in
+  let local_uses =
+    Local_uses.analyze
+      ~env:statics
+      ~params:(plan_binders plan)
+      ~self:None
+      (Suspension_plan.exprs plan)
+  in
+  let ctx : Frame_ctx.t =
+    { site with
+      builder
+    ; scope_id = alloc_scope_id t
+    ; region_id = alloc_region_id t
+    ; cross_region_inline = false
+    ; local_uses
+    }
+  in
+  let alloc layout = Frame_layout.Builder.alloc builder layout in
+  let held = Array.of_list decl.held in
+  let bindings = Typed.Ident.Table.create () in
+  let env () =
+    Hashtbl.fold bindings ~init:statics ~f:(fun ~key ~data env ->
+      Map.set env ~key ~data)
+  in
+  let record env =
+    Map.iteri env ~f:(fun ~key ~data ->
+      if not (Map.mem statics key)
+      then ignore (Hashtbl.add bindings ~key ~data : [ `Ok | `Duplicate ]))
+  in
+  (* A value bound outside any statement: a capture or a block's parameter. *)
+  let bind_value ident ~(storage : Frame_decl.Held.Storage.t) =
+    let%bind info = Typed.Ident.info ident in
+    let%map ty, layout = layout_of_ty t ctx.subst info.ty in
+    let binding : Binding.t =
+      match storage with
+      | Cell -> Local { slot = alloc Slot.ptr_layout; cell = Mut_cell; ty }
+      | Value | Static ->
+        let slot = alloc layout in
+        if Local_uses.is_addressed local_uses ident
+        then Local { slot; cell = Imm_cell (alloc Slot.ptr_layout); ty }
+        else Local { slot; cell = Value; ty }
+    in
+    Hashtbl.set bindings ~key:ident ~data:binding
+  in
+  let%bind captures =
+    match List.zip (Suspension_plan.captures plan) decl.layout.captures with
+    | Ok captures -> Ok captures
+    | Unequal_lengths ->
+      Or_error.error_s
+        [%message "Lower: a coroutine's captures do not fit its frame"]
+  in
+  let%bind () =
+    List.fold_result captures ~init:() ~f:(fun () (ident, index) ->
+      match held.(index).storage with
+      | Static -> Ok ()
+      | (Value | Cell) as storage -> bind_value ident ~storage)
+  in
+  let blocks = Suspension_plan.blocks plan in
+  let%bind () =
+    List.fold_result
+      blocks
+      ~init:()
+      ~f:(fun () (block : Suspension_plan.Block.t) ->
+        List.fold_result block.params ~init:() ~f:(fun () param ->
+          bind_value param ~storage:Value))
+  in
+  let held_ident = Int.Table.create () in
+  List.iter captures ~f:(fun (ident, index) ->
+    Hashtbl.set held_ident ~key:index ~data:ident);
+  let%bind () =
+    match List.zip (Suspension_plan.suspensions plan) decl.layout.live with
+    | Unequal_lengths ->
+      Or_error.error_s
+        [%message "Lower: a coroutine's suspensions do not fit its frame"]
+    | Ok pairs ->
+      List.fold_result
+        pairs
+        ~init:()
+        ~f:(fun () ((suspension : Suspension_plan.Suspension.t), indices) ->
+          match List.zip suspension.live indices with
+          | Unequal_lengths ->
+            Or_error.error_s
+              [%message
+                "Lower: a suspension's live values do not fit its frame"]
+          | Ok pairs ->
+            List.iter pairs ~f:(fun (ident, index) ->
+              Hashtbl.set held_ident ~key:index ~data:ident);
+            Ok ())
+  in
+  let held_storage =
+    Hashtbl.fold
+      held_ident
+      ~init:(Typed.Ident.Table.create ())
+      ~f:(fun ~key:index ~data:ident storage ->
+        Hashtbl.set storage ~key:ident ~data:held.(index).storage;
+        storage)
+  in
+  let state_layout = frame_state_layout frame_layout in
+  let store_frame value =
+    Compiled.Expr.Store
+      { ptr = Local frame_ptr
+      ; ptr_slot = alloc Slot.ptr_layout
+      ; place = frame_state_place frame_layout
+      ; value
+      ; value_slot = alloc state_layout
+      }
+  in
+  let store_empty case =
+    let index, _ = frame_case decl frame_layout case in
+    store_frame (construct_case ctx state_layout ~case:index [])
+  in
+  let step ~case value =
+    if case_is_stored step_layout ~case
+    then
+      construct_case
+        ctx
+        step_layout
+        ~case
+        [ Layout.place step_layout [ Case case; Field 0 ], value ]
+    else Compiled.Expr.Error loc
+  in
+  let binding_of env ident : Binding.t Or_error.t =
+    match Map.find env ident with
+    | Some binding -> Ok binding
+    | None ->
+      Or_error.error_s
+        [%message
+          "Lower: a coroutine's local is not bound where it is used"
+            (ident : Typed.Ident.t)]
+  in
+  (* What the frame holds of [held_index], read from where it is bound. *)
+  let save env held_index =
+    let ident = Hashtbl.find_exn held_ident held_index in
+    let%bind binding = binding_of env ident in
+    match binding, held.(held_index).storage with
+    | Local { slot; cell = Value | Imm_cell _; _ }, _
+    | Local { slot; cell = Mut_cell; _ }, Cell -> Ok (Compiled.Expr.Local slot)
+    | Local { slot; cell = Mut_cell; ty }, (Value | Static) ->
+      let%map content_layout = layout_of_concrete_ty t ty in
+      Compiled.Expr.Deref
+        { ptr = Local slot; ptr_slot = alloc Slot.ptr_layout; content_layout }
+    | (Known_fn _ | Self_fn _), _ ->
+      lower_expr t ctx env (Suspension_plan.var ident ~loc) ~tail:false
+    | _ ->
+      Or_error.error_s
+        [%message
+          "Lower: a coroutine's frame cannot hold a local"
+            (ident : Typed.Ident.t)]
+  in
+  (* The pattern binding what the frame holds of [held_index] back where it is
+     bound, and what remakes its cell, around what follows. *)
+  let restore env held_index (place : Layout.Place.t) =
+    let ident = Hashtbl.find_exn held_ident held_index in
+    let%bind binding = binding_of env ident in
+    let remake_cell ~slot ~value ~ty ~content_layout in_ =
+      Compiled.Expr.Let_mut_cell
+        { slot
+        ; value_slot = alloc content_layout
+        ; content_layout
+        ; content_ty = ty
+        ; placement = Region
+        ; body = value
+        ; in_
+        }
+    in
+    match binding, held.(held_index).storage with
+    | Local { slot; cell = Value; _ }, _
+    | Local { slot; cell = Mut_cell; _ }, Cell ->
+      Ok (Compiled.Pattern.Bind slot, Fn.id)
+    | Local { slot; cell = Imm_cell cell_slot; ty }, _ ->
+      Ok
+        ( Compiled.Pattern.Bind slot
+        , remake_cell
+            ~slot:cell_slot
+            ~value:(Local slot)
+            ~ty
+            ~content_layout:slot.layout )
+    | Local { slot; cell = Mut_cell; ty }, (Value | Static) ->
+      let value_slot = alloc place.layout in
+      Ok
+        ( Compiled.Pattern.Bind value_slot
+        , remake_cell
+            ~slot
+            ~value:(Local value_slot)
+            ~ty
+            ~content_layout:place.layout )
+    | (Known_fn { cell_slot = None; _ } | Self_fn _), _ ->
+      Ok (Compiled.Pattern.Any, Fn.id)
+    | _ ->
+      Or_error.error_s
+        [%message
+          "Lower: a coroutine's frame cannot hold a local"
+            (ident : Typed.Ident.t)]
+  in
+  let param_slots target =
+    let block = Suspension_plan.block plan target in
+    List.map block.params ~f:(fun param ->
+      match Hashtbl.find bindings param with
+      | Some (Local { slot; _ }) -> slot
+      | _ ->
+        raise_s
+          [%message
+            "Lower: a block parameter without a slot" (param : Typed.Ident.t)])
+  in
+  let goto target =
+    Compiled.Expr.Goto (Suspension_plan.Block_id.to_int target)
+  in
+  let jump_with target values =
+    List.fold_right
+      (List.zip_exn (param_slots target) values)
+      ~init:(goto target)
+      ~f:(fun (slot, value) in_ ->
+        seq
+          ctx
+          (Compiled.Expr.Assign_local
+             { slot; value; value_slot = alloc slot.layout })
+          in_)
+  in
+  let escape =
+    let exn_slot = alloc Slot.ptr_layout in
+    { Compiled.Match_case.pattern = Bind exn_slot
+    ; body = seq ctx (store_empty Done) (raise_exn ctx (Local exn_slot) ~loc)
+    }
+  in
+  (* A handler's cases are lowered in each block it protects, binding the same
+     slots: those its target blocks read. *)
+  let goto_cases env cases =
+    lower_match_cases
+      ~bound:(Hashtbl.find bindings)
+      t
+      ctx
+      env
+      ~lower_body:(fun env target ->
+        record env;
+        Ok (goto target))
+      cases
+  in
+  (* Runs [stmts], then [value] in [k]'s scope (its bindings recorded), under
+     [handlers]; then [after]. An exception no handler takes leaves the frame
+     [Done]. *)
+  let lower_block (block : Suspension_plan.Block.t) =
+    let env = env () in
+    let end_env = ref env in
+    let rec stmts env (rest : Suspension_plan.Stmt.t list) ~value =
+      match rest with
+      | [] ->
+        record env;
+        end_env := env;
+        value env
+      | Drop e :: rest ->
+        let%bind _, layout = layout_of_ty t ctx.subst e.ty in
+        let%bind first = lower_expr t ctx env e ~tail:false in
+        let%map second = stmts env rest ~value in
+        Compiled.Expr.Seq { first; first_slot = alloc layout; second }
+      | Let { ident; value = bound } :: rest ->
+        let let_ : Typed.Expr.t =
+          match bound.desc with
+          | Let { ident = f; in_ = { desc = Var (Bound (Local g), _); _ }; _ }
+            when Typed.Ident.equal f ident && Typed.Ident.equal g ident -> bound
+          | _ ->
+            { bound with
+              desc =
+                Let
+                  { ident
+                  ; args = []
+                  ; annots = []
+                  ; result_annot = None
+                  ; mode = None
+                  ; generalized = false
+                  ; yielding = false
+                  ; body = bound
+                  ; in_ = bound
+                  }
+            }
+        in
+        lower_let ~held:true t ctx env let_ ~k:(fun env ->
+          stmts env rest ~value)
+      | Let_mut { ident; value = body } :: rest ->
+        let addressed () =
+          Local_uses.is_addressed local_uses ident
+          || Local_uses.is_packed_mut local_uses ident
+        in
+        let region () =
+          Option.some_if
+            (addressed ())
+            (Lazy.from_val Compiled.Placement.Region)
+        in
+        (* A frame that holds it says whether it holds the cell or its value. *)
+        let%bind cell : Compiled.Placement.t Lazy.t option Or_error.t =
+          match Hashtbl.find held_storage ident with
+          | Some Cell -> Ok (Some (Lazy.from_val Compiled.Placement.Heap))
+          | Some Value -> Ok (region ())
+          | Some Static ->
+            Or_error.error_s
+              [%message
+                "Lower: a frame holds a [let mut] as polymorphic"
+                  (ident : Typed.Ident.t)]
+          | None ->
+            if Suspension_plan.is_shared_cell plan ident
+               || Local_uses.is_captured_in_closure local_uses ident
+            then Ok (Some (Lazy.from_val Compiled.Placement.Heap))
+            else Ok (region ())
+        in
+        lower_let_mut t ctx env ~ident ~body ~cell ~k:(fun env ->
+          stmts env rest ~value)
+    in
+    let protected ~(value_ty : Type.ty) ~value ~cases =
+      let%bind scrutinee_ty, scrutinee_layout =
+        layout_of_ty t ctx.subst value_ty
+      in
+      let%bind scrutinee = stmts env block.stmts ~value in
+      let scrutinee_slot = alloc scrutinee_layout in
+      let%bind cases = cases !end_env scrutinee_slot in
+      let%map handlers =
+        goto_cases
+          !end_env
+          ~scrutinee_ty:Type.exn
+          ~scrutinee_layout:Slot.ptr_layout
+          (List.concat_map block.handlers ~f:(fun handler -> handler.cases))
+      in
+      Compiled.Expr.Match
+        { scrutinee
+        ; scrutinee_slot
+        ; scrutinee_ty
+        ; cases
+        ; exception_cases = Array.append handlers [| escape |]
+        ; loc
+        }
+    in
+    let after body = Ok [| { Compiled.Match_case.pattern = Any; body } |] in
+    let%bind body =
+      match block.terminator with
+      | Return value ->
+        protected
+          ~value_ty:value.ty
+          ~value:(fun env -> lower_expr t ctx env value ~tail:false)
+          ~cases:(fun _ slot ->
+            after (seq ctx (store_empty Done) (step ~case:1 (Local slot))))
+      | Suspend { value; resume; loc = _ } ->
+        let suspension = Suspension_plan.suspension plan ~resume in
+        protected
+          ~value_ty:value.ty
+          ~value:(fun env -> lower_expr t ctx env value ~tail:false)
+          ~cases:(fun env slot ->
+            let case, fields =
+              frame_case decl frame_layout (Suspended suspension.index)
+            in
+            let%bind saved =
+              List.map fields ~f:(fun (held_index, place) ->
+                let%map value = save env held_index in
+                place, value)
+              |> Or_error.all
+            in
+            after
+              (seq
+                 ctx
+                 (store_frame (construct_case ctx state_layout ~case saved))
+                 (step ~case:0 (Local slot))))
+      | Match { scrutinee; cases } ->
+        protected
+          ~value_ty:scrutinee.ty
+          ~value:(fun env -> lower_expr t ctx env scrutinee ~tail:false)
+          ~cases:(fun env _ ->
+            let%bind _, scrutinee_layout =
+              layout_of_ty t ctx.subst scrutinee.ty
+            in
+            goto_cases env ~scrutinee_ty:scrutinee.ty ~scrutinee_layout cases)
+      | Jump { target; args } ->
+        let%bind temps =
+          List.map args ~f:(fun arg ->
+            let%map _, layout = layout_of_ty t ctx.subst arg.ty in
+            alloc layout)
+          |> Or_error.all
+        in
+        protected
+          ~value_ty:Type.unit
+          ~value:(fun env ->
+            let%map assigns =
+              List.map2_exn args temps ~f:(fun arg slot ->
+                let%map value = lower_expr t ctx env arg ~tail:false in
+                Compiled.Expr.Assign_local
+                  { slot; value; value_slot = alloc slot.layout })
+              |> Or_error.all
+            in
+            List.fold_right assigns ~init:(Compiled.Expr.Lit Unit) ~f:(seq ctx))
+          ~cases:(fun _ _ ->
+            after
+              (jump_with
+                 target
+                 (List.map temps ~f:(fun slot -> Compiled.Expr.Local slot))))
+    in
+    (* A parameter whose address is taken has its cell made anew on entry. *)
+    Ok
+      (List.fold_right block.params ~init:body ~f:(fun param in_ ->
+         match Hashtbl.find bindings param with
+         | Some (Local { slot; cell = Imm_cell cell_slot; ty }) ->
+           Compiled.Expr.Let_mut_cell
+             { slot = cell_slot
+             ; value_slot = alloc slot.layout
+             ; content_layout = slot.layout
+             ; content_ty = ty
+             ; placement = Region
+             ; body = Local slot
+             ; in_
+             }
+         | _ -> in_))
+  in
+  let compiled_blocks =
+    Array.create ~len:(List.length blocks) (Compiled.Expr.Error loc)
+  in
+  let%bind () =
+    List.fold_result (plan_block_order plan) ~init:() ~f:(fun () block ->
+      let%map body = lower_block block in
+      compiled_blocks.(Suspension_plan.Block_id.to_int block.id) <- body)
+  in
+  (* The dispatch on the frame's state, once every binding is made. *)
+  let env = env () in
+  let%bind discriminant = frame_discriminant state_layout in
+  let%bind dispatch =
+    List.map (Frame_decl.cases decl) ~f:(fun (case, _) ->
+      let index, fields = frame_case decl frame_layout case in
+      let%bind restored =
+        List.map fields ~f:(fun (held_index, place) ->
+          let%map pattern, wrap = restore env held_index place in
+          (place, pattern), wrap)
+        |> Or_error.all
+      in
+      let pattern =
+        Compiled.Pattern.Tuple
+          [| ( frame_state_place frame_layout
+             , Construct
+                 { discriminant
+                 ; case = index
+                 ; args = Array.of_list_map restored ~f:fst
+                 } )
+          |]
+      in
+      let resume target =
+        List.fold_right
+          (List.map restored ~f:snd)
+          ~init:
+            (seq
+               ctx
+               (store_empty Running)
+               (jump_with target [ Compiled.Expr.Local arg_slot ]))
+          ~f:(fun wrap in_ -> wrap in_)
+      in
+      let%map body =
+        match case with
+        | Start -> Ok (resume (Suspension_plan.start plan))
+        | Suspended i ->
+          Ok (resume (List.nth_exn (Suspension_plan.suspensions plan) i).resume)
+        | Done -> raise_prelude_exn ctx "Coroutine_done" ~loc
+        | Running -> raise_prelude_exn ctx "Coroutine_running" ~loc
+      in
+      { Compiled.Match_case.pattern; body })
+    |> Or_error.all
+  in
+  let dispatch =
+    Compiled.Expr.Match
+      { scrutinee =
+          Deref
+            { ptr = Local frame_ptr
+            ; ptr_slot = alloc Slot.ptr_layout
+            ; content_layout = frame_layout
+            }
+      ; scrutinee_slot = alloc frame_layout
+      ; scrutinee_ty = coroutine_ty
+      ; cases = Array.of_list dispatch
+      ; exception_cases = [||]
+      ; loc
+      }
+  in
+  let%bind body =
+    Compiled.machine
+      ~entry:
+        (Match
+           { scrutinee = Local input_slot
+           ; scrutinee_slot = alloc input_layout
+           ; scrutinee_ty = input_ty
+           ; cases =
+               [| { pattern =
+                      Tuple
+                        [| input_ptr, Bind frame_ptr
+                         ; input_arg, Bind arg_slot
+                        |]
+                  ; body = dispatch
+                  }
+               |]
+           ; exception_cases = [||]
+           ; loc
+           })
+      ~blocks:compiled_blocks
+  in
+  let fn : Compiled.Fn.t =
+    { id = fn_id
+    ; name = "resume"
+    ; params = [| input_slot |]
+    ; param_tys = [| input_ty |]
+    ; frame = Frame_layout.Builder.finalize builder
+    ; env_layout = Slot.unit_layout
+    ; env_fields = [||]
+    ; partials = partials_placements t ctx.subst ~arity:1 []
+    ; body
+    ; result_layout = step_layout
+    ; result_ty = step_ty
+    ; export = None
+    ; owner_slot
+    }
+  in
+  Ok (set_fn t fn_id fn)
+
+(* A [Let] binding: [k] lowers what is in its scope, given the bindings. *)
+(* With [held], of a coroutine's resume: a binding not polymorphic in its type
+   is made once, as the frame may hold it, rather than at each use's modes. *)
+and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
   =
   match expr.desc with
-  | Lit lit -> Ok (Compiled.Expr.Lit lit)
-  | Var (var_ref, _) -> lower_var t ctx env expr ~tail var_ref
-  | App _ -> lower_app t ctx env expr ~tail
-  | Annotated (inner, _) -> lower_expr t ctx env inner ~tail
-  | Settled_splice settled ->
-    lower_expr t ctx env (Typed.Expr.Settled_splice.settled_exn settled) ~tail
-  | In_viewpoint { viewpoint; sealed_ty = _; expr = inner } ->
-    lower_expr t { ctx with viewpoint = Some viewpoint } env inner ~tail
-  | Toplevel_splice { code = _; expansion } ->
-    lower_expr t ctx env expansion ~tail
-  | Marked (Stack, inner) -> lower_expr t ctx env inner ~tail
-  | Marked (Nontail, inner) -> lower_expr t ctx env inner ~tail:false
-  | Marked (Region, inner) ->
-    Frame_layout.Builder.align_to_word ctx.builder;
-    let first_word = Frame_layout.Builder.word_count ctx.builder in
-    let inner_ctx = { ctx with region_id = alloc_region_id t } in
-    let%map body = lower_expr t inner_ctx env inner ~tail:false in
-    Frame_layout.Builder.align_to_word ctx.builder;
-    let after_word = Frame_layout.Builder.word_count ctx.builder in
-    Compiled.Expr.Region
-      { body; clear_words = first_word, after_word - first_word }
-  | Marked (Exclave, inner) ->
-    let inner_ctx = { ctx with region_id = alloc_region_id t } in
-    let%map inner = lower_expr t inner_ctx env inner ~tail in
-    Compiled.Expr.Exclave inner
-  | Seq (first, second) ->
-    let%bind _, first_layout = layout_of_ty t ctx.subst first.ty in
-    let first_slot = Frame_layout.Builder.alloc ctx.builder first_layout in
-    let%bind first = lower_expr t ctx env first ~tail:false in
-    let%map second = lower_expr t ctx env second ~tail in
-    Compiled.Expr.Seq { first; first_slot; second }
-  | Let { ident; args = []; generalized; body; in_; _ } ->
+  | Let { ident; args = []; generalized; body; in_ = _; _ } ->
     let%bind info = Typed.Ident.info ident in
     let scheme = info.ty in
     let let_owner =
@@ -4822,6 +5975,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     in
     let needs_specialization =
       generalized
+      && (not (held && not info.polymorphic))
       && not
            (Mono_type.Subst.is_monomorphic
               ctx.subst
@@ -4844,7 +5998,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
                ; evaluating = false
                })
       in
-      lower_expr t ctx env' in_ ~tail)
+      k env')
     else (
       let%bind concrete_ty, layout = layout_of_ty t ctx.subst body.ty in
       let slot = Frame_layout.Builder.alloc ctx.builder layout in
@@ -4863,7 +6017,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
               (Binding.Local
                  { slot; cell = Imm_cell cell_slot; ty = concrete_ty })
         in
-        let%map in_ = lower_expr t ctx env' in_ ~tail in
+        let%map in_ = k env' in
         Compiled.Expr.Let_mut_cell
           { slot = cell_slot
           ; value_slot = slot
@@ -4880,9 +6034,9 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             ~key:ident
             ~data:(Binding.Local { slot; cell = Value; ty = concrete_ty })
         in
-        let%map in_ = lower_expr t ctx env' in_ ~tail in
+        let%map in_ = k env' in
         Compiled.Expr.Let { slot; body; in_ }))
-  | Let { ident; args = _ :: _ as args; generalized; body; in_; _ } ->
+  | Let { ident; args = _ :: _ as args; generalized; body; in_ = _; _ } ->
     let params, body = merged_params args body in
     let%bind info = Typed.Ident.info ident in
     let scheme = info.ty in
@@ -4893,6 +6047,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     in
     let needs_specialization =
       generalized
+      && (not (held && not info.polymorphic))
       && not
            (Mono_type.Subst.is_monomorphic
               ctx.subst
@@ -4919,10 +6074,10 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
                ; def_region_id = ctx.region_id
                })
       in
-      lower_expr t ctx env' in_ ~tail)
+      k env')
     else (
       let arity = List.length params in
-      let uses = Local_uses.analyze ~env ~params ~self:(Some ident) body in
+      let uses = Local_uses.analyze ~env ~params ~self:(Some ident) [ body ] in
       let%bind env_layout, env_fields, captures, child_env =
         build_capture_env
           t
@@ -4983,7 +6138,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
                 (Binding.Known_fn
                    { fn_id; arity; ty = fn_ty; cell_slot = Some cell_slot })
           in
-          let%map in_ = lower_expr t ctx env' in_ ~tail in
+          let%map in_ = k env' in
           let closure =
             Compiled.Expr.Make_closure
               { fn = fn_id
@@ -5009,7 +6164,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
               ~data:
                 (Binding.Known_fn { fn_id; arity; ty = fn_ty; cell_slot = None })
           in
-          lower_expr t ctx env' in_ ~tail)
+          k env')
       else (
         let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
         let closure =
@@ -5028,7 +6183,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
               ~data:
                 (Binding.Local { slot; cell = Imm_cell cell_slot; ty = fn_ty })
           in
-          let%map in_ = lower_expr t ctx env' in_ ~tail in
+          let%map in_ = k env' in
           Compiled.Expr.Let_mut_cell
             { slot = cell_slot
             ; value_slot = slot
@@ -5045,11 +6200,92 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
               ~key:ident
               ~data:(Binding.Local { slot; cell = Value; ty = fn_ty })
           in
-          let%map in_ = lower_expr t ctx env' in_ ~tail in
+          let%map in_ = k env' in
           Compiled.Expr.Let { slot; body = closure; in_ })))
+  | _ -> Or_error.error_s [%message "Lower: not a let" ~loc:(expr.loc : Loc.t)]
+
+(* A [let mut], held in a cell placed as [cell] says if it has one: [k] lowers
+   what is in its scope. *)
+and lower_let_mut
+  t
+  (ctx : Frame_ctx.t)
+  env
+  ~ident
+  ~(body : Typed.Expr.t)
+  ~(cell : Compiled.Placement.t Lazy.t option)
+  ~k
+  =
+  let%bind concrete_ty, content_layout = layout_of_ty t ctx.subst body.ty in
+  let%bind body = lower_expr t ctx env body ~tail:false in
+  match cell with
+  | Some placement ->
+    let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+    let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
+    let env' =
+      Map.set
+        env
+        ~key:ident
+        ~data:(Binding.Local { slot; cell = Mut_cell; ty = concrete_ty })
+    in
+    let%map in_ = k env' in
+    Compiled.Expr.Let_mut_cell
+      { slot
+      ; value_slot
+      ; content_layout
+      ; content_ty = concrete_ty
+      ; placement = force placement
+      ; body
+      ; in_
+      }
+  | None ->
+    let slot = Frame_layout.Builder.alloc ctx.builder content_layout in
+    let env' =
+      Map.set
+        env
+        ~key:ident
+        ~data:(Binding.Local { slot; cell = Value; ty = concrete_ty })
+    in
+    let%map in_ = k env' in
+    Compiled.Expr.Let_mut { slot; body; in_ }
+
+and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
+  : Compiled.Expr.t Or_error.t
+  =
+  match expr.desc with
+  | Lit lit -> Ok (Compiled.Expr.Lit lit)
+  | Var (var_ref, _) -> lower_var t ctx env expr ~tail var_ref
+  | App _ -> lower_app t ctx env expr ~tail
+  | Annotated (inner, _) -> lower_expr t ctx env inner ~tail
+  | Settled_splice settled ->
+    lower_expr t ctx env (Typed.Expr.Settled_splice.settled_exn settled) ~tail
+  | In_viewpoint { viewpoint; sealed_ty = _; expr = inner } ->
+    lower_expr t { ctx with viewpoint = Some viewpoint } env inner ~tail
+  | Toplevel_splice { code = _; expansion } ->
+    lower_expr t ctx env expansion ~tail
+  | Marked (Stack, inner) -> lower_expr t ctx env inner ~tail
+  | Marked (Nontail, inner) -> lower_expr t ctx env inner ~tail:false
+  | Marked (Region, inner) ->
+    Frame_layout.Builder.align_to_word ctx.builder;
+    let first_word = Frame_layout.Builder.word_count ctx.builder in
+    let inner_ctx = { ctx with region_id = alloc_region_id t } in
+    let%map body = lower_expr t inner_ctx env inner ~tail:false in
+    Frame_layout.Builder.align_to_word ctx.builder;
+    let after_word = Frame_layout.Builder.word_count ctx.builder in
+    Compiled.Expr.Region
+      { body; clear_words = first_word, after_word - first_word }
+  | Marked (Exclave, inner) ->
+    let inner_ctx = { ctx with region_id = alloc_region_id t } in
+    let%map inner = lower_expr t inner_ctx env inner ~tail in
+    Compiled.Expr.Exclave inner
+  | Seq (first, second) ->
+    let%bind _, first_layout = layout_of_ty t ctx.subst first.ty in
+    let first_slot = Frame_layout.Builder.alloc ctx.builder first_layout in
+    let%bind first = lower_expr t ctx env first ~tail:false in
+    let%map second = lower_expr t ctx env second ~tail in
+    Compiled.Expr.Seq { first; first_slot; second }
+  | Let { in_; _ } ->
+    lower_let t ctx env expr ~k:(fun env -> lower_expr t ctx env in_ ~tail)
   | Let_mut { ident; body; in_; _ } ->
-    let%bind concrete_ty, content_layout = layout_of_ty t ctx.subst body.ty in
-    let%bind body = lower_expr t ctx env body ~tail:false in
     let needs_cell =
       if Local_uses.is_captured_in_closure ctx.local_uses ident
          || Local_uses.is_addressed ctx.local_uses ident
@@ -5058,37 +6294,17 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       then not (is_single_tail_unsized_pack_mut ident in_)
       else false
     in
-    if needs_cell
-    then (
-      let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
-      let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
-      let placement = placement_of_made_in_ctx t ctx expr.made.made in
-      let env' =
-        Map.set
-          env
-          ~key:ident
-          ~data:(Binding.Local { slot; cell = Mut_cell; ty = concrete_ty })
-      in
-      let%map in_ = lower_expr t ctx env' in_ ~tail in
-      Compiled.Expr.Let_mut_cell
-        { slot
-        ; value_slot
-        ; content_layout
-        ; content_ty = concrete_ty
-        ; placement
-        ; body
-        ; in_
-        })
-    else (
-      let slot = Frame_layout.Builder.alloc ctx.builder content_layout in
-      let env' =
-        Map.set
-          env
-          ~key:ident
-          ~data:(Binding.Local { slot; cell = Value; ty = concrete_ty })
-      in
-      let%map in_ = lower_expr t ctx env' in_ ~tail in
-      Compiled.Expr.Let_mut { slot; body; in_ })
+    lower_let_mut
+      t
+      ctx
+      env
+      ~ident
+      ~body
+      ~cell:
+        (Option.some_if
+           needs_cell
+           (lazy (placement_of_made_in_ctx t ctx expr.made.made)))
+      ~k:(fun env -> lower_expr t ctx env in_ ~tail)
   | Addr place ->
     let%bind root, steps = place_path t ctx place in
     let%bind offset, root_layout_opt =
@@ -5252,7 +6468,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
          [%message "Lower: assigning non-variable" (var_ref : Typed.Var_ref.t)])
   | Fun { args; body; _ } ->
     let params, body = merged_params (Nonempty_list.to_list args) body in
-    let uses = Local_uses.analyze ~env ~params ~self:None body in
+    let uses = Local_uses.analyze ~env ~params ~self:None [ body ] in
     let%bind env_layout, env_fields, captures, child_env =
       build_capture_env
         t
@@ -5660,7 +6876,14 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     in
     let%bind compiled_scrutinee = lower_expr t ctx env scrutinee ~tail:false in
     let%bind compiled_cases =
-      lower_match_cases t ctx env ~scrutinee_ty ~scrutinee_layout ~tail cases
+      lower_match_cases
+        t
+        ctx
+        env
+        ~scrutinee_ty
+        ~scrutinee_layout
+        ~lower_body:(fun env body -> lower_expr t ctx env body ~tail)
+        cases
     in
     let%map compiled_exn_cases =
       lower_match_cases
@@ -5669,7 +6892,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         env
         ~scrutinee_ty:Type.exn
         ~scrutinee_layout:Slot.ptr_layout
-        ~tail
+        ~lower_body:(fun env body -> lower_expr t ctx env body ~tail)
         exception_cases
     in
     Compiled.Expr.Match
@@ -6084,10 +7307,14 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Expect expected -> Ok (Compiled.Expr.Expect expected)
   | External { symbol; signature; at_compile_time } ->
     Ok (Compiled.Expr.External_val { symbol; signature; at_compile_time })
-  | Coroutine _ | Yield _ | Yield_from _ | Coroutine_frame _ ->
+  | Coroutine { id; arg; body; unboxed_closure; reached; _ } ->
+    lower_coroutine t ctx env expr ~id ~arg ~body ~reached ~unboxed_closure
+  | Coroutine_frame { op; frame; captures; live } ->
+    lower_coroutine_frame t ctx env expr ~op ~frame ~captures ~live
+  | Yield _ | Yield_from _ ->
     Or_error.error_s
       [%message
-        "Lower: coroutines are not supported by the runtime evaluator yet"
+        "Lower: a yield outside its coroutine's suspension plan"
           ~loc:(expr.loc : Loc.t)]
   | Error _ | Splice _ -> Ok (Compiled.Expr.Error expr.loc)
 ;;
@@ -6193,7 +7420,7 @@ let compile_expr
             ~env
             ~params:(List.map bound_pairs ~f:(fun (ident, _, _) -> ident))
             ~self:None
-            expr
+            [ expr ]
         in
         let env, bound_cells =
           List.fold

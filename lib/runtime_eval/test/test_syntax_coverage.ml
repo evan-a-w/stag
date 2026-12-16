@@ -11,6 +11,7 @@ type with_x[{..'r}] = {`x : int; ..'r}
 type point = {x : int; y : M.t}
 type t
 type u_abs : unsized
+type behind['a : unsized] = Behind of ptr['a]
 type nonrec u = t
 type f = int -> bool * string
 type tags[{..'r}] = [`A of int | `B; ..'r]

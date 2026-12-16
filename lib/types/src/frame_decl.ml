@@ -1,0 +1,87 @@
+open! Import
+
+module Held = struct
+  module Storage = struct
+    type t =
+      | Value
+      | Cell
+      | Static
+    [@@deriving sexp_of, compare, equal]
+  end
+
+  type t =
+    { ty : Type.ty
+    ; storage : Storage.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Layout = struct
+  type t =
+    { captures : int list
+    ; live : int list list
+    }
+  [@@deriving sexp_of]
+end
+
+type t =
+  { args : Type.ty list
+  ; held : Held.t list
+  ; layout : Layout.t
+  }
+[@@deriving sexp_of]
+
+let same_shape a b =
+  List.length a.args = List.length b.args
+  && List.equal
+       Held.Storage.equal
+       (List.map a.held ~f:(fun (held : Held.t) -> held.storage))
+       (List.map b.held ~f:(fun (held : Held.t) -> held.storage))
+  && List.equal Int.equal a.layout.captures b.layout.captures
+  && List.equal (List.equal Int.equal) a.layout.live b.layout.live
+;;
+
+module Case = struct
+  type t =
+    | Start
+    | Suspended of int
+    | Done
+    | Running
+  [@@deriving sexp_of, compare, equal]
+
+  let index t ~suspensions =
+    match t with
+    | Start -> 0
+    | Suspended i -> i + 1
+    | Done -> suspensions + 1
+    | Running -> suspensions + 2
+  ;;
+end
+
+let cases { held; layout = { captures; live }; _ } =
+  let held = Array.of_list held in
+  let stored =
+    List.filter ~f:(fun index ->
+      match held.(index).storage with
+      | Value | Cell -> true
+      | Static -> false)
+  in
+  ((Case.Start, stored captures)
+   :: List.mapi live ~f:(fun i live ->
+     Case.Suspended i, stored (captures @ live)))
+  @ [ Done, []; Running, [] ]
+;;
+
+module Resume = struct
+  let input ~coroutine ~arg = Type.TTuple [ Type.ptr coroutine; arg ]
+  let step ~yield ~ret = Type.TCon (Prelude_name.step, [ ATy yield; ATy ret ])
+
+  let closure coroutine =
+    match Type.canonical_ty coroutine with
+    | TCoroutine { arg; yield; ret; _ } ->
+      Some
+        (Type.TArrow
+           (input ~coroutine ~arg, step ~yield ~ret, Arrow_modes.default))
+    | _ -> None
+  ;;
+end

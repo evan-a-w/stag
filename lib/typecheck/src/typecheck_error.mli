@@ -40,6 +40,16 @@ module Yield_kind : sig
   val keyword : t -> string
 end
 
+(** A [region_] or [exclave_], which a suspension may not be within. *)
+module Region_kind : sig
+  type t =
+    | Region
+    | Exclave
+  [@@deriving compare, equal, hash, sexp_of]
+
+  val keyword : t -> string
+end
+
 (** How a yielding local function is used other than by a direct call. *)
 module Yielding_misuse : sig
   type t =
@@ -568,6 +578,11 @@ module Kind : sig
         { what : Yield_kind.t
         ; function_loc : Loc.t
         } (** Within a [->] function within a coroutine. *)
+    | Yield_in_region of
+        { what : Yield_kind.t
+        ; region : Region_kind.t
+        ; region_loc : Loc.t
+        }
     | Yield_in_unboxed_closure of Yield_kind.t
     | Yield_from_not_coroutine of Type.ty
     | Coroutine_parameter_not_exhaustive of string
@@ -577,6 +592,14 @@ module Kind : sig
         }
     (** A coroutine's frame keeps [name], of type [ty], which holds that frame
         itself by value. *)
+    | Coroutine_copy_mismatch of
+        { literal_loc : Loc.t
+        ; recorded : Loc.t option
+        }
+    (** A copy in code of the coroutine literal at [literal_loc] holds other
+        values than the literal ([Frames.Copy_mismatch.Other_shape]), or the
+        literal's identity is that of the one at [recorded], of another program
+        ([Other_literal]). *)
     | Yielding_function_misuse of
         { name : string
         ; misuse : Yielding_misuse.t

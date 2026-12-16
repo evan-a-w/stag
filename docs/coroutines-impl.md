@@ -1,7 +1,7 @@
-# Coroutines: implementation notes (Milestone A)
+# Coroutines: implementation notes (Milestones A and B)
 
-Working design for the coroutine vertical slice (typechecking through
-treewalk execution). `docs/plans.md` §2–§3 is the language design; this file
+Working design for coroutines, from typechecking through every engine
+(Treewalk, Runtime_eval, Core IR/LLVM, `Stag.Code.run`). `docs/plans.md` §2–§3 is the language design; this file
 records how the implementation realises it. Keep it current as work lands.
 
 ## Types (`lib/types/`) — done
@@ -64,7 +64,7 @@ records how the implementation realises it. Keep it current as work lands.
     first-class module at a fresh self) renames them like any path
     (`Type.map_coroutine_children ~frame_id:(Frame_id.map_value ...)`).
 
-## Sealing (`Sig_match.check_value_type`, `Frame_seal`, `Sealed_frames`)
+## Sealing (`Sig_match.check_value_type`, `Frame_seal`, `Frames`)
 
 - `Frame_seal.open_` rewrites the instantiated expected type: every occurrence
   of a `Sealed { value = <this val>; _ }` frame becomes one fresh variable per
@@ -73,10 +73,10 @@ records how the implementation realises it. Keep it current as work lands.
   determined: the frame's args still distinct unbound variables and its
   solution mentioning no other variable (else `Sealed_frame_not_determined`).
   If the implementation gives the sealed frame itself back, nothing is
-  recorded. The witness (`Sealed_frames.Witness.t`: fresh generic params and
-  the definition over them) goes into `Program_env.sealed_frames`
-  (`Frame_id.Table`), first record wins; `Sealed_frames.expand` instantiates it
-  for lowering.
+  recorded. The witness (`Frame_witness.t`: fresh generic params and
+  the definition over them) goes into the program's `Frames.t`
+  (`Frames.record_sealed`), first record wins; `Frames.expand_sealed`
+  instantiates it, and `Frames.resolve` sees through any number of sealings.
 - An abstract interface type (`type read_k['a]`, `type k : unsized`) that the
   implementation does not define is no longer immediately `Missing`: it is
   registered in a `Frame_seal.Abstract_types.t` for the signature match. In
@@ -136,9 +136,13 @@ records how the implementation realises it. Keep it current as work lands.
   frame holding (through captures or live locals, by value: `box`, `ptr`,
   arrays, offsets and raw pointers are indirections) itself is
   `Recursive_frame`.
-- What a frame holds is recorded per literal as `Coroutine_frame_info.t` in
-  `program.coroutine_frames` (frame args, the types held, whether it captures
-  a `let mut` cell) for the synthesised `Free`/`Copy`.
+- What a frame holds is recorded per literal as a `Frame_decl.t`
+  (`lib/types`) in the program's `Frames.t` (`Frames.record_literal`): the
+  frame's args, each value held with its storage (`Value`; `Cell`, a pointer
+  to a shared `let mut` cell; `Static`, a polymorphic local, nothing), and
+  which are held at the start and at each suspension. `Coroutine_frame_info`
+  (the synthesised `Free`/`Copy`) reads it; so does every engine's layout.
+  Recording a literal forces the prelude's `step` to be laid out.
 
 ## Prelude: `Coroutine`, `Fn`, `Fn_mut`
 
@@ -250,8 +254,8 @@ enclosing function's type variables: a package is a value.
   values) through their instances into fresh slots; `Free` frees them in place;
   both raise `Coroutine_running` on a running frame. A `yield_from` child is a
   live value whose instance is its frame's, so it is copied or freed in turn.
-- Runtime_eval and code splices report coroutines as unsupported (Milestone
-  B).
+- Treewalk lays frames out (for `Stag.Layout.size_of`) through
+  `Runtime_types`, from the same `Frames.t` as the compiled engines.
 
 ## Suspension plan details
 
@@ -286,7 +290,125 @@ enclosing function's type variables: a package is a value.
   (`Env.flatten`): the same slots, so closures keep theirs, but a loop's
   envs do not chain.
 
-## Milestone B
+## Milestone B: layouts and compiled engines
 
-Frame layouts and lowering to LLVM/runtime_eval from the same plans, `size_of`
-of frames, and lowering `Coroutine_frame` from the same instance table.
+### One store of frames
+
+`Program_env` creates the program's `Frames.t` and gives it to the
+interpreter (`Interpreter_intf.set_frames`), which gives it to
+`Runtime_types.set_frames`: the typechecker records into it, and Treewalk,
+Runtime_eval, Core IR and the JIT read the same declarations, so a frame has one
+layout everywhere. `Type_match` (now in `lib/types`) walks `TCoroutine` and
+`TFrame`, so matching a literal's frame args to an instance's gives its held
+types.
+
+### Frame shape (`Stag_runtime_types`)
+
+A concrete frame `TFrame { id = Literal c; args }` (a sealed one first expanded
+through its witness, `Frames.expand_sealed`) is laid out as
+
+```
+Struct [ Ptr (* the resume function's closure *)
+       ; Union [ Struct held(Start); Struct held(Suspended 0); ...
+               ; Struct []  (* Done *); Struct [] (* Running *) ] ]
+```
+
+with `Repr.Default`, the union's cases `Frame_decl.cases` and each held value's
+type instantiated by matching `Frame_decl.args` to `args` (`Cell` a pointer,
+`Static` nothing). `Stag.Layout.size_of` of a frame is this shape's size, in
+every engine and in `Runner_ops`' operations module before a package erases
+the frame to an unsized `k`. A literal without a declaration is
+`Shape_error.Unknown_frame`, one given the wrong number of args `Frame_arity`.
+
+### Resuming is dynamic
+
+Code shared over a frame variable behind a pointer (weak keys, `default_poly`
+instances) and a package's abstract `k` can't name the frame they resume. So a
+frame stores its resume function (a closure without captures, one static
+`Global` of kind `Function`, so making a frame allocates nothing; in a
+`Stag.Code.run`, whose functions hold the run's owner, a closure made on the
+heap) in its first word, written when the literal is made, and `Intrinsic.Coroutine_resume` (and
+`resume`, `c x`, `yield_from`) is always: load the word, call it on
+`(ptr[frame], arg)`.
+
+### Resume functions (`Runtime_eval.Lower`)
+
+Per literal at a site (`Frame_instance`: the plan, the declaration, the
+bindings of its polymorphic captures, its layout) one resume function, as `Compiled.Expr.Machine { entry; blocks }`: `entry`
+destructures the argument, dispatches on the state's case (`Done` raises
+`Coroutine_done`, `Running` `Coroutine_running`), restores the case's held
+values into their slots, stores `Running`, and `Goto`s the start or the
+suspension's resume block. A plan block is a `Machine` block: its jumps are
+`Goto`s (so a yielding tail-recursive local function runs in constant stack),
+`Suspend` stores the live values into their case and returns
+`Yield`, `Return` stores `Done` and returns `Return`. Each block is protected
+by its plan handlers (their binders' slots shared across blocks) and a last
+handler storing `Done` and re-raising, so an escaping exception leaves the
+frame done. `Coroutine_frame` (`Copy`/`Free`) dispatches on the case and copies
+or frees each held value, in Treewalk's order, through its instance.
+
+A local is polymorphic (`Typed.Ident_info.polymorphic`) if its `let`
+generalises variables of its own type, decided once as it is generalised:
+its type gains generic variables when an enclosing `let` is generalised later,
+which leave it one value per frame. A polymorphic local's instances are made
+where they are used, so what its body refers to must be where the resume is. `Typed.Expr.Desc.Coroutine`'s
+`reached` (from `Suspension_plan.definition_reaches`, recorded for every
+generalised local in `Program_env.polymorphic_reaches`) is the monomorphic
+locals the literal refers to only through the polymorphic locals it captures;
+the plan counts a use of a polymorphic local as a use of what it reaches, so
+these are held (and live across suspensions) like any other. A polymorphic
+capture's binding in the resume (`static_binding`) has its `sub_captures`
+cleared, so its instances find what they refer to in the frame, not in the
+function that made it, and a fresh `scope_id`, so its instances are the
+resume's own, not those compiled against where the creating function held
+what they refer to. Any other binding of one there is an internal error.
+
+`held` locals' placement (a heap cell or a frame slot) is
+`Frame_decl.Held.storage`, the one record of it, not recomputed.
+
+Lets in a resume are lowered monomorphically when not polymorphic (a frame holds one value per local), and `Local_uses` counts a
+coroutine body as one closure deeper.
+
+### Core IR and LLVM
+
+`Compiled.machine` checks that each `Goto` is in tail position of a block
+(not under a `Region`, a `Match` scrutinee, a `Seq`'s first or a `Let`'s
+body), and runtime_eval returns `Step_result.Goto` from a block to its
+`Machine`.
+
+`Machine` blocks become CFG blocks (`Fn_ctx.machine_blocks`) and `Goto` a
+`Jump`; region summaries see through both. Frames are ordinary values of their
+shape to the GC: held pointers are in the union's cases' bitmaps.
+
+### `Stag.Code.run`
+
+The code wire carries `Coroutine`, `Yield` and `Yield_from`
+(`Code_wire_tags.Expr`; `stag_quote.c` builds, instantiates, erases and
+serialises them like the other nodes), and decoded code is checked as written
+code is, so a quoted coroutine gets a plan and a declaration at its run. A
+`Coroutine_frame` is synthesised, never written, so is never code.
+
+A copy of a literal in code, generated (a run's copy of the tree) or decoded
+(the wire carries each `Coroutine`'s `Coroutine_id`), is checked as that
+literal (`Source.Expr`'s `Coroutine.literal`): the code's types, and what it
+refers to (as the instances of implicits specialised for the literal), name
+its frame. So `mk 1` and `mk "s"` in code are the literal's frame at two
+arguments, as in the program. A literal's frame holds what it refers to as it
+runs, not what its quote's splices refer to as they build it
+(`Captures.run_time_free_locals`), so a copy whose splices are settled holds
+the same. A copy never replaces the literal's declaration
+(`Frames.record_copy`): it records one only where the literal has none (a run
+of code from elsewhere), and otherwise must have the same shape
+(`Frame_decl.same_shape`; the held types then agree at the same arguments, as
+each of their variables is one), or is `Coroutine_copy_mismatch`: a copy whose
+spliced code refers to locals of the code around it, or of a literal of
+another program (same id, other location).
+
+### Lifting frames (`Persistent_lift`)
+
+`Runtime_types.frame_parts` gives a coroutine's frame as the types of its
+parts (the resume closure's, `Frame_decl.Resume.closure`, and each case's
+held types): the same function the shape is computed from. Persistent lifting
+walks a frame as its resume closure and the fields of the case its state is
+in, so a frame (suspended or not) made at compile time and embedded in code or
+a global keeps its state, its heap values and its resume function.

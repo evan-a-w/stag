@@ -321,6 +321,8 @@ module Fn_ctx : sig
     ; param_slots : Eval_slot.t array
     ; fn_region_slot : Scalar_slot.t option
     ; inner_regions : Scalar_slot.t list ref
+    ; machine_blocks : Block_id.t array ref
+    (** Of the [Compiled.Expr.Machine] being lowered: what its [Goto]s jump to. *)
     ; ret_layout : Layout.t
     ; ret_out : Vreg.t option
     ; ret_dst_base : Slot_base.t

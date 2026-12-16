@@ -102,6 +102,7 @@ val create
   :  id:Coroutine_id.t
   -> arg:Typed.Pattern.t
   -> body:Typed.Expr.t
+  -> reached:Typed.Ident.t list
   -> unboxed_closure:bool
   -> stamps:Stamp_counter.t
   -> level:int
@@ -119,10 +120,39 @@ val blocks : t -> Block.t list
 (** Every expression of its blocks' statements and terminators. *)
 val exprs : t -> Typed.Expr.t list
 
-(** What the literal captures from its context. *)
+(** What the literal captures from its context: what its body refers to, then
+    its [reached]. *)
 val captures : t -> Typed.Ident.t list
 
+(** Whether [ident] is a [let] polymorphic in variables of its own
+    ([Typed.Ident_info.polymorphic]), which each use instantiates: a frame holds
+    nothing of it, but what its definition refers to. *)
+val is_polymorphic : Typed.Ident.t -> bool
+
+(** What the definition [let ident args = body] refers to. *)
+val definition_reaches
+  :  ident:Typed.Ident.t
+  -> args:Typed.Ident.t list
+  -> Typed.Expr.t
+  -> Typed.Ident.t list
+
+(** A literal's [reached] ([Typed.Expr.Desc.Coroutine]): what the polymorphic
+    locals among [captures] reach, at any depth, by [reaches] of each, but for
+    [captures]. *)
+val reached
+  :  captures:Typed.Ident.t list
+  -> reaches:(Typed.Ident.t -> Typed.Ident.t list option)
+  -> Typed.Ident.t list
+
 val suspensions : t -> Suspension.t list
+
+(** Whether [ident] is a [let mut] of the body whose cell something nested in it
+    (a closure, a coroutine literal or a quote) refers to: the frame holds such
+    a cell, shared with what refers to it, rather than its value. *)
+val is_shared_cell : t -> Typed.Ident.t -> bool
+
+(** A use of the local [ident], at the type and mode its info gives. *)
+val var : Typed.Ident.t -> loc:Loc.t -> Typed.Expr.t
 
 (** Of the [Suspend] continuing at [resume]. Raises if there is none. *)
 val suspension : t -> resume:Block_id.t -> Suspension.t

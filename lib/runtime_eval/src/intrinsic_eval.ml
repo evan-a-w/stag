@@ -431,5 +431,5 @@ let eval
              (ref_ : Decl_ref.t)])
   | Coroutine_resume ->
     Or_error.error_string
-      "coroutines are not supported by the runtime evaluator yet"
+      "Intrinsic.coroutine_resume must be applied to a frame and its argument"
 ;;

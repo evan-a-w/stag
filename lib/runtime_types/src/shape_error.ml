@@ -26,8 +26,12 @@ type t =
       Declarations by canonical name, structural types as [record 12] or
       [variant 12]. *)
   | Error_type (** [<error>], of what did not check. *)
-  | Coroutine_frame
-  (** A coroutine, whose frame is laid out once coroutines are lowered. *)
+  | Unknown_frame of Frame_id.t
+  | Frame_arity of
+      { expected : int
+      ; got : int
+      }
+  | Not_a_coroutine
   | Too_deep of int (** More expansions than this enclose the type. *)
   | Too_large of int
   (** Mapping the type took more steps than this, as under nested polymorphic

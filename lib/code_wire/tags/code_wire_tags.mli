@@ -215,6 +215,10 @@ module Expr : sig
     | Fresh_exn (** [ref] *)
     | Dynamic_exn_construct
     (** [exn_source, u32 n_modalities, member_modality*, u32 n_args, expr*] *)
+    | Coroutine
+    (** [i64 literal, loc literal (its [Coroutine_id]), pattern arg, annot arg, u8 has_ret, ref ret?, u8 unboxed_closure, expr body] *)
+    | Yield (** [expr] *)
+    | Yield_from (** [expr child, expr arg] *)
 
   include Enum with type t := t
 end

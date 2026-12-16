@@ -83,6 +83,7 @@ module Ident_info = struct
     { ty : Hum.Ty.t
     ; level : int
     ; mode : Mode.Var.t option [@sexp.option]
+    ; polymorphic : bool [@sexp.bool]
     }
   [@@deriving sexp_of]
 end
@@ -841,6 +842,7 @@ module Expr = struct
           ; ret_annot : Syntax.Type_expr.t option [@sexp.option]
           ; unboxed_closure : bool [@sexp.bool]
           ; body : 'e
+          ; reached : Ident.t list [@sexp.list]
           }
       | Yield of 'e
       | Coroutine_frame of
@@ -1494,7 +1496,9 @@ module Expr = struct
     | Match { cases; exception_cases; scrutinee = _ } ->
       case_patterns cases;
       case_patterns exception_cases [@nontail]
-    | Coroutine { arg; _ } -> pattern arg [@nontail]
+    | Coroutine { arg; reached; _ } ->
+      List.iter reached ~f:(fun ident -> f (Ref.Binder (Local ident)));
+      pattern arg [@nontail]
     | _ -> ()
   ;;
 

@@ -84,7 +84,11 @@ Next milestones in order:
 - **M5 (Coroutines + `Dyn_co` + `size_of`):** concrete coroutine frames with
   shared `Suspension_plan`, typecheck-time liveness, compiler-synthesised
   conditional `Free` and `Copy` implicit functors for `'k`, and `Runner_ops`
-  using `copy` and `free` (see [incr.md](incr.md)).
+  using `copy` and `free` (see [incr.md](incr.md)). Milestone A (typechecking,
+  plans, prelude implicits, Treewalk) and Milestone B (by-value frame layouts
+  and `Stag.Layout.size_of` of frames, Runtime_eval, Core IR/LLVM and
+  `Stag.Code.run` of quoted coroutines, differential tests) are in, on
+  `feat/coroutines`; see [coroutines-impl.md](coroutines-impl.md).
 
 ## Roadmap
 
@@ -1110,10 +1114,33 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   from one snapshot with different inputs, including inside `yield_from`
   and protected expressions. Check bounded storage for deep helper loops.
 
-Milestone A (typechecking, plans, prelude implicits, Treewalk) is in; see
-[coroutines-impl.md](coroutines-impl.md). Known gaps it leaves:
+Milestones A (typechecking, plans, prelude implicits, Treewalk) and B (frame
+layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
+[coroutines-impl.md](coroutines-impl.md). Known gaps they leave:
 
-- `Stag.Layout.size_of` of a frame needs frame layouts (Milestone B).
+- Resuming is always an indirect call through the resume function a frame
+  stores (its first word), even where the frame is statically known: code
+  shared over a frame variable behind a pointer, and a package's abstract
+  frame, can't name the frame's resume function. Calling it directly where
+  the frame type is a literal (and letting LLVM drop the stored word when
+  nothing reads it) would save a load and an indirect call per resume.
+- A frame stores every value it holds in each case of its state union, so its
+  size is the largest of its start and its suspensions; values live across
+  several suspensions are stored in each (no shared prefix).
+- A copy of a literal in code is checked as the literal (`Source.Expr`'s
+  `Coroutine.literal`), keeping the literal's frame declaration
+  (`Frames.record_copy`). A copy whose spliced code refers to locals of the
+  code around it holds more than the literal does, and is rejected
+  (`Coroutine_copy_mismatch`), where it should be a literal of its own with
+  types renamed to it.
+- `free` of a frame takes it by value (`Free.free : t @ local -> unit`), so it
+  can't leave the frame `Done`: freeing a frame twice frees what it holds
+  twice, as freeing any value twice does.
+- `Type_match` matches frames by `Frame_id` and arity only; a scheme's literal
+  frame against an instance's sealed one binds nothing (the layout then fails
+  as unresolved, not silently).
+- `Stag.Code.erase` of a coroutine at run time (in `stag_quote.c`) is only
+  exercised through code that is later run, not by a test of its output.
 - A sealed frame (`[_]` in a signature) has no `Free` or `Copy`: what it holds
   is the implementation's, which the signature hides, as an abstract type's
   is. A signature has no way yet to promise them (eg. `[_ : Copy]`, sealing

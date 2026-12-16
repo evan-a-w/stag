@@ -33,6 +33,7 @@ let set_limits (T ((module I), t)) limits = I.set_limits t limits
 let set_check_code (T ((module I), t)) check = I.set_check_code t check
 let set_viewpoint_seal (T ((module I), t)) seal = I.set_viewpoint_seal t seal
 let set_fresh_type_id (T ((module I), t)) fresh = I.set_fresh_type_id t fresh
+let set_frames (T ((module I), t)) frames = I.set_frames t frames
 
 let add_type_decl (T ((module I), t)) ~name ~decl =
   I.add_type_decl t ~name ~decl

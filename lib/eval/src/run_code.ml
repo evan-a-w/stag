@@ -259,6 +259,18 @@ module Decoded = struct
           ; modalities : Member_modality.t list
           ; args : t list
           }
+      | Coroutine of
+          { literal : Coroutine_id.t
+          (** The literal it is a copy of, as the types of the code name its
+              frame. *)
+          ; arg : Pattern.t
+          ; arg_annot : Syntax.Annot.t
+          ; ret_annot : Syntax.Type_expr.t option
+          ; unboxed_closure : bool
+          ; body : t
+          }
+      | Yield of t
+      | Yield_from of t * t
       | Expect of string Located.t
       | Type of Syntax.Type_expr.t
     [@@deriving sexp_of]

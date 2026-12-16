@@ -815,7 +815,7 @@ let%expect_test "printing" =
     Typed.Ident.fresh
       (Stamp_counter.create ())
       "x"
-      ~info:{ ty = Type.int; level = 0; mode = None }
+      ~info:{ ty = Type.int; level = 0; mode = None; polymorphic = false }
   in
   let mk desc ty : Typed.Expr.t =
     { desc; ty; loc = Loc.none; made = Typed.Expr.Made.none }
@@ -841,17 +841,21 @@ let%expect_test "printing" =
       Runtime_state.with_temp_value
         (Runtime_eval.runtime_state rt)
         (Type_layout_util.layout_of_ty_exn
-           (Lower.runtime_types (Lower.create ()))
+           (Lower.runtime_types
+              (Lower.create ~stamps:(Stamp_counter.create ()) ()))
            Type.int)
         ~f:(fun ~addr ->
           Memory.store_64 addr (Int64_u.of_int n);
           Value.of_memory
             ~state:(Runtime_eval.runtime_state rt)
-            ~runtime_types:(Lower.runtime_types (Lower.create ()))
+            ~runtime_types:
+              (Lower.runtime_types
+                 (Lower.create ~stamps:(Stamp_counter.create ()) ()))
             ~ty:Type.int
             ~layout:
               (Type_layout_util.layout_of_ty_exn
-                 (Lower.runtime_types (Lower.create ()))
+                 (Lower.runtime_types
+                    (Lower.create ~stamps:(Stamp_counter.create ()) ()))
                  Type.int)
             ~src:addr)
     in

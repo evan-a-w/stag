@@ -249,10 +249,10 @@ let create_fallback
                where its implementation is not seen. *)
             (match Type.canonical_ty frame with
              | TFrame { id = Literal id; args } ->
-               (match Hashtbl.find program.coroutine_frames id with
+               (match Frames.find_literal program.frames id with
                 | None -> `Refused "the coroutine's frame is not known yet"
                 | Some info ->
-                  (match kind, info.captures_cell with
+                  (match kind, Coroutine_frame_info.captures_cell info with
                    | Copy, true ->
                      `Refused
                        "the coroutine captures a `let mut` from outside, whose \
@@ -414,7 +414,9 @@ let mk_local_ident (program : Program_env.t) ~level ~name ~ty ~mode_const
     | Error err ->
       raise_s [%message "Implicit_synth.mk_local_ident" (err : Mode.Error.t)]
   in
-  let info : Typed.Ident_info.t = { ty; level; mode = Some mode } in
+  let info : Typed.Ident_info.t =
+    { ty; level; mode = Some mode; polymorphic = false }
+  in
   Typed.Ident.fresh ~owner:program.owner ~info program.stamps name
 ;;
 

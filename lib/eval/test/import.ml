@@ -8,4 +8,4 @@ module Entry_modes = Stag_types.Entry_modes
 module Mode = Stag_mode
 module Mode_instance = Stag_eval.Mode_instance
 module Type = Stag_types.Type
-module Type_match = Stag_eval.Type_match
+module Type_match = Stag_types.Type_match

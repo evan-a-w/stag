@@ -36,8 +36,7 @@ val extend : Fresh.t -> Pending.t list -> rank:Type.Rank.t -> unit
 val finish
   :  Type_env.t
   -> Fresh.t
-  -> frames:Coroutine_frame_info.t Coroutine_id.Table.t
-  -> sealed:Sealed_frames.t
+  -> frames:Frames.t
   -> Pending.t list
   -> report:(Typecheck_error.t -> unit)
   -> unit

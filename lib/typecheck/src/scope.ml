@@ -59,12 +59,19 @@ module Yield_target = struct
     | Outside
     | Coroutine of Coroutine_ctx.t
     | Behind_function of Loc.t
+    | Behind_region of Typecheck_error.Region_kind.t * Loc.t
 
   let enter_function t ~loc =
     match t with
     | Outside -> Outside
-    | Coroutine _ -> Behind_function loc
+    | Coroutine _ | Behind_region _ -> Behind_function loc
     | Behind_function _ -> t
+  ;;
+
+  let enter_region t region ~loc =
+    match t with
+    | Coroutine _ -> Behind_region (region, loc)
+    | Outside | Behind_function _ | Behind_region _ -> t
   ;;
 end
 

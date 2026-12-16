@@ -70,7 +70,7 @@ module Synthesized = struct
         }
     | Recursive_self of int
     | Coroutine_frame of
-        { layout : Coroutine_frame_info.Layout.t
+        { layout : Frame_decl.Layout.t
         ; held : (Type.ty * resolved option) list
         } (** A coroutine frame, by what it holds. *)
 

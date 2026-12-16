@@ -355,7 +355,14 @@ let walk_roots
       | None -> ())
   and walk_ty_struct ~fuel ~self_map ~bound ~expanding_s ~expanding_i s other =
     match s, other with
-    | ( (TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _ | TPackage _)
+    | ( ( TArrow _
+        | TTuple _
+        | TCode _
+        | TRecord _
+        | TVariant _
+        | TPackage _
+        | TCoroutine _
+        | TFrame _ )
       , Some (TCon (in_, iargs) as i) ) ->
       expand_i in_ iargs s i ~fuel ~self_map ~bound ~expanding_s ~expanding_i
     | TArrow (sa, sr, sm), None ->
@@ -440,6 +447,51 @@ let walk_roots
               ~expanding_s
               ~expanding_i
           | _ -> ()))
+    | TCoroutine { arg; yield; ret; frame; modes = _ }, None ->
+      List.iter [ arg; yield; ret; frame ] ~f:(fun s ->
+        walk_ty
+          ~fuel
+          ~self_map
+          ~bound
+          ~expanding_s:empty
+          ~expanding_i:empty
+          s
+          None)
+    | TCoroutine { arg; yield; ret; frame; modes = _ }, Some (TCoroutine i) ->
+      List.iter2_exn
+        [ arg; yield; ret; frame ]
+        [ i.arg; i.yield; i.ret; i.frame ]
+        ~f:(fun s i ->
+          walk_ty
+            ~fuel
+            ~self_map
+            ~bound
+            ~expanding_s:empty
+            ~expanding_i:empty
+            s
+            (Some i))
+    | TFrame { args; id = _ }, None ->
+      List.iter args ~f:(fun s ->
+        walk_ty
+          ~fuel
+          ~self_map
+          ~bound
+          ~expanding_s:empty
+          ~expanding_i:empty
+          s
+          None)
+    | ( TFrame { id = sid; args = sargs }
+      , Some (TFrame { id = iid; args = iargs }) )
+      when Frame_id.equal sid iid && List.length sargs = List.length iargs ->
+      List.iter2_exn sargs iargs ~f:(fun s i ->
+        walk_ty
+          ~fuel
+          ~self_map
+          ~bound
+          ~expanding_s:empty
+          ~expanding_i:empty
+          s
+          (Some i))
     | TCode { inner = si; context = sc; mode = sm }, None ->
       handlers.code_mode sm None;
       walk_ty
@@ -813,7 +865,21 @@ module Matched = struct
     }
 end
 
-let match_vars ~expand ~preserve_tail ~(init : Matched.t) ~scheme ~instance =
+(* With [unbound], the unbound variables of [scheme] are matched too. *)
+let match_matching
+  ~unbound
+  ~expand
+  ~preserve_tail
+  ~(init : Matched.t)
+  ~scheme
+  ~instance
+  =
+  let matches (state : _ Type.var_state) =
+    match state with
+    | Generic -> true
+    | Unbound _ -> unbound
+    | Link _ -> false
+  in
   let ty_map = ref init.ty_map in
   let row_map = ref init.row_map in
   let pres_map = ref init.pres_map in
@@ -823,22 +889,25 @@ let match_vars ~expand ~preserve_tail ~(init : Matched.t) ~scheme ~instance =
     { Handlers.noop with
       ty_var =
         (fun var other ->
-          match var.state, other with
-          | Generic, Some i ->
+          match other with
+          | Some i when matches var.state ->
             ty_map := Map.set !ty_map ~key:var.id ~data:(Type.canonical_ty i)
           | _ -> ())
     ; row_var =
         (fun var residual ->
-          match var.state, residual with
-          | Generic, Some r -> row_map := Map.set !row_map ~key:var.id ~data:r
+          match residual with
+          | Some r when matches var.state ->
+            row_map := Map.set !row_map ~key:var.id ~data:r
           | _ -> ())
     ; presence_var =
         (fun var i_pres ->
-          match var.state with
-          | Generic -> pres_map := Map.set !pres_map ~key:var.id ~data:i_pres
-          | Unbound _ | Link _ -> ())
+          if matches var.state
+          then pres_map := Map.set !pres_map ~key:var.id ~data:i_pres)
     }
     (Type.ATy scheme)
     ~other:(Some (Type.ATy instance));
   { Matched.ty_map = !ty_map; row_map = !row_map; pres_map = !pres_map }
 ;;
+
+let match_vars = match_matching ~unbound:false
+let match_all_vars = match_matching ~unbound:true

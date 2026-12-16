@@ -36,6 +36,18 @@ module Yield_kind = struct
   ;;
 end
 
+module Region_kind = struct
+  type t =
+    | Region
+    | Exclave
+  [@@deriving compare, equal, hash, sexp_of]
+
+  let keyword = function
+    | Region -> "region_"
+    | Exclave -> "exclave_"
+  ;;
+end
+
 module Yielding_misuse = struct
   type t =
     | Not_called
@@ -465,12 +477,21 @@ module Kind = struct
         { what : Yield_kind.t
         ; function_loc : Loc.t
         }
+    | Yield_in_region of
+        { what : Yield_kind.t
+        ; region : Region_kind.t
+        ; region_loc : Loc.t
+        }
     | Yield_in_unboxed_closure of Yield_kind.t
     | Yield_from_not_coroutine of Type.ty
     | Coroutine_parameter_not_exhaustive of string
     | Recursive_frame of
         { name : string
         ; ty : Type.ty
+        }
+    | Coroutine_copy_mismatch of
+        { literal_loc : Loc.t
+        ; recorded : Loc.t option
         }
     | Yielding_function_misuse of
         { name : string
@@ -783,10 +804,12 @@ let splice_evaluation_error t =
     | Alias_unresolvable _
     | Yield_outside_coroutine _
     | Yield_across_function _
+    | Yield_in_region _
     | Yield_in_unboxed_closure _
     | Yield_from_not_coroutine _
     | Coroutine_parameter_not_exhaustive _
     | Recursive_frame _
+    | Coroutine_copy_mismatch _
     | Not_callable _
     | Callable_not_mutable _
     | Yielding_function_misuse _
@@ -1978,6 +2001,14 @@ let rec kind_message (kind : Kind.t) ~show =
        coroutine has suspended"
       (Yield_kind.keyword what)
       (Loc.to_string function_loc)
+  | Yield_in_region { what; region; region_loc } ->
+    sprintf
+      "`%s` cannot be within `%s` (at %s): the region would be left at the \
+       suspension, while what it holds is still in use when the coroutine \
+       resumes"
+      (Yield_kind.keyword what)
+      (Region_kind.keyword region)
+      (Loc.to_string region_loc)
   | Yield_in_unboxed_closure what ->
     sprintf
       "`%s` is not allowed directly inside an unboxed closure (`fun p =>> \
@@ -1997,6 +2028,18 @@ let rec kind_message (kind : Kind.t) ~show =
        is neither a coroutine nor a pointer to one%s"
       ty
       (Type.Printer.where printer)
+  | Coroutine_copy_mismatch { literal_loc; recorded = None } ->
+    sprintf
+      "This copy of the coroutine at %s holds other values than it, as code \
+       spliced into it refers to locals of the code it is in: its frame would \
+       differ from the coroutine's"
+      (Loc.to_string literal_loc)
+  | Coroutine_copy_mismatch { literal_loc; recorded = Some recorded } ->
+    sprintf
+      "This copy of the coroutine at %s has the identity of the coroutine at \
+       %s: the code is of another program"
+      (Loc.to_string literal_loc)
+      (Loc.to_string recorded)
   | Recursive_frame { name; ty } ->
     let printer =
       Type.Printer.create

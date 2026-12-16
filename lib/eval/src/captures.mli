@@ -107,6 +107,14 @@ val free_locals
   -> Typed.Expr.t
   -> Typed.Ident.t list
 
+(** As [free_locals], but not of [body]'s splices (of quotes within it), which
+    run when their quote is built: what [body] refers to as it runs. *)
+val run_time_free_locals
+  :  bound:Typed.Ident.Set.t
+  -> in_scope:(Typed.Ident.t -> bool)
+  -> Typed.Expr.t
+  -> Typed.Ident.t list
+
 (** What an instance of a polymorphic definition has fixed of it. *)
 module Instance : sig
   type t =

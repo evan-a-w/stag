@@ -476,8 +476,7 @@ let finish_frames t (program : Program_env.t) frame_checks ~report =
   Frame_recursion.finish
     program.type_env
     t
-    ~frames:program.coroutine_frames
-    ~sealed:program.sealed_frames
+    ~frames:program.frames
     (List.rev frame_checks)
     ~report
 ;;

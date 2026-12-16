@@ -54,6 +54,7 @@ module Recording = struct
   let set_check_code t = Treewalk.set_check_code t.inner
   let set_viewpoint_seal t = Treewalk.set_viewpoint_seal t.inner
   let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
+  let set_frames t = Treewalk.set_frames t.inner
 
   let add_type_decl t ~name ~decl =
     Queue.enqueue t.events (Type_decl { name; decl });

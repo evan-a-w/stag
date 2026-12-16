@@ -1303,10 +1303,30 @@ module Writer = struct
         tag Type;
         Out.u32 w (statics.type_expr ty_expr);
         Ok ()
-      | Coroutine _ | Yield _ | Yield_from _ | Coroutine_frame _ ->
+      | Coroutine
+          { id; arg; arg_annot; ret_annot; unboxed_closure; body; reached = _ }
+        ->
+        tag Coroutine;
+        Out.i64 w (Int64.of_int id.id);
+        Out.loc w id.loc;
+        let%bind () = pat arg in
+        annot arg_annot;
+        Out.bool w (Option.is_some ret_annot);
+        Option.iter ret_annot ~f:(fun ty -> Out.u32 w (statics.type_expr ty));
+        Out.bool w unboxed_closure;
+        expr ~depth body
+      | Yield value ->
+        tag Yield;
+        expr ~depth value
+      | Yield_from { child; child_is_ptr = _; arg; resume = _; yield_ty = _ } ->
+        tag Yield_from;
+        let%bind () = expr ~depth child in
+        expr ~depth arg
+      | Coroutine_frame { op; _ } ->
         Or_error.error_s
           [%message
-            "Code_wire: a coroutine in code is not supported yet"
+            "Code_wire: a frame's synthesised operation is not code"
+              (op : Typed.Frame_op.t)
               (e.loc : Loc.t)]
       | Error es ->
         tag Error;
@@ -1852,6 +1872,26 @@ module Reader = struct
             let modalities = list (fun () -> Ty_wire.read_modality r) in
             let args = list expr in
             Dynamic_exn_construct { source; modalities; args }
+          | Coroutine ->
+            let literal : Coroutine_id.t =
+              let id = Int64.to_int_exn (In.i64 r) in
+              { id; loc = In.loc r }
+            in
+            let arg = pat () in
+            let arg_annot = annot () in
+            let ret_annot =
+              if In.bool r
+              then Some (static "type expression" statics.type_expr)
+              else None
+            in
+            let unboxed_closure = In.bool r in
+            let body = expr () in
+            Coroutine
+              { literal; arg; arg_annot; ret_annot; unboxed_closure; body }
+          | Yield -> Yield (expr ())
+          | Yield_from ->
+            let child = expr () in
+            Yield_from (child, expr ())
         in
         { desc; ty }
       in

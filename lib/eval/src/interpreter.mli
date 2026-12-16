@@ -40,6 +40,7 @@ val set_check_code
 
 val set_viewpoint_seal : t -> Viewpoint_seal.t -> unit
 val set_fresh_type_id : t -> (unit -> Type.Id.t) -> unit
+val set_frames : t -> Frames.t -> unit
 
 val add_type_decl
   :  t

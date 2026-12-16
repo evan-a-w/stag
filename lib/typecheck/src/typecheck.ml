@@ -1727,7 +1727,7 @@ and expr_type ?expected ?hint ?applied ?alias t (scope : Scope.t) ~at ~expr =
   let typed = require_sized_expr t scope typed in
   let typed =
     match scope.yield_target with
-    | Coroutine _ ->
+    | Coroutine _ | Behind_region _ ->
       { typed with
         made = { typed.made with at = Some (Mode_rules.Expected.mode at) }
       }
@@ -1821,8 +1821,9 @@ and expr_type_of_view
        fail (Typecheck_error.create ~loc (Malformed_struct_quote message)))
   | Apply_macro (macro, inner) ->
     apply_macro_type ?expected ~hint t scope ~at ~loc macro inner
-  | Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure } ->
+  | Coroutine { literal; arg; arg_annot; ret_annot; body; unboxed_closure } ->
     coroutine_type
+      ?literal
       t
       scope
       ~at
@@ -1952,6 +1953,8 @@ and expr_type_of_view
           t
           { scope with
             locks = { Env.Lock.id = Fresh.id t; kind = Region } :: scope.locks
+          ; yield_target =
+              Scope.Yield_target.enter_region scope.yield_target Region ~loc
           }
           ~at
           ~expr:inner)
@@ -1966,6 +1969,8 @@ and expr_type_of_view
            t
            { scope with
              locks = { Env.Lock.id = Fresh.id t; kind = Exclave } :: scope.locks
+           ; yield_target =
+               Scope.Yield_target.enter_region scope.yield_target Exclave ~loc
            }
            ~at
            ~expr:inner)
@@ -3454,7 +3459,22 @@ and let_type_k
   if not generalized
   then (
     Unify.lower_ty ~rank:scope.rank ty;
-    decided (Var_layout.decide layouts ~rank:scope.rank ~finality:Provisional));
+    decided (Var_layout.decide layouts ~rank:scope.rank ~finality:Provisional))
+  else if Type.has_generic_variable ty
+  then (
+    Typed.Ident.map_info
+      ident
+      ~owner:(Program_env.owner scope.program)
+      ~f:(fun info -> { info with polymorphic = true });
+    Hashtbl.set
+      scope.program.polymorphic_reaches
+      ~key:ident
+      ~data:(Suspension_plan.definition_reaches ~ident ~args body));
+  (* Its scope is what [k] checks: past it, nothing refers to it. *)
+  let in_scope f =
+    Exn.protect ~f ~finally:(fun () ->
+      Hashtbl.remove scope.program.polymorphic_reaches ident)
+  in
   match
     ( k_row_implicit_fun
     , Source.Binder.binding_name binder
@@ -3487,7 +3507,7 @@ and let_type_k
       ; def_functor_body_sites = scope.functor_body_sites
       }
     in
-    k_lif lif
+    in_scope (fun () -> k_lif lif)
   | _ ->
     let entry_opt =
       Option.map (Source.Binder.binding_name binder) ~f:(fun name ->
@@ -3511,8 +3531,9 @@ and let_type_k
                    ~var:(Scope.mode_var scope)) ))
     in
     let in_ =
-      Env.with_bindings scope.locals (Option.to_list entry_opt) ~f:(fun () ->
-        k (Option.map entry_opt ~f:snd))
+      in_scope (fun () ->
+        Env.with_bindings scope.locals (Option.to_list entry_opt) ~f:(fun () ->
+          k (Option.map entry_opt ~f:snd)))
     in
     node
       ~made:
@@ -4217,6 +4238,7 @@ and materialize_resolved_as_local
                   { ty = synth.target_ty
                   ; level = cur_scope.level
                   ; mode = Some arg_mode_var
+                  ; polymorphic = false
                   }
                 cur_scope.program.stamps
                 "$x"
@@ -7675,6 +7697,7 @@ and match_type
 (* [fun p => body] ([fun p =>> body] if [unboxed_closure]): an unboxed value,
    its frame holding what [body] captures, of a frame type of its own. *)
 and coroutine_type
+  ?literal
   t
   (scope : Scope.t)
   ~(at : Mode_rules.Expected.t)
@@ -7687,7 +7710,11 @@ and coroutine_type
   =
   let modes = Scope.modes scope in
   let mark = Program_env.mark scope.program in
-  let id = Fresh.coroutine_id t ~loc in
+  let id =
+    match literal with
+    | Some id -> id
+    | None -> Fresh.coroutine_id t ~loc
+  in
   Option.iter
     arg_annot.ty
     ~f:(Type_env.Annotation_vars.pre_register_unsized scope.annotation_vars);
@@ -7825,6 +7852,17 @@ and coroutine_type
       , Yielding_lets.check body ~report:(fun error ->
           ignore (Scope.report scope error : Error_sink.Reported.t)) ))
   in
+  let body_captures =
+    Captures.run_time_free_locals
+      ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents pattern))
+      ~in_scope:(fun _ -> true)
+      body
+  in
+  let reached =
+    Suspension_plan.reached
+      ~captures:body_captures
+      ~reaches:(Hashtbl.find scope.program.polymorphic_reaches)
+  in
   let plan =
     if Option.is_none (Program_env.reported_since scope.program ~since:mark)
     then
@@ -7833,6 +7871,7 @@ and coroutine_type
            ~id
            ~arg:pattern
            ~body
+           ~reached
            ~unboxed_closure
            ~stamps:scope.program.stamps
            ~level:scope.level)
@@ -7841,19 +7880,14 @@ and coroutine_type
   (* A generalized local's generic variables are its own, instantiated where it
      is used, not the frame's. *)
   let frame_ty ident =
-    Option.bind
-      (Typed.Ident.find_info ident)
-      ~f:(fun (info : Typed.Ident_info.t) ->
-        Option.some_if (not (Type.has_generic_variable info.ty)) info.ty)
+    if Suspension_plan.is_polymorphic ident
+    then None
+    else Option.map (Typed.Ident.find_info ident) ~f:(fun info -> info.ty)
   in
   let captured =
     match plan with
     | Some plan -> Suspension_plan.captures plan
-    | None ->
-      Captures.free_locals
-        ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents pattern))
-        ~in_scope:(fun _ -> true)
-        body
+    | None -> body_captures @ reached
   in
   let base_args =
     [ arg_ty; yield_ty; ret_ty ] @ List.filter_map captured ~f:frame_ty
@@ -7888,12 +7922,13 @@ and coroutine_type
          ; ret_annot
          ; unboxed_closure
          ; body
+         ; reached
          })
       ty
   in
   Option.iter plan ~f:(fun plan ->
     check_suspensions scope plan;
-    record_frame_info scope plan ~frame_args;
+    record_frame_info scope plan ~frame_args ~copy:(Option.is_some literal) ~loc;
     Scc_frame.add_frame_check
       scope.scc
       (Frame_recursion.Pending.create plan ~loc ~args:base_args ~extension));
@@ -7902,11 +7937,25 @@ and coroutine_type
 and extend_frames t (scope : Scope.t) =
   Frame_recursion.extend t (Scc_frame.frame_checks scope.scc) ~rank:scope.rank
 
-and record_frame_info (scope : Scope.t) plan ~frame_args =
+and record_frame_info (scope : Scope.t) plan ~frame_args ~copy ~loc =
+  (* What a resume of the frame gives, which engines lay out with it. *)
+  ignore
+    (Type_env.check_decl_if_safe scope.program.type_env Prelude_name.step
+     : Signature.Type_decl.t option);
   let captures = Suspension_plan.captures plan in
+  let captured_cell ident =
+    match
+      Env.find_binder
+        scope.locals
+        (Local ident)
+        ~name:(Typed.Ident.to_string ident)
+    with
+    | Some entry -> Option.is_some entry.held
+    | None -> false
+  in
   let index = Typed.Ident.Table.create () in
   let held = Queue.create () in
-  let slot ident =
+  let slot ~captured ident =
     Hashtbl.find_or_add index ident ~default:(fun () ->
       let ty =
         match Typed.Ident.find_info ident with
@@ -7917,36 +7966,46 @@ and record_frame_info (scope : Scope.t) plan ~frame_args =
               "record_frame_info: a held local without an info"
                 (ident : Typed.Ident.t)]
       in
-      Queue.enqueue held ty;
+      let storage : Frame_decl.Held.Storage.t =
+        if Suspension_plan.is_polymorphic ident
+        then Static
+        else if (captured && captured_cell ident)
+                || Suspension_plan.is_shared_cell plan ident
+        then Cell
+        else Value
+      in
+      Queue.enqueue held { Frame_decl.Held.ty; storage };
       Queue.length held - 1)
   in
   let layout =
-    { Coroutine_frame_info.Layout.captures = List.map captures ~f:slot
+    { Frame_decl.Layout.captures = List.map captures ~f:(slot ~captured:true)
     ; live =
         List.map (Suspension_plan.suspensions plan) ~f:(fun s ->
-          List.map s.live ~f:slot)
+          List.map s.live ~f:(slot ~captured:false))
     }
   in
-  let captures_cell =
-    List.exists captures ~f:(fun ident ->
-      match
-        Env.find_binder
-          scope.locals
-          (Local ident)
-          ~name:(Typed.Ident.to_string ident)
-      with
-      | Some entry -> Option.is_some entry.held
-      | None -> false)
+  let id = Suspension_plan.coroutine_id plan in
+  let decl =
+    { Frame_decl.args = frame_args; held = Queue.to_list held; layout }
   in
-  Hashtbl.set
-    scope.program.coroutine_frames
-    ~key:(Suspension_plan.coroutine_id plan)
-    ~data:
-      { Coroutine_frame_info.frame_args
-      ; held = Queue.to_list held
-      ; layout
-      ; captures_cell
-      }
+  if not copy
+  then Frames.record_literal scope.program.frames id decl
+  else (
+    match Frames.record_copy scope.program.frames id decl with
+    | Ok () -> ()
+    | Error mismatch ->
+      let recorded =
+        match mismatch with
+        | Other_literal { recorded } -> Some recorded
+        | Other_shape -> None
+      in
+      ignore
+        (Scope.report
+           scope
+           (Typecheck_error.create
+              ~loc
+              (Coroutine_copy_mismatch { literal_loc = id.loc; recorded }))
+         : Error_sink.Reported.t))
 
 (* What is live across a suspension is kept in the frame, between two resumes:
    it may not be local to either. *)
@@ -7975,6 +8034,8 @@ and yield_ctx (scope : Scope.t) ~loc (what : Typecheck_error.Yield_kind.t) =
   | Outside -> error (Yield_outside_coroutine what)
   | Behind_function function_loc ->
     error (Yield_across_function { what; function_loc })
+  | Behind_region (region, region_loc) ->
+    error (Yield_in_region { what; region; region_loc })
   | Coroutine { unboxed_closure = true; _ } ->
     error (Yield_in_unboxed_closure what)
   | Coroutine ctx -> Ok ctx

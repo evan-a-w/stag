@@ -294,12 +294,21 @@ module Error_key = struct
           { what : Typecheck_error.Yield_kind.t
           ; function_loc : Loc.t
           }
+      | Yield_in_region of
+          { what : Typecheck_error.Yield_kind.t
+          ; region : Typecheck_error.Region_kind.t
+          ; region_loc : Loc.t
+          }
       | Yield_in_unboxed_closure of Typecheck_error.Yield_kind.t
       | Yield_from_not_coroutine of Type_key.t
       | Coroutine_parameter_not_exhaustive of string
       | Recursive_frame of
           { name : string
           ; ty : Type_key.t
+          }
+      | Coroutine_copy_mismatch of
+          { literal_loc : Loc.t
+          ; recorded : Loc.t option
           }
       | Not_callable of Type_key.t
       | Callable_not_mutable of
@@ -589,6 +598,8 @@ module Error_key = struct
       | Yield_outside_coroutine what -> Yield_outside_coroutine what
       | Yield_across_function { what; function_loc } ->
         Yield_across_function { what; function_loc }
+      | Yield_in_region { what; region; region_loc } ->
+        Yield_in_region { what; region; region_loc }
       | Yield_in_unboxed_closure what -> Yield_in_unboxed_closure what
       | Yield_from_not_coroutine ty ->
         Yield_from_not_coroutine (Type_key.of_ty ty)
@@ -596,6 +607,8 @@ module Error_key = struct
         Coroutine_parameter_not_exhaustive s
       | Recursive_frame { name; ty } ->
         Recursive_frame { name; ty = Type_key.of_ty ty }
+      | Coroutine_copy_mismatch { literal_loc; recorded } ->
+        Coroutine_copy_mismatch { literal_loc; recorded }
       | Not_callable ty -> Not_callable (Type_key.of_ty ty)
       | Callable_not_mutable { name; ty } ->
         Callable_not_mutable { name; ty = Type_key.of_ty ty }

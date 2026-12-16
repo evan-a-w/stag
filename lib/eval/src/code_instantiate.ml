@@ -186,7 +186,11 @@ let instantiate_with
           let args = Nonempty_list.map fun_.args ~f:fresh in
           Fun { fun_ with args; annots = rename_annots fun_.annots }
         | Coroutine coroutine ->
-          Coroutine { coroutine with arg = pattern ~depth coroutine.arg }
+          Coroutine
+            { coroutine with
+              arg = pattern ~depth coroutine.arg
+            ; reached = List.map coroutine.reached ~f:rename_local_ident
+            }
         | Match { scrutinee; cases; exception_cases } ->
           let rename = List.map ~f:(fun (p, body) -> pattern ~depth p, body) in
           Match
@@ -291,7 +295,12 @@ let splice_code
               ( Typed.Ident.fresh
                   ctx.stamps
                   name
-                  ~info:{ Typed.Ident_info.ty = sub.ty; level; mode = None }
+                  ~info:
+                    { Typed.Ident_info.ty = sub.ty
+                    ; level
+                    ; mode = None
+                    ; polymorphic = false
+                    }
               , sub ) ))
     in
     let entries =

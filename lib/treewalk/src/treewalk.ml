@@ -227,6 +227,7 @@ let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
 let set_viewpoint_seal t seal = t.viewpoint_seal <- Some seal
 let set_fresh_type_id t fresh = t.fresh_type_id <- fresh
+let set_frames t frames = Runtime_types.set_frames t.runtime_types frames
 
 let add_type_decl t ~name ~decl =
   Runtime_types.add_decl t.runtime_types ~name ~decl
@@ -1899,9 +1900,9 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   : Value.t Eval_result.t @ local
   = exclave_
   match expr.desc with
-  | Coroutine { id; arg; body; unboxed_closure; _ } ->
+  | Coroutine { id; arg; body; unboxed_closure; reached; _ } ->
     let plan =
-      coroutine_plan t ~env ~id ~level expr ~arg ~body ~unboxed_closure
+      coroutine_plan t ~env ~id ~level expr ~arg ~body ~reached ~unboxed_closure
     in
     let captures =
       Typed.Ident.Hash_set.of_list (Suspension_plan.captures plan)
@@ -2554,6 +2555,7 @@ and coroutine_plan
   (expr : Typed.Expr.t)
   ~arg
   ~body
+  ~reached
   ~unboxed_closure
   =
   let plans = Hashtbl.find t.coroutine_plans id |> Option.value ~default:[] in
@@ -2565,6 +2567,7 @@ and coroutine_plan
         ~id
         ~arg
         ~body
+        ~reached
         ~unboxed_closure
         ~stamps:t.stamps
         ~level

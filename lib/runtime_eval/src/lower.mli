@@ -5,11 +5,12 @@ open! Import
 
 type t
 
-val create : unit -> t
+val create : stamps:Stamp_counter.t -> unit -> t
 val runtime_types : t -> Runtime_types.t
 val set_viewpoint_seal : t -> Viewpoint_seal.t -> unit
 val viewpoint_seal : t -> Viewpoint_seal.t option
 val set_fresh_type_id : t -> (unit -> int) -> unit
+val set_frames : t -> Frames.t -> unit
 val fresh_type_id : t -> unit -> int
 
 val add_type_decl

@@ -77,6 +77,7 @@ module Binding = struct
         { id : Type.Id.t
         ; row : Type.row
         }
+    | Presence of Type.presence
   [@@deriving sexp_of]
 end
 
@@ -102,6 +103,10 @@ module Path = struct
           }
       | Record of Type.Id.t * Type.row
       | Variant of Type.Id.t * Type.row
+      | Frame of
+          { id : Frame_id.t
+          ; args : Type.ty list
+          }
   end
 
   type t = Step.t list
@@ -111,6 +116,9 @@ module Path = struct
     | Declaration { name; _ } -> Canonical_name.to_string name
     | Record (id, _) -> sprintf "record %d" id
     | Variant (id, _) -> sprintf "variant %d" id
+    | Frame { id = Literal { id; _ }; _ } -> sprintf "frame %d" id
+    | Frame { id = Sealed { value; index }; _ } ->
+      sprintf "frame %s.%d" (Canonical_name.to_string value) index
   ;;
 
   let same_arguments arguments1 arguments2 =
@@ -134,9 +142,15 @@ module Path = struct
     | Record (id, row), Record (id', row')
     | Variant (id, row), Variant (id', row') ->
       Int.equal id id' && Type.same_row row row'
-    | Declaration _, (Record _ | Variant _)
-    | Record _, (Declaration _ | Variant _)
-    | Variant _, (Declaration _ | Record _) -> false
+    | Frame { id; args }, Frame { id = id'; args = args' } ->
+      Frame_id.equal id id'
+      && same_arguments
+           (List.map args ~f:(fun ty -> Type.ATy ty))
+           (List.map args' ~f:(fun ty -> Type.ATy ty))
+    | Declaration _, (Record _ | Variant _ | Frame _)
+    | Record _, (Declaration _ | Variant _ | Frame _)
+    | Variant _, (Declaration _ | Record _ | Frame _)
+    | Frame _, (Declaration _ | Record _ | Variant _) -> false
   ;;
 
   let rec repeats step = function
@@ -206,6 +220,7 @@ let max_work = 100_000
 
 type t =
   { mutable resolver : Resolver.t
+  ; mutable frames : Frames.t
   ; ptr_name : Canonical_name.t
   ; cache : Cache.t
   ; layouts : Layout.t Or_error.t Shape.Table.t
@@ -214,6 +229,7 @@ type t =
 
 let create ?(ptr_name = default_ptr_name) resolver =
   { resolver
+  ; frames = Frames.create ()
   ; ptr_name
   ; cache = Cache.create ()
   ; layouts = Shape.Table.create ()
@@ -226,6 +242,8 @@ let add_decl t ~name ~decl =
 ;;
 
 let resolver t = t.resolver
+let set_frames t frames = t.frames <- frames
+let frames t = t.frames
 
 let fresh_id ids =
   decr ids;
@@ -261,14 +279,18 @@ and mapper ~bindings ~ids ~resolving : Type.Mapper.t =
         | Some (Binding.Row { id; row }) ->
           (* A parameter instantiated with a row is the record of that row. *)
           Type.TRecord { id; row = bound var.id subst_row row }
-        | None -> TVar var)
+        | Some (Binding.Presence _) | None -> TVar var)
   ; row =
       (fun var ->
         match Map.find bindings var.id with
         | Some (Binding.Row { row; _ }) -> bound var.id subst_row row
         | Some (Binding.Ty _) -> raise (Not_a_row var.id)
-        | None -> RVar var)
-  ; presence = (fun var -> PVar var)
+        | Some (Binding.Presence _) | None -> RVar var)
+  ; presence =
+      (fun var ->
+        match Map.find bindings var.id with
+        | Some (Binding.Presence presence) -> presence
+        | Some (Binding.Ty _ | Binding.Row _) | None -> PVar var)
   ; mode = Fn.id
   ; id = (fun () -> fresh_id ids)
   }
@@ -309,24 +331,32 @@ and entries t context row =
          then Error (Error.Recursive_row id)
          else go seen_labels (Set.add seen_vars id) acc row
        | Some (Binding.Ty _) -> Error (Error.Row_expected id)
-       | None -> Error (Error.Unresolved_row id))
+       | Some (Binding.Presence _) | None -> Error (Error.Unresolved_row id))
     | RExtend (label, presence, _assigned, _mode, entry, rest) ->
       if Set.mem seen_labels label
       then go seen_labels seen_vars acc rest
       else (
         let seen_labels = Set.add seen_labels label in
-        match presence_of presence with
+        match presence_of context presence with
         | Error error -> Error error
         | Ok `Absent -> go seen_labels seen_vars acc rest
         | Ok `Present -> go seen_labels seen_vars ((label, entry) :: acc) rest)
   in
   go String.Set.empty Int.Set.empty [] row
 
-and presence_of p : ([ `Present | `Absent ], Error.t) Result.t =
+and presence_of context p : ([ `Present | `Absent ], Error.t) Result.t =
   match Type.canonical_presence p with
   | Present -> Ok `Present
   | Absent -> Ok `Absent
-  | PVar { id; _ } -> Error (Error.Unresolved_presence id)
+  | PVar { id; _ } ->
+    (match Map.find context.Context.bindings id with
+     | Some (Binding.Presence p) ->
+       (match Type.canonical_presence p with
+        | Present -> Ok `Present
+        | Absent -> Ok `Absent
+        | PVar { id; _ } -> Error (Error.Unresolved_presence id))
+     | Some (Binding.Ty _ | Binding.Row _) | None ->
+       Error (Error.Unresolved_presence id))
 
 (* Labels are sorted, so the layout does not depend on the order of a row, and
    matches the maps that hold structural records and variants. *)
@@ -552,7 +582,7 @@ and expand t context (ty : Type.ty) : (Shape.t, Error.t) Result.t =
        then Error (Error.Recursive_ty id)
        else
          record t { context with resolving = Set.add context.resolving id } row
-     | None -> Error (Error.Unresolved_ty id))
+     | Some (Binding.Presence _) | None -> Error (Error.Unresolved_ty id))
   | TCon (name, args) ->
     if Canonical_name.equal name t.ptr_name
     then (
@@ -567,7 +597,8 @@ and expand t context (ty : Type.ty) : (Shape.t, Error.t) Result.t =
       | Some shape -> shape
       | None -> declared t context ~name ~args)
   | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> Ok Ptr
-  | TCoroutine _ | TFrame _ -> Error Coroutine_frame
+  | TCoroutine { frame; _ } -> shape t context frame
+  | TFrame { id; args } -> frame t context ~id ~args
   | TTuple tys -> struct_ t context tys
   | TRecord { id; row } ->
     let row = substitute_row context row in
@@ -587,6 +618,93 @@ and expand t context (ty : Type.ty) : (Shape.t, Error.t) Result.t =
          t
          { context with path = Path.Step.Variant (id, row) :: context.path }
          row)
+
+(* A literal's frame is its resume's closure, then the union of its
+   [frame_cases]. *)
+and frame t context ~id ~args =
+  let args = List.map args ~f:(substitute_ty context) in
+  let step = Path.Step.Frame { id; args } in
+  let%bind.Result () = cycle_check context step in
+  let context = { context with path = step :: context.path } in
+  match id with
+  | Sealed _ ->
+    let%bind.Result ty = expand_sealed t ~id ~args in
+    shape t context ty
+  | Literal literal ->
+    let%bind.Result cases =
+      literal_frame_cases t ~ids:context.ids literal ~args
+    in
+    let context =
+      { context with bindings = Int.Map.empty; resolving = Int.Set.empty }
+    in
+    let%map.Result cases = map_result cases ~f:(struct_ t context) in
+    Shape.Struct
+      { repr = Repr.Default
+      ; fields = [ Shape.Ptr; Shape.Union { repr = Repr.Default; cases } ]
+      }
+
+and expand_sealed t ~id ~args =
+  match
+    Frames.expand_sealed t.frames ~id:(fun () -> fresh_id t.ids) id args
+  with
+  | Some ty -> Ok ty
+  | None -> Error (Error.Unknown_frame id)
+
+(* Of each of [Frame_decl.cases], the types of what it holds at the instance
+   [args] give: a cell is its pointer. *)
+and literal_frame_cases t ~ids literal ~args =
+  match Frames.find_literal t.frames literal with
+  | None -> Error (Error.Unknown_frame (Literal literal))
+  | Some decl ->
+    let%map.Result bindings = bind_frame ~ids decl ~args in
+    let held = Array.of_list decl.held in
+    (* [Frame_decl.cases] stores no [Static] value. *)
+    List.map (Frame_decl.cases decl) ~f:(fun (_, indices) ->
+      List.filter_map indices ~f:(fun index ->
+        let ({ ty; storage } : Frame_decl.Held.t) = held.(index) in
+        let ty () = subst_ty ~bindings ~ids ~resolving:Int.Set.empty ty in
+        match storage with
+        | Cell -> Some (Type.ptr (ty ()))
+        | Value -> Some (ty ())
+        | Static -> None))
+
+(* The variables of the literal's frame arguments, by what [args] have in their
+   place. *)
+and bind_frame ~ids (decl : Frame_decl.t) ~args =
+  if List.length decl.args <> List.length args
+  then
+    Error
+      (Error.Frame_arity
+         { expected = List.length decl.args; got = List.length args })
+  else (
+    let matched =
+      List.fold2_exn
+        decl.args
+        args
+        ~init:
+          { Type_match.Matched.ty_map = Int.Map.empty
+          ; row_map = Int.Map.empty
+          ; pres_map = Int.Map.empty
+          }
+        ~f:(fun init scheme instance ->
+          Type_match.match_all_vars
+            ~expand:(fun _ _ -> None)
+            ~preserve_tail:true
+            ~init
+            ~scheme
+            ~instance)
+    in
+    let bindings = Map.map matched.ty_map ~f:(fun ty -> Binding.Ty ty) in
+    let bindings =
+      Map.fold matched.row_map ~init:bindings ~f:(fun ~key ~data bindings ->
+        Map.set
+          bindings
+          ~key
+          ~data:(Binding.Row { id = fresh_id ids; row = data }))
+    in
+    Ok
+      (Map.fold matched.pres_map ~init:bindings ~f:(fun ~key ~data bindings ->
+         Map.set bindings ~key ~data:(Binding.Presence data))))
 ;;
 
 let context t =
@@ -599,11 +717,38 @@ let context t =
   }
 ;;
 
-let shape t ty =
-  match shape t (context t) ty with
+let guard f =
+  match f () with
   | result -> result
   | exception Cycle id -> Error (Error.Recursive_ty id)
   | exception Not_a_row id -> Error (Error.Row_expected id)
+;;
+
+let shape t ty = guard (fun () -> shape t (context t) ty)
+
+module Frame_parts = struct
+  type t =
+    { resume : Type.ty
+    ; cases : Type.ty list list
+    }
+end
+
+let frame_parts t coroutine =
+  guard (fun () ->
+    match Type.canonical_ty coroutine, Frame_decl.Resume.closure coroutine with
+    | TCoroutine { frame; _ }, Some resume ->
+      let rec literal (frame : Type.ty) =
+        match Type.canonical_ty frame with
+        | TFrame { id = Sealed _ as id; args } ->
+          let%bind.Result ty = expand_sealed t ~id ~args in
+          literal ty
+        | TFrame { id = Literal literal; args } ->
+          literal_frame_cases t ~ids:t.ids literal ~args
+        | _ -> Error Error.Not_a_coroutine
+      in
+      let%map.Result cases = literal frame in
+      { Frame_parts.resume; cases }
+    | _, _ -> Error Error.Not_a_coroutine)
 ;;
 
 let layout t ty =

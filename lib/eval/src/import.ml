@@ -34,3 +34,7 @@ module Arrow_modes = Stag_types.Arrow_modes
 module Mode_arg = Stag_types.Mode_arg
 module Entry_modes = Stag_types.Entry_modes
 module Type_table = Stag_types.Type_table
+module Type_match = Stag_types.Type_match
+module Frames = Stag_types.Frames
+module Frame_decl = Stag_types.Frame_decl
+module Frame_witness = Stag_types.Frame_witness

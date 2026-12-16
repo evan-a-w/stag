@@ -71,7 +71,16 @@ int    list['a]    M.t    with_x[{..'a}]        (* args postfix in brackets *)
 <'a @ 'm>{}   <(int -> int) @ local>{}          (* the mode of the code's value *)
 <unit>{x : mut int; ..'r}                        (* code assigning x *)
 <int>{x : immut int; ..'r}                       (* code not assigning x *)
+(int =[string]=> bool)['k]                       (* coroutine: arg, yield, return; frame 'k *)
+(int =[string]=> bool)[_]                        (* its frame left to inference *)
+int => string                                    (* (int =[string]=> never)[_]: an unboxed closure *)
 ```
+
+A coroutine type `(a =[y]=> r)[k]` is its frame `k` by value: `k` is a frame
+variable, `_`, or (printed only) a literal frame `<coroutine at FILE:L:C>` or a
+sealed one. A frame variable declared `'k : unsized` admits frames behind
+pointers only (as `'a : unsized` does types). A coroutine's modes are written
+on its sides as an arrow's are (`(a @ local =[y]=> r @ local)['k]`).
 
 A type argument in brackets is a type, or a row `{...}` (record-style row,
 used for row parameters). A `{...}` argument always parses as a row; given to
@@ -167,6 +176,9 @@ r \ `x                              (* restrict *)
 .~e.{x = e1; y}                     (* explicit; `y` alone is a variable: (y, None) *)
 type t   type list[int]   type (a * b)  (* a type as a value, see Reflection *)
 forget x, y in e                    (* e without x and y in scope, see Forget *)
+fun p => e                          (* coroutine, see Coroutines *)
+fun p =>> e                         (* unboxed closure: a coroutine yielding e each resume *)
+yield e   yield_from c x            (* in a coroutine *)
 ```
 
 Splice binds tighter than application (`.~f x` is `(.~f) x`), and looser than
@@ -207,6 +219,28 @@ the typechecker from the declaration (and so also for generated code: `C` of
 polymorphic variant has at most one argument, so `` `A (a, b) `` is always
 `` `A `` of a tuple. A parenthesized expression's location includes its
 parentheses.
+
+### Coroutines
+
+`fun p => e` is a coroutine taking `p` on its first resume. In its body, `yield
+e` suspends it, giving `Yield e` to the resumer, and is the next resume's
+argument; `yield_from c x` runs the coroutine `c` (a place, or a `ptr` to one)
+to its end, resuming it first with `x` and then with what this one is resumed
+with, yielding what it yields, and is its return value. A local function whose
+body yields is part of its coroutine (its calls in tail position are jumps), so
+it can't escape it. `fun p =>> e` is a coroutine that, each resume, binds `p` and
+yields `e`: of type `a => b`, it never returns.
+
+`resume (&c) x` (the prelude's, over the `Coroutine` implicit module of `c`'s
+type) runs `c` to its next suspension, giving a `step[y, r]` (`Yield y` or
+`Return r`); `c x` does the same for a mutable `c` (or a `ptr` to one) whose
+type has no other application. Resuming a returned coroutine raises
+`Coroutine_done`, one already running `Coroutine_running`, and an exception
+escaping a coroutine leaves it returned.
+
+`yield e` takes a tuple item, as `stack_ e` does (`yield a; b` is
+`(yield a); b`), and `yield_from c x` takes exactly two arguments, each an
+application's argument (`yield_from (f y) ()`).
 
 ### Forget
 

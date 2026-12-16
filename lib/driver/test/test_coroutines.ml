@@ -1907,3 +1907,250 @@ let _ =
     Error: No implicit `Copy` for (unit =[int]=> int)[<coroutine at a.stag:2:9-6:9>]: in what the frame holds (1): closures and code values have automatic `Free` but not automatic `Copy`
     |}]
 ;;
+
+let%expect_test "polymorphic locals' captures are held across yields" =
+  run
+    {|
+let gen (n : int) = fun (_ : unit) =>
+  let x = Box.make (Int.add n 1) in
+  let pair y = (y, x) in
+  yield 0;
+  match pair true with
+  | (_, b) -> b.*
+
+let _ =
+  let mut c = gen 41 in
+  let show s =
+    match s with
+    | Yield y -> print_endline (String.append "yield " (Int.to_string y))
+    | Return r -> print_endline (String.append "return " (Int.to_string r))
+  in
+  show (c ());
+  let mut d = copy c in
+  let _ = Array.make 1000 (Box.make 7) in
+  show (c ());
+  show (d ())
+
+let outer (n : int) =
+  let x = Box.make (Int.mul n 2) in
+  let pair y = (y, x) in
+  fun (_ : unit) =>
+    yield 1;
+    match pair "s" with
+    | (_, b) -> b.*
+
+let _x =
+  let mut c = outer 21 in
+  match (c (), c ()) with
+  | (Yield a, Return b) -> print_endline (Int.to_string (Int.add a b))
+  | _ -> print_endline "wrong"
+
+let make (v : 'a) (k : int) =
+  let tag (y : 'b) = (y, v, k) in
+  fun (_ : unit) =>
+    yield k;
+    match tag 0 with
+    | (_, w, k2) -> (w, k2)
+
+let _y =
+  let mut a = make "first" 5 in
+  let mut b = make 3 9 in
+  match (a (), b (), a (), b ()) with
+  | (Yield x, Yield y, Return (s, k1), Return (i, k2)) ->
+    print_endline (String.append s (Int.to_string (Int.add x (Int.add y (Int.add i (Int.add k1 k2))))))
+  | _ -> print_endline "wrong"
+|};
+  [%expect
+    {|
+    module A : sig
+      val gen : int -> (unit =[int]=> int)[<coroutine at a.stag:2:20-7:17>]
+      val _ : unit
+      val outer : int -> (unit =[int]=> int)[<coroutine at a.stag:25:2-28:19>]
+      val _x : unit
+      val make : 'a -> int -> (unit =[int]=> 'a * int)[<coroutine at a.stag:38:2-41:27>]
+      val _y : unit
+    end
+    --- output ---
+    yield 0
+    return 42
+    return 42
+    43
+    first31
+    |}]
+;;
+
+let%expect_test "yield within region_ or exclave_ is rejected" =
+  run
+    {|
+let a = fun (_ : unit) => region_ (yield 1; 2)
+let b = fun (_ : unit) => let _ = region_ (yield 1; 1) in 3
+let c = fun (x : int) => let y = yield x in region_ (Int.add y 1)
+
+let p = Ptr.make 5
+
+let e (_ : unit) : (unit =[int]=> ptr[int] @ local read_only)[_] =
+  fun (_ : unit) => exclave_ (yield 1; &p.*)
+
+let read_after (_ : unit) : (unit =[int]=> ptr[int] @ local read_only)[_] =
+  fun (_ : unit) => yield 1; &p.*
+|};
+  [%expect
+    {|
+    File "a.stag", line 2, characters 35-42:
+    2 | let a = fun (_ : unit) => region_ (yield 1; 2)
+                                           ^^^^^^^
+    Error: `yield` cannot be within `region_` (at a.stag:2:26-46): the region would be left at the suspension, while what it holds is still in use when the coroutine resumes
+    File "a.stag", line 3, characters 43-50:
+    3 | let b = fun (_ : unit) => let _ = region_ (yield 1; 1) in 3
+                                                   ^^^^^^^
+    Error: `yield` cannot be within `region_` (at a.stag:3:34-54): the region would be left at the suspension, while what it holds is still in use when the coroutine resumes
+    File "a.stag", line 9, characters 20-44:
+    9 |   fun (_ : unit) => exclave_ (yield 1; &p.*)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: [exclave_] ends the function's region, so must be the function's result, in tail position
+    |}]
+;;
+
+let%expect_test "a let's own polymorphism, not an enclosing one's, makes it \
+                 polymorphic in a frame"
+  =
+  run
+    {|
+let make (v : 'a) = fun (_ : unit) => let b = v in let p = (b, 1) in yield 0; match p with | (x, _) -> x
+
+let size_of_val (x : 'a) : int =
+  Stag.Layout.size_of (type 'a : Stag.Type.t['a])
+
+let _ =
+  let mut i = make 5 in
+  let mut s = make "str" in
+  print_endline (Int.to_string (size_of_val i));
+  print_endline (Int.to_string (size_of_val s));
+  let _ = i () in
+  let mut j = copy i in
+  let _ = s () in
+  match (i (), j (), s ()) with
+  | (Return a, Return b, Return c) ->
+    print_endline (String.append c (Int.to_string (Int.add a b)))
+  | _ -> print_endline "wrong"
+|};
+  [%expect {|
+    module A : sig
+      val make : 'a -> (unit =[int]=> 'a)[<coroutine at a.stag:2:20-104>]
+      val size_of_val : 'a -> int
+      val _ : unit
+    end
+    --- output ---
+    40
+    32
+    str10
+    |}]
+;;
+
+let%expect_test "a polymorphic capture's instances in a resume are its own" =
+  run
+    {|
+let f (n : int) =
+  let x = Box.make n in
+  let r = &x in
+  let poly y = (y, x) in
+  let direct = match poly true with | (_, b) -> b.* in
+  let mut g = fun (_ : unit) =>
+    yield direct;
+    match poly "s" with
+    | (_, b) -> b.*
+  in
+  match (g (), g ()) with
+  | (Yield a, Return b) -> Int.add (Int.add a b) r.*.*
+  | _ -> 0
+
+let _ = print_endline (Int.to_string (f 4))
+|};
+  [%expect {|
+    module A : sig
+      val f : int -> int
+      val _ : unit
+    end
+    --- output ---
+    12
+    |}]
+;;
+
+let%expect_test "copies of a spliced literal in one run, and a copy holding \
+                 other values"
+  =
+  run
+    {|
+let step_value (s : step[int, int]) =
+  match s with
+  | Yield y -> Int.mul y 100
+  | Return r -> r
+
+let with_splice (k : <int>{}) =
+  .< fun (x : int) => let y = yield (Int.add x .~k) in Int.add y .~k >.
+
+let held (x : <'a>{}) =
+  .< fun (_ : unit) => let v = .~x in yield 0; v >.
+
+let twice _ : int =
+  Stag.Code.run
+    .< let mut c = .~(with_splice .< 1000 >.) in
+       let mut d = .~(with_splice .< 5 >.) in
+       let a = step_value (resume (&c) 2) in
+       let b = step_value (resume (&d) 3) in
+       let e = step_value (resume (&c) 1) in
+       let f = step_value (resume (&d) 1) in
+       Int.add (Int.add a b) (Int.add e f) >.
+
+let typed _ : string =
+  Stag.Code.run
+    .< let mut i = .~(held .< 41 >.) in
+       let mut s = .~(held .< "s" >.) in
+       let _ = i () in
+       let _ = s () in
+       match (i (), s ()) with
+       | (Return n, Return t) -> String.append t (Int.to_string n)
+       | _ -> "wrong" >.
+
+let _ =
+  print_endline (Int.to_string (twice ()));
+  print_endline (typed ())
+|};
+  [%expect {|
+    module A : sig
+      val step_value : step[int, int] -> int
+      val with_splice : <int>{} -> <(int =[int]=> int)[<coroutine at a.stag:8:5-68>]>{..'a}
+      val held : <'a>{} -> <(unit =[int]=> 'a)[<coroutine at a.stag:11:5-48>]>{..'b}
+      val twice : 'a -> int
+      val typed : 'a -> string
+      val _ : unit
+    end
+    --- output ---
+    102007
+    s41
+    |}];
+  run
+    {|
+let with_splice k =
+  .< fun (x : int) => let y = yield (Int.add x .~k) in Int.add y .~k >.
+
+let local _ : int =
+  Stag.Code.run
+    .< let k = 7 in
+       let mut c = .~(with_splice .< k >.) in
+       match resume (&c) 2 with
+       | Yield y -> y
+       | Return r -> r >.
+
+let _ = print_endline (Int.to_string (local ()))
+|};
+  [%expect {|
+    module A : sig
+      val with_splice : <int>{x?'a : immut int; y?'b : immut int; ..'c} -> <(int =[int]=> int)[<coroutine at a.stag:3:5-68>]>{..'d} where ..'c <= {..'d} except [x; y] under [closure]
+      val local : 'a -> int
+      val _ : unit
+    end
+    Error: a.stag:3:5-68: This copy of the coroutine at a.stag:3:5-68 holds other values than it, as code spliced into it refers to locals of the code it is in: its frame would differ from the coroutine's
+    --- output ---
+    |}]
+;;

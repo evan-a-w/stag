@@ -478,7 +478,8 @@ module Expr = struct
           }
       | Apply_macro of Syntax.Macro.t * Syntax.Expr.t
       | Coroutine of
-          { arg : Pattern.t
+          { literal : Coroutine_id.t option
+          ; arg : Pattern.t
           ; arg_annot : Syntax.Annot.t
           ; ret_annot : Syntax.Type_expr.t option
           ; body : t
@@ -616,7 +617,8 @@ module Expr = struct
     | Apply_macro (macro, inner) -> Apply_macro (macro, inner)
     | Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure } ->
       Coroutine
-        { arg = Pattern.Syntax arg
+        { literal = None
+        ; arg = Pattern.Syntax arg
         ; arg_annot
         ; ret_annot
         ; body = sub body
@@ -772,9 +774,11 @@ module Expr = struct
           Package_slot { pkg = sub pkg; index; slot_kinds }
       in
       Dynamic_exn_construct { source; modalities; args = subs args }
-    | Coroutine { id = _; arg; arg_annot; ret_annot; unboxed_closure; body } ->
+    | Coroutine
+        { id; arg; arg_annot; ret_annot; unboxed_closure; body; reached = _ } ->
       Coroutine
-        { arg = Pattern.Generated arg
+        { literal = Some id
+        ; arg = Pattern.Generated arg
         ; arg_annot
         ; ret_annot
         ; body = sub body
@@ -978,6 +982,17 @@ module Expr = struct
             }
       in
       Dynamic_exn_construct { source; modalities; args = subs args }
+    | Coroutine { literal; arg; arg_annot; ret_annot; unboxed_closure; body } ->
+      Coroutine
+        { literal = Some literal
+        ; arg = Pattern.Decoded (arg, recorded)
+        ; arg_annot
+        ; ret_annot
+        ; body = sub body
+        ; unboxed_closure
+        }
+    | Yield inner -> Yield (sub inner)
+    | Yield_from (co, arg) -> Yield_from (sub co, sub arg)
     | Expect expected -> Expect expected
     | Type ty -> Type ty
   ;;

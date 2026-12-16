@@ -332,6 +332,9 @@ module Expr = struct
       | Package_addr_mut
       | Fresh_exn
       | Dynamic_exn_construct
+      | Coroutine
+      | Yield
+      | Yield_from
     [@@deriving sexp_of, equal, compare, hash, enumerate]
 
     let c_type = "expr_tag"
