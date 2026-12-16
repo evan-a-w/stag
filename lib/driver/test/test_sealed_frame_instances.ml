@@ -216,7 +216,6 @@ let _ =
     end
     --- output ---
     instantiated
-    instantiated
     x!
     |}]
 ;;

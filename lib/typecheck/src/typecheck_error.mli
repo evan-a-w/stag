@@ -204,6 +204,7 @@ module Kind : sig
         ; name : string
         ; ty : string
         }
+    | Package_sealed_frame of { name : string }
     | Package_type_unknown
     | Not_a_package of { got : string }
     | Unpack_type_unknown

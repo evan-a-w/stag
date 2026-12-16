@@ -1180,9 +1180,10 @@ and check_toplevel_in
             Program_env.allocation_id program)
         in
         let body, functor_body_sites =
-          if Module_scope.in_instance toplevel.module_
-             || (Module_scope.in_functor_body toplevel.module_
-                 && not (Toplevel_binding.is_specialization toplevel))
+          if toplevel.of_module_code
+             && (Module_scope.in_instance toplevel.module_
+                 || (Module_scope.in_functor_body toplevel.module_
+                     && not (Toplevel_binding.is_specialization toplevel)))
           then (
             let body, index = Implicit_specialize.index_sites toplevel.expr in
             body, Some index)
@@ -1216,7 +1217,8 @@ and check_toplevel_in
           ; in_generic_implicit_body =
               Toplevel_binding.has_implicit_params toplevel
           ; in_functor_specialization =
-              Module_scope.in_instance toplevel.module_
+              toplevel.of_module_code
+              && Module_scope.in_instance toplevel.module_
               && Toplevel_binding.is_specialization toplevel
           ; generated = toplevel.generated
           ; syntax_splice = None
@@ -3928,6 +3930,62 @@ and applies_type_parameterised
       | Local _ | Synthesized _ -> false)
   | Static _ | Local _ | Synthesized _ -> false
 
+(* The function of the instance of a sealed frame ([Sealed_frame] plan [synth])
+   for [kind]: its [Frame_template] applied to the instances of what it is over,
+   specialised inline for local ones. *)
+and sealed_frame_instance t (scope : Scope.t) ~loc synth kind =
+  let args = Implicit_synth.frame_template_args synth in
+  if not (List.exists args ~f:Implicit_resolve.Resolved.contains_local)
+  then
+    Implicit_synth.frame_instance
+      scope.program
+      ~viewpoint:scope.module_
+      ~loc
+      synth
+      kind
+  else (
+    let template =
+      match synth.plan with
+      | Sealed_frame { frame; _ } ->
+        Implicit_synth.frame_template scope.program frame kind
+      | _ -> None
+    in
+    match template with
+    | None ->
+      expr_fail
+        scope
+        ~loc
+        (Typecheck_error.create
+           ~loc
+           (Unsupported
+              "copying or freeing, with a local instance, a sealed frame whose \
+               signature is not matched yet"))
+    | Some template ->
+      specialize_inline_expr
+        t
+        scope
+        ~at:(Mode_rules.Expected.fresh (Scope.modes scope))
+        ~loc
+        ~memo_id:(Some (Typed.Toplevel_ident.stamp template.ident))
+        ~name:(Typed.Toplevel_ident.name template.ident).name
+        ~nonrec_:false
+        ~def_module:template.module_
+        ~def_locals:(Env.create ())
+        ~def_local_modules:String.Map.empty
+        ~def_local_modules_by_path:Module_path.Map.empty
+        ~def_local_implicits:[]
+        ~def_row_args:Int.Map.empty
+        ~def_local_implicit_funs:String.Map.empty
+        ~functor_body_binding:""
+        ~functor_body_sites:None
+        ~implicit_params:template.implicit_params
+        ~args:(List.map (Toplevel_binding.args template) ~f:Source.Expr.binding)
+        ~annot:template.annot
+        ~mode_annot:template.mode
+        ~whole_annot:template.whole_annot
+        ~body:(Source.Expr.Syntax template.expr)
+        ~resolved_args:args)
+
 and materialize_resolved_as_local
   ?(self_entries = Int.Table.create ())
   ?(self_mods = Int.Table.create ())
@@ -4434,15 +4492,7 @@ and materialize_resolved_as_local
                            ~lookup_self
                            ~lookup_sub
                            ~frame_instance:
-                             (Implicit_synth.frame_instance
-                                body_scope.program
-                                ~viewpoint:body_scope.module_
-                                ~loc
-                                ~materialize_sub:
-                                  (Implicit_specialize.materialize_static_module
-                                     body_scope.program
-                                     ~viewpoint:body_scope.module_
-                                     ~loc))
+                             (sealed_frame_instance t body_scope ~loc)
                            ~kind:fn_kind
                            ~arg_ident
                            synth)
@@ -8010,6 +8060,8 @@ and record_frame_info (scope : Scope.t) plan ~frame_args ~copy ~loc =
       let storage : Frame_decl.Held.Storage.t =
         if Suspension_plan.is_polymorphic ident
         then Static
+        else if Suspension_plan.is_instance plan ident
+        then Instance
         else if (captured && captured_cell ident)
                 || Suspension_plan.is_shared_cell plan ident
         then Cell
@@ -8203,7 +8255,27 @@ and yield_from_type
         ~ret_mode:child_step
         ~ty:ret_ty
         ~loc;
+      (* Its instance is made once ([coroutine_instance], whose implicit
+         argument is resolved from the child's type) and held: made at each
+         resume, an instance's module state would be made anew. *)
+      let prelude_var name =
+        Source.Expr.Syntax
+          (Located.create
+             ~loc
+             (Syntax.Expr.Var
+                ( Syntax.Decl_path.Resolved (Syntax.Decl_name.of_canonical name)
+                , Syntax.Annot.none )))
+      in
+      let instance_ty = Scope.fresh_ty t scope in
       let resume =
+        check_expr
+          t
+          scope
+          ~at:(Mode_rules.Expected.fresh modes)
+          ~expr:(prelude_var Prelude_name.resume_instance)
+          ~ty:(arrow instance_ty resume_ty)
+      in
+      let instance =
         check_expr
           t
           scope
@@ -8212,16 +8284,27 @@ and yield_from_type
             (Source.Expr.Syntax
                (Located.create
                   ~loc
-                  (Syntax.Expr.Var
-                     ( Syntax.Decl_path.Resolved
-                         (Syntax.Decl_name.of_canonical Prelude_name.resume)
-                     , Syntax.Annot.none ))))
-          ~ty:resume_ty
+                  (Syntax.Expr.App
+                     ( Located.create
+                         ~loc
+                         (Syntax.Expr.Var
+                            ( Syntax.Decl_path.Resolved
+                                (Syntax.Decl_name.of_canonical
+                                   Prelude_name.coroutine_instance)
+                            , Syntax.Annot.none ))
+                     , Located.create ~loc (Syntax.Expr.Lit Unit) ))))
+          ~ty:instance_ty
       in
       expr_node
         ~loc
         (Yield_from
-           { child; child_is_ptr; arg; resume; yield_ty = ctx.yield_ty })
+           { child
+           ; child_is_ptr
+           ; arg
+           ; instance = Some instance
+           ; resume
+           ; yield_ty = ctx.yield_ty
+           })
         ret_ty)
     else if not is_coroutine
     then
@@ -8286,7 +8369,13 @@ and yield_from_type
         expr_node
           ~loc
           (Yield_from
-             { child; child_is_ptr; arg; resume; yield_ty = ctx.yield_ty })
+             { child
+             ; child_is_ptr
+             ; arg
+             ; instance = None
+             ; resume
+             ; yield_ty = ctx.yield_ty
+             })
           ret_ty
       in
       if matches then node else expr_node ~loc (Error [ node ]) Type.error)
@@ -10014,7 +10103,10 @@ let check_pending_applications
                     ~functor_:functor_name
                     arg
                     compiled_sig;
-                  Hash_set.add program.functor_instances applied;
+                  Hashtbl.set
+                    program.functor_instances
+                    ~key:applied
+                    ~data:viewpoint;
                   Sig_match.witness_parameter_frames
                     sig_match_callbacks
                     t
@@ -10078,19 +10170,19 @@ let drain_instances ?within_seal t (program : Program_env.t) module_ =
       done;
       !ran_any
     in
-    (* The instances of sealed frames, once their seals are matched (at
-       [check_pending]): those whose implementations are not known stay. *)
+    (* The instances of sealed frames used before their seals are matched (at
+       [check_pending]). *)
     let had_frame_instances =
       let pending = program.pending_frame_instances in
       let unbuilt = Queue.create () in
       let ran_any = ref false in
       while not (Queue.is_empty pending) do
-        let build = Queue.dequeue_exn pending in
+        let ((_, build) as pending_build) = Queue.dequeue_exn pending in
         match build t with
         | Some instance ->
           ran_any := true;
           ignore (check_toplevel t program instance : Scc_frame.t)
-        | None -> Queue.enqueue unbuilt build
+        | None -> Queue.enqueue unbuilt pending_build
       done;
       Queue.blit_transfer ~src:unbuilt ~dst:pending ();
       !ran_any
@@ -10721,6 +10813,21 @@ let check_module t (program_env : Program_env.t) module_
         in
         check_deferred [] deferred))
   in
+  (* What stays unbuilt is of a seal not matched (reported) or of a module known
+     by its interface only, whose code is not run. *)
+  if List.is_empty (Program_env.errors program_env)
+  then
+    Queue.iter program_env.pending_frame_instances ~f:(fun (frame, _) ->
+      match frame with
+      | Sealed { value; _ }
+        when Option.exists
+               (Program_env.find_toplevel program_env value)
+               ~f:(fun tl -> tl.declared) -> ()
+      | _ ->
+        raise_s
+          [%message
+            "Typecheck: the instance of a sealed frame was not built"
+              (frame : Frame_id.t)]);
   let expect_tests, benches = List.partition_map checked ~f:Fn.id in
   let program =
     { Typed.Program.sccs = Queue.to_list program_env.sccs |> List.map ~f:fst

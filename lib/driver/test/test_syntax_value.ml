@@ -76,6 +76,8 @@ let%expect_test "the prelude's signature" =
     end
     implicit module Coroutine_frame ['a, 'b, 'c, 'd] : Coroutine with type t = ('a =['b]=> 'c)['d] with type arg = 'a with type yield = 'b with type ret = 'c
     val resume : {C : Coroutine} -> ptr[C.t] @ local -> C.arg -> step[C.yield, C.ret]
+    val coroutine_instance : {C : Coroutine} -> unit -> (module sig type t = C.t type arg = C.arg type yield = C.yield type ret = C.ret val resume : ptr[C.t] @ local -> (C.arg -> step[C.yield, C.ret]) @ local end)
+    val resume_instance : (module sig type t = 'a type arg = 'b type yield = 'c type ret = 'd val resume : ptr['a] @ local -> ('b -> step['c, 'd]) @ local end) -> ptr['a] @ local -> 'b -> step['c, 'd]
     module type Fn = sig
       type t : unsized
       type arg

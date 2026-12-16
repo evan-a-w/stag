@@ -289,5 +289,4 @@ yield_from a generic hand-written Coroutine of an implicit functor:
   $ stag compile yield_from_functor.stag -o yield_from_functor
   $ ./yield_from_functor
   instantiated
-  instantiated
   x!

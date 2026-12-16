@@ -99,9 +99,13 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.box: abstract type
     prelude.call: value : {F : Fn_mut} -> ptr[F.t] @ local -> F.arg -> F.ret
     prelude.resume: value : {C : Coroutine} -> ptr[C.t] @ local -> C.arg -> step[C.yield, C.ret]
+    prelude.coroutine_instance: value : {C : Coroutine} -> unit -> (module sig type t = C.t type arg = C.arg type yield = C.yield type ret = C.ret val resume : ptr[C.t] @ local -> (C.arg -> step[C.yield, C.ret]) @ local end)
+    prelude.resume_instance: value : (module sig type t = 'a type arg = 'b type yield = 'c type ret = 'd val resume : ptr['a] @ local -> ('b -> step['c, 'd]) @ local end) -> ptr['a] @ local -> 'b -> step['c, 'd]
     prelude.call_read_only: value : {F : Fn} -> ptr[F.t] @ local read_only -> F.arg -> F.ret
     prelude.Copy: module type
     prelude.Free: module type
+    prelude.copy: value : {C : Copy} -> C.t -> C.t
+    prelude.free: value : {F : Free} -> F.t @ local -> unit
     prelude.list: variant type
     prelude.offset: abstract type
     prelude.option: variant type

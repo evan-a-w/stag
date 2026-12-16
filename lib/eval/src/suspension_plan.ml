@@ -98,6 +98,7 @@ type t =
   ; captures : Typed.Ident.t list
   ; suspensions : Suspension.t list
   ; shared_cells : Typed.Ident.Set.t
+  ; instances : Typed.Ident.Set.t
   }
 [@@deriving sexp_of]
 
@@ -107,6 +108,7 @@ let start t = t.start
 let block t id = t.blocks.(id)
 let blocks t = Array.to_list t.blocks
 let is_shared_cell t ident = Set.mem t.shared_cells ident
+let is_instance t ident = Set.mem t.instances ident
 
 let block_exprs (block : Block.t) =
   List.concat_map block.stmts ~f:Stmt.exprs @ Terminator.exprs block.terminator
@@ -145,6 +147,7 @@ module Builder = struct
     ; mutable current : Open.t
     ; stamps : Stamp_counter.t
     ; level : int
+    ; instances : Typed.Ident.Hash_set.t
     }
 
   let new_block t ~params ~handlers =
@@ -166,7 +169,12 @@ module Builder = struct
       { Open.id = 0; params = []; handlers = []; stmts = []; terminator = None }
     in
     Queue.enqueue blocks start;
-    { blocks; current = start; stamps; level }
+    { blocks
+    ; current = start
+    ; stamps
+    ; level
+    ; instances = Typed.Ident.Hash_set.create ()
+    }
   ;;
 
   let check_open (block : Open.t) =
@@ -371,10 +379,7 @@ let rec effect_free (ctx : Ctx.t) (e : Typed.Expr.t) =
       | Val e -> effect_free ctx e
       | Mut (Local _ | Toplevel _) | Exn (Static _ | Local _) -> true
       | Mut (Package_slot _) | Exn (Package_slot _) -> false)
-  | App _ -> partial_builtin e
-  (* An implicit argument: the typechecker plans the frame before it is settled,
-     so it is taken as its instance's path, whatever it settles to. *)
-  | Settled_splice _ -> true
+  | App (f, x) -> partial_builtin e && effect_free ctx f && effect_free ctx x
   | _ -> false
 ;;
 
@@ -432,7 +437,7 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
            (Suspend { value; resume = resume.id; loc = e.loc });
          Builder.switch b resume;
          var arg ~loc:e.loc
-       | Yield_from { child; child_is_ptr; arg; resume; yield_ty } ->
+       | Yield_from { child; child_is_ptr; arg; instance; resume; yield_ty } ->
          (* [yield_from (&place)] takes the place's address anew at each resume:
             the frame keeps the place, not a borrow of it. What the place's path
             evaluates (a pointer, an array and its index) is evaluated once,
@@ -474,6 +479,7 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
               ~child_is_ptr
               ~child_atom
               ~arg_atom
+              ~instance
               ~resume
               ~yield_ty)
        | Let { yielding = true; ident; args; body; in_; _ } ->
@@ -680,11 +686,11 @@ and refresh_fn (b : Builder.t) ctx f (fn : Ctx.Fn.t) : Ctx.Fn.t =
      | _ -> assert false)
 
 (* [loop a: match resume child a with Yield y -> a <- yield y; loop a | Return r -> r].
-   [resume], the typechecker's (a function its child's type determines, with its
-   implicit arguments), is evaluated afresh at each resume if it has no effects
-   ([effect_free]): the frame then holds what it refers to, not the function,
-   which (as a closure) would have no [Copy]. An implicit instance made locally
-   (of a type-parameterised implicit module) is then made at each resume. *)
+   [resume], the typechecker's, is evaluated afresh at each resume if it has no
+   effects ([effect_free]): the frame then holds what it refers to, not the
+   function, which (as a closure) would have no [Copy]. A user coroutine's
+   [instance] is made once, before the loop, and held ([is_instance]): [resume]
+   takes it first. *)
 and yield_from
   b
   (ctx : Ctx.t)
@@ -693,6 +699,7 @@ and yield_from
   ~child_is_ptr
   ~child_atom
   ~(arg_atom : Typed.Expr.t)
+  ~(instance : Typed.Expr.t option)
   ~(resume : Typed.Expr.t)
   ~yield_ty
   =
@@ -726,6 +733,19 @@ and yield_from
       | None ->
         raise_s [%message "Suspension_plan: [yield_from]'s resume suspends"])
   in
+  let instance =
+    Option.map instance ~f:(fun instance ->
+      match split b ctx ~kind:Value ~stable:false instance with
+      | None ->
+        raise_s [%message "Suspension_plan: [yield_from]'s instance suspends"]
+      | Some atom ->
+        let ident =
+          Builder.fresh b ~name:"$instance" ~ty:atom.ty ~mode:atom.made.at
+        in
+        Builder.emit b (Let { ident; value = atom });
+        Hash_set.add b.instances ident;
+        var ident ~loc)
+  in
   let loop = Builder.new_block b ~params:[ arg ] ~handlers:ctx.handlers in
   Builder.terminate b (Jump { target = loop.id; args = [ arg_atom ] });
   Builder.switch b loop;
@@ -736,15 +756,21 @@ and yield_from
       raise_s [%message "Suspension_plan: [yield_from]'s resume suspends"]
   in
   let step_ty = Type.TCon (Prelude_name.step, [ ATy yield_ty; ATy e.ty ]) in
-  let resume_child =
-    match Type.canonical_ty resume_atom.ty with
-    | TArrow (_, ty, _) -> expr ~loc ty (App (resume_atom, child_ptr))
+  let apply (f : Typed.Expr.t) x =
+    match Type.canonical_ty f.ty with
+    | TArrow (_, ty, _) -> expr ~loc ty (App (f, x))
     | ty ->
       raise_s
         [%message
           "Suspension_plan: [yield_from]'s resume is not a function"
             (ty : Type.ty)]
   in
+  let resume_atom =
+    match instance with
+    | None -> resume_atom
+    | Some instance -> apply resume_atom instance
+  in
+  let resume_child = apply resume_atom child_ptr in
   let scrutinee = expr ~loc step_ty (App (resume_child, var arg ~loc)) in
   let yielded = Builder.fresh b ~name:"$yielded" ~ty:yield_ty ~mode:None in
   let returned = Builder.fresh b ~name:"$returned" ~ty:e.ty ~mode:e.made.at in
@@ -1111,6 +1137,7 @@ let create
   ; captures
   ; suspensions
   ; shared_cells = shared_cells blocks
+  ; instances = Typed.Ident.Set.of_hash_set b.instances
   }
 ;;
 

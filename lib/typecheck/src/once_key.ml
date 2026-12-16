@@ -413,6 +413,7 @@ module Error_key = struct
       | Package_implicit_value of string
       | Package_implicit_module of string
       | Package_unsized_value of string * string * string
+      | Package_sealed_frame of string
       | Package_type_unknown
       | Not_a_package of string
       | Unpack_type_unknown
@@ -685,6 +686,7 @@ module Error_key = struct
       | Package_implicit_module { name } -> Package_implicit_module name
       | Package_unsized_value { kind; name; ty } ->
         Package_unsized_value (kind, name, ty)
+      | Package_sealed_frame { name } -> Package_sealed_frame name
       | Package_type_unknown -> Package_type_unknown
       | Not_a_package { got } -> Not_a_package got
       | Unpack_type_unknown -> Unpack_type_unknown

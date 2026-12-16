@@ -17,13 +17,13 @@ let held_at (t : t) fresh ~args =
       | Row var -> Int.max acc (Type.Var.rank_exn var)
       | Presence var -> Int.max acc (Type.Var.rank_exn var))
   in
-  (* A [Static] value is not in the frame: there is nothing of it to copy or
-     free, as of a [unit]. *)
+  (* A [Static] value is not in the frame, and an [Instance] is shared: there is
+     nothing of them to copy or free, as of a [unit]. *)
   let held =
     List.map t.held ~f:(fun (held : Frame_decl.Held.t) ->
       match held.storage with
       | Value | Cell -> held.ty
-      | Static -> Type.unit)
+      | Static | Instance -> Type.unit)
   in
   match
     Scheme.instantiate fresh ~rank (TTuple (t.args @ held)) |> Type.canonical_ty

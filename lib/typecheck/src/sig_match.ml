@@ -373,7 +373,7 @@ let check_value_type
   ~display
   ~sig_self
   ~frames_at
-  ~(owner : Scope.t)
+  ~(owner : Scope.t Lazy.t)
   ~(compiled_val : Compiled_sig.Val.t)
   ~got
   ~got_scheme
@@ -505,10 +505,24 @@ let check_value_type
             Frame_id.map_value id ~f:(fun value ->
               Canonical_name.create frames_at value.name)
           in
-          Frames.record_sealed
-            program.frames
-            id
-            { witness; owner = Module_scope.path owner.module_ };
+          let owner = force owner in
+          if Option.is_none (Frames.find_sealed program.frames id)
+          then
+            Frames.record_sealed
+              program.frames
+              id
+              { witness
+              ; owner = Module_scope.path owner.module_
+              ; instances =
+                  Frame_template.create
+                    program
+                    ~owner:owner.module_
+                    ~loc
+                    witness
+                    (match id with
+                     | Sealed { ability; _ } -> ability
+                     | Literal _ -> Opaque)
+              };
           check_frame_ability
             t
             owner
@@ -745,7 +759,7 @@ let match_value
     ~display:(Shown.ty t shown)
     ~sig_self
     ~frames_at:(Option.value frames_at ~default:sig_self)
-    ~owner:(callbacks.toplevel_scope t program toplevel.module_)
+    ~owner:(lazy (callbacks.toplevel_scope t program toplevel.module_))
     ?abstract_types
     ?on_inferred
     ~compiled_val
@@ -1303,7 +1317,7 @@ let match_compiled_value
       ~display:(Shown.ty t shown)
       ~sig_self
       ~frames_at:sig_self
-      ~owner:scope
+      ~owner:(Lazy.from_val scope)
       ~compiled_val
       ~got
       ~got_scheme:(Some got_val.scheme)

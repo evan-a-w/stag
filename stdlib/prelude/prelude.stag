@@ -91,6 +91,18 @@ end
 
 let resume {C : Coroutine} (c : ptr[C.t] @ local) (a : C.arg) : step[C.yield, C.ret] = C.resume c a
 
+(* What [yield_from] of a user coroutine resumes it through: its instance,
+   made once, and [resume_instance] of it at each resume. *)
+let coroutine_instance {C : Coroutine} (_ : unit)
+  : (module Coroutine with type t = C.t with type arg = C.arg with type yield = C.yield with type ret = C.ret) =
+  (module C : Coroutine with type t = C.t with type arg = C.arg with type yield = C.yield with type ret = C.ret)
+
+let resume_instance
+  (instance : (module Coroutine with type t = 'k with type arg = 'a with type yield = 'y with type ret = 'r))
+  (c : ptr['k] @ local) (a : 'a) : step['y, 'r] =
+  let module C = (val instance : Coroutine with type t = 'k with type arg = 'a with type yield = 'y with type ret = 'r) in
+  C.resume c a
+
 (* A callable that only reads itself: [f x] of a read-only [f]. *)
 module type Fn = sig
   type t : unsized

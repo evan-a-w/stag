@@ -46,11 +46,22 @@ val mark_site_dependent : t -> Coroutine_id.t -> unit
 val resumes_by_type : t -> Coroutine_id.t -> bool
 
 module Sealed : sig
-  (** What a sealed frame stands for, and the module whose implementation gives
-      it: the instances of the frame are made there. *)
+  (** The functions a sealed frame's [Free] (and [Copy]) instance is made of,
+      taking the instances of what the frame is over as implicit arguments. *)
+  module Instances : sig
+    type t =
+      { free : Canonical_name.t
+      ; copy : Canonical_name.t option
+      }
+  end
+
+  (** What a sealed frame stands for, the module whose implementation gives it,
+      and, if its signature lets users free (or copy) it, its instances, made in
+      [owner]. *)
   type t =
     { witness : Frame_witness.t
     ; owner : Module_path.t
+    ; instances : Instances.t option
     }
 end
 

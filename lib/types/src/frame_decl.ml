@@ -6,6 +6,7 @@ module Held = struct
       | Value
       | Cell
       | Static
+      | Instance
     [@@deriving sexp_of, compare, equal]
   end
 
@@ -63,7 +64,7 @@ let cases { held; layout = { captures; live }; _ } =
   let stored =
     List.filter ~f:(fun index ->
       match held.(index).storage with
-      | Value | Cell -> true
+      | Value | Cell | Instance -> true
       | Static -> false)
   in
   ((Case.Start, stored captures)

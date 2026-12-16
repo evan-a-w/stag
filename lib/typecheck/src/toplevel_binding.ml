@@ -71,6 +71,7 @@ type t =
   ; kind : Kind.t
   ; export : string Located.t option
   ; generated : Generated.t option
+  ; of_module_code : bool
   ; quoted_splice : bool Lazy.t
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
@@ -95,6 +96,7 @@ let create
   ?bound_implicits
   ?bound_row_scheme
   ?(whole_annot = false)
+  ?(of_module_code = true)
   ~ident
   ~module_
   ~kind
@@ -124,6 +126,7 @@ let create
   ; expr
   ; export
   ; generated
+  ; of_module_code
   ; quoted_splice = lazy (has_quoted_splice expr)
   ; state = Unchecked
   ; pending_uses = []

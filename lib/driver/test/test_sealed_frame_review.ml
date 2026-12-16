@@ -1,7 +1,7 @@
 open! Import
 
-(* Reproducers from a review of sealed [[_ : Copy]] frame instances. Each
-   expectation is the correct behaviour; they fail until fixed. *)
+(* Reproducers from a review of sealed [[_ : Copy]] frame instances, and of
+   holding a [yield_from] child's [Coroutine] instance. *)
 
 let run source = File_check.check ~run:true source
 
@@ -425,5 +425,135 @@ let _ = dup (V 1)
     copy v
     free v
     free v
+    |}]
+;;
+
+let%expect_test "a copy of a frame suspended in [yield_from] of a hand-written \
+                 instance shares the instance it holds"
+  =
+  run
+    {|
+type once['a] = { v : 'a }
+
+implicit module Count ['a] {D : Copy with type t = 'a} : Coroutine with type t = once['a] with type arg = unit
+    with type yield = int with type ret = 'a = struct
+  let calls = Ptr.make 0
+  type t = once['a]
+  type arg = unit
+  type yield = int
+  type ret = 'a
+  let resume (c : ptr[t] @ local) (_ : unit) : step[int, 'a] =
+    calls.* <- Int.add calls.* 1;
+    match Int.lt calls.* 4 with
+    | true -> Yield calls.*
+    | false -> Return c.*.v
+end
+
+let body = fun (_ : unit) =>
+  let s = yield_from { v = "x" } () in
+  String.append s "!"
+
+let drain (name : string) (c : ptr[(unit =[int]=> string)[_]] @ local) =
+  match resume c () with
+  | Yield n -> (print_endline (String.append name (Int.to_string n)); drain name c)
+  | Return s -> print_endline (String.append name s)
+
+let _ =
+  let mut a = body in
+  (match resume (&a) () with Yield n -> print_endline (Int.to_string n) | Return s -> print_endline s);
+  let mut b = copy a in
+  drain "a " (&a);
+  drain "b " (&b);
+  free a;
+  free b
+|};
+  [%expect
+    {|
+    module A : sig
+      type once['a] = { v : 'a }
+      implicit module Count ['a] {D : Copy with type t = 'a} : Coroutine with type t = once['a] with type arg = unit with type yield = int with type ret = 'a
+      val body : (unit =[int]=> string)[<coroutine at a.stag:18:11-20:21>]
+      val drain : string -> ptr[(unit =[int]=> string)['a]] @ local -> unit
+      val _ : unit
+    end
+    --- output ---
+    1
+    a 2
+    a 3
+    a x!
+    b x!
+    |}]
+;;
+
+let%expect_test "a sealed frame copied with a local instance before its seal \
+                 is matched"
+  =
+  run
+    {|
+module H : sig
+  val hold : 'a -> (unit =[int]=> int)[_ : Copy]
+end = struct
+  let hold x = fun (_ : unit) => (yield 0; let _ = x in 1)
+end
+type v = V of int
+let dup (n : string) (x : v) =
+  let implicit module C : Copy with type t = v = struct
+    type t = v
+    let free (_ : t @ local) = print_endline (String.append "free " n)
+    let copy (x : t) = (print_endline (String.append "copy " n); x)
+  end in
+  let mut a = H.hold x in
+  let mut b = copy a in
+  free a;
+  free b
+let _ = dup "v" (V 1)
+|};
+  [%expect
+    {|
+    File "a.stag", line 15, characters 14-18:
+    15 |   let mut b = copy a in
+                       ^^^^
+    Error: Unsupported: copying or freeing, with a local instance, a sealed frame whose signature is not matched yet
+    File "a.stag", line 16, characters 2-6:
+    16 |   free a;
+           ^^^^
+    Error: Unsupported: copying or freeing, with a local instance, a sealed frame whose signature is not matched yet
+    File "a.stag", line 17, characters 2-6:
+    17 |   free b
+           ^^^^
+    Error: Unsupported: copying or freeing, with a local instance, a sealed frame whose signature is not matched yet
+    |}]
+;;
+
+let%expect_test "a package cannot seal a frame" =
+  run
+    {|
+module type S = sig
+  val make : int -> (unit =[int]=> int)[_ : Copy]
+end
+let p : (module S) = (module struct
+  let make (n : int) = fun (_ : unit) => (yield n; n)
+end : S)
+let q =
+  let module P = (val p : S) in
+  let mut a = P.make 1 in
+  let b = copy a in
+  free a; b
+|};
+  [%expect
+    {|
+    Error: Unbound value P.make
+    File "a.stag", line 5, characters 8-18:
+    5 | let p : (module S) = (module struct
+                ^^^^^^^^^^
+    Error: The value `make` of a first-class module package seals a coroutine's frame with an ability (`[_ : Copy]` or `[_ : Free]`): a package cannot, as the instances are of each module packed
+    File "a.stag", line 7, characters 6-7:
+    7 | end : S)
+              ^
+    Error: The value `make` of a first-class module package seals a coroutine's frame with an ability (`[_ : Copy]` or `[_ : Free]`): a package cannot, as the instances are of each module packed
+    File "a.stag", line 9, characters 26-27:
+    9 |   let module P = (val p : S) in
+                                  ^
+    Error: The value `make` of a first-class module package seals a coroutine's frame with an ability (`[_ : Copy]` or `[_ : Free]`): a package cannot, as the instances are of each module packed
     |}]
 ;;

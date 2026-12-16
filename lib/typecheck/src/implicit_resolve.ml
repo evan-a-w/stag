@@ -77,13 +77,13 @@ module Synthesized = struct
         { frame : Frame_id.t
         ; args : (Type.ty * resolved option) list
         }
-    (** A frame its signature seals [[_ : Copy]] (or [Free]): by the instance
-        its implementation's frame has, given those of what it is over ([args]),
-        built once the program's seals are all matched
-        ([Program_env.frame_instance]). *)
+    (** A frame its signature seals [[_ : Copy]] (or [Free]): by the
+        [Frame_template] its sealing module exports, applied to the instances of
+        what it is over ([args]). *)
     | Frame_arg of int
-    (** In the instance of a sealed frame's implementation, that of what it is
-        over, numbered from 0: [subst_frame_args] replaces it. *)
+    (** In checking the ability a signature gives a sealed frame
+        ([Frame_ability_check]), the instance of what it is over, numbered from
+        0, assumed. *)
 
   and resolved =
     | Static of Module_path.t
@@ -184,56 +184,6 @@ module Resolved = struct
         (frame, List.map args ~f:(fun (_, r_opt) -> Option.map r_opt ~f:key))
     | Frame_arg i -> Frame_arg i
     | Recursive_self id -> Recursive_self id
-  ;;
-
-  let rec subst_frame_args t ~args =
-    let opt = Option.map ~f:(subst_frame_args ~args) in
-    match t with
-    | Static _ | Local _ -> t
-    | Apply_implicit { functor_path; args = applied } ->
-      Apply_implicit
-        { functor_path; args = List.map applied ~f:(subst_frame_args ~args) }
-    | Synthesized ({ plan; _ } as synth) ->
-      let entries = List.map ~f:(fun (label, ty, r) -> label, ty, opt r) in
-      let pairs = List.map ~f:(fun (ty, r) -> ty, opt r) in
-      (match plan with
-       | Frame_arg i ->
-         (match List.nth_exn args i with
-          | Some r -> r
-          | None -> Synthesized { synth with plan = Trivial })
-       | Trivial | Open_row _ | Recursive_self _ -> t
-       | Box_free { elem_ty; elem_resolved } ->
-         Synthesized
-           { synth with
-             plan =
-               Box_free
-                 { elem_ty
-                 ; elem_resolved = subst_frame_args elem_resolved ~args
-                 }
-           }
-       | Box_copy { elem_ty; elem_resolved } ->
-         Synthesized
-           { synth with
-             plan =
-               Box_copy
-                 { elem_ty
-                 ; elem_resolved = subst_frame_args elem_resolved ~args
-                 }
-           }
-       | Tuple { elems } ->
-         Synthesized { synth with plan = Tuple { elems = pairs elems } }
-       | Record { struct_id; fields } ->
-         Synthesized
-           { synth with plan = Record { struct_id; fields = entries fields } }
-       | Variant { struct_id; tags } ->
-         Synthesized
-           { synth with plan = Variant { struct_id; tags = entries tags } }
-       | Coroutine_frame { layout; held } ->
-         Synthesized
-           { synth with plan = Coroutine_frame { layout; held = pairs held } }
-       | Sealed_frame { frame; args = over } ->
-         Synthesized
-           { synth with plan = Sealed_frame { frame; args = pairs over } })
   ;;
 
   let rec contains_local = function

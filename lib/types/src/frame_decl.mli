@@ -17,6 +17,10 @@ module Held : sig
       | Static
       (** A polymorphic local, which each use instantiates anew: the frame holds
           nothing of it. *)
+      | Instance
+      (** The [Coroutine] instance a [yield_from] of a user coroutine resumes it
+          through ([Suspension_plan.is_instance]): held by reference, as what
+          the frame's copies share and none frees. *)
     [@@deriving sexp_of, compare, equal]
   end
 

@@ -1331,7 +1331,14 @@ module Writer = struct
       | Yield value ->
         tag Yield;
         expr ~depth value
-      | Yield_from { child; child_is_ptr = _; arg; resume = _; yield_ty = _ } ->
+      | Yield_from
+          { child
+          ; child_is_ptr = _
+          ; arg
+          ; instance = _
+          ; resume = _
+          ; yield_ty = _
+          } ->
         tag Yield_from;
         let%bind () = expr ~depth child in
         expr ~depth arg

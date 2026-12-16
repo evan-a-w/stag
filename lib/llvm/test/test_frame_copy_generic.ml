@@ -76,7 +76,6 @@ let _ =
 |};
   [%expect {|
     instantiated
-    instantiated
     x!
     |}]
 ;;

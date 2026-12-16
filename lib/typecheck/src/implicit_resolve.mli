@@ -105,13 +105,13 @@ module Synthesized : sig
         { frame : Frame_id.t
         ; args : (Type.ty * resolved option) list
         }
-    (** A frame its signature seals [[_ : Copy]] (or [Free]): by the instance
-        its implementation's frame has, given those of what it is over ([args]),
-        built once the program's seals are all matched
-        ([Program_env.frame_instance]). *)
+    (** A frame its signature seals [[_ : Copy]] (or [Free]): by the
+        [Frame_template] its sealing module exports, applied to the instances of
+        what it is over ([args]). *)
     | Frame_arg of int
-    (** In the instance of a sealed frame's implementation, that of what it is
-        over, numbered from 0: [subst_frame_args] replaces it. *)
+    (** In checking the ability a signature gives a sealed frame
+        ([Frame_ability_check]), the instance of what it is over, numbered from
+        0, assumed. *)
 
   and resolved =
     | Static of Module_path.t
@@ -153,9 +153,6 @@ module Resolved : sig
   val contains_open_row : t -> bool
   val to_string_hum : t -> string
   val synth_sub_resolved : Synthesized.plan -> t list
-
-  (** Replaces each [Frame_arg i] by the [i]th of [args] ([None]: trivial). *)
-  val subst_frame_args : t -> args:t option list -> t
 end
 
 type solution = Resolved.t * Implicit_evidence.t

@@ -86,6 +86,10 @@ type t = private
   ; kind : Kind.t
   ; export : string Located.t option
   ; generated : Generated.t option
+  ; of_module_code : bool
+  (** Whether its code is of its module's (not made by the checker, as a
+      [Frame_template]): only then does a functor's instance's replay the
+      implicits its body resolved. *)
   ; quoted_splice : bool Lazy.t
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
@@ -102,6 +106,7 @@ val create
        Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list
   -> ?bound_row_scheme:Module_path.t Row_argument.t
   -> ?whole_annot:bool
+  -> ?of_module_code:bool
   -> ident:Typed.Toplevel_ident.t
   -> module_:Module_scope.t
   -> kind:Kind.t

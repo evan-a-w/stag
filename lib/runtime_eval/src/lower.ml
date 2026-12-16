@@ -2068,9 +2068,11 @@ let resolve_coroutine t (coroutine_ty : Type.ty) =
   | ty -> ty
 ;;
 
+(* The literal frame of a coroutine, or of a frame (what a sealed frame's
+   [Frame_template] copies or frees). *)
 let literal_frame t (coroutine_ty : Type.ty) =
   match resolve_coroutine t coroutine_ty with
-  | TCoroutine { frame; _ } ->
+  | TCoroutine { frame; _ } | (TFrame _ as frame) ->
     (match Type.canonical_ty frame with
      | TFrame { id = Literal id; _ } as frame -> Ok (id, frame)
      | frame ->
@@ -5255,7 +5257,7 @@ and lower_coroutine
     List.filter_map captures ~f:(fun (ident, index) ->
       match held.(index).storage with
       | Static -> Some (ident, static_binding t env ident ~loc:expr.loc)
-      | Value | Cell -> None)
+      | Value | Cell | Instance -> None)
     |> List.map ~f:(fun (ident, binding) ->
       Or_error.map binding ~f:(fun binding -> ident, binding))
     |> Or_error.all
@@ -5273,7 +5275,7 @@ and lower_coroutine
       let%map value =
         match held.(index).storage with
         | Cell -> cell_ptr env ident ~loc:expr.loc
-        | Value | Static ->
+        | Value | Static | Instance ->
           lower_expr
             t
             ctx
@@ -5433,12 +5435,12 @@ and lower_coroutine_frame
               let (held : Frame_decl.Held.t) = held.(held_index) in
               let%bind content_ty, content_layout =
                 match held.storage with
-                | Value | Static -> Ok (Type.unit, place.layout)
+                | Value | Static | Instance -> Ok (Type.unit, place.layout)
                 | Cell -> layout_of_ty t ctx.subst held.ty
               in
               let content =
                 match held.storage with
-                | Value | Static -> Compiled.Expr.Local slot
+                | Value | Static | Instance -> Compiled.Expr.Local slot
                 | Cell ->
                   Deref
                     { ptr = Local slot
@@ -5469,7 +5471,7 @@ and lower_coroutine_frame
               match op, held.storage with
               | Free, _ ->
                 Option.to_list applied, (place, Compiled.Expr.Local slot)
-              | Copy, (Value | Static) ->
+              | Copy, (Value | Static | Instance) ->
                 ( []
                 , ( place
                   , Option.value applied ~default:(Compiled.Expr.Local slot) ) )
@@ -5758,7 +5760,7 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
     let binding : Binding.t =
       match storage with
       | Cell -> Local { slot = alloc Slot.ptr_layout; cell = Mut_cell; ty }
-      | Value | Static ->
+      | Value | Static | Instance ->
         let slot = alloc layout in
         if Local_uses.is_addressed local_uses ident
         then Local { slot; cell = Imm_cell (alloc Slot.ptr_layout); ty }
@@ -5777,7 +5779,7 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
     List.fold_result captures ~init:() ~f:(fun () (ident, index) ->
       match held.(index).storage with
       | Static -> Ok ()
-      | (Value | Cell) as storage -> bind_value ident ~storage)
+      | (Value | Cell | Instance) as storage -> bind_value ident ~storage)
   in
   let blocks = Suspension_plan.blocks plan in
   let%bind () =
@@ -6014,10 +6016,10 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
           match Hashtbl.find held_storage ident with
           | Some Cell -> Ok (Some (Lazy.from_val Compiled.Placement.Heap))
           | Some Value -> Ok (region ())
-          | Some Static ->
+          | Some (Static | Instance) ->
             Or_error.error_s
               [%message
-                "Lower: a frame holds a [let mut] as polymorphic"
+                "Lower: a frame holds a [let mut] as polymorphic or an instance"
                   (ident : Typed.Ident.t)]
           | None ->
             if Suspension_plan.is_shared_cell plan ident

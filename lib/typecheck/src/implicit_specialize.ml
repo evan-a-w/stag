@@ -167,6 +167,7 @@ let specialize_toplevel_static
           ?bound_implicits
           ?bound_row_scheme
           ~whole_annot:template.whole_annot
+          ~of_module_code:template.of_module_code
           ~ident
           ~module_:
             (Module_scope.with_viewer_of ~viewer:viewpoint template.module_)
@@ -193,6 +194,12 @@ let specialize_toplevel_static
                 ~owner:spec_cn
                 (Instance inst)));
       use spec_tl)
+;;
+
+let () =
+  Implicit_synth.specialize_template
+  := fun program ~viewpoint ~loc ~template args ->
+       specialize_toplevel_static program ~viewpoint ~loc ~template args
 ;;
 
 (* Enumerate syntax once, independently of bidirectional checking, retries and

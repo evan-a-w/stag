@@ -1228,6 +1228,28 @@ let validate_and_mark_unsized fresh type_env (psig : Type.package_sig) ~loc
         let%map.Result item' =
           match item with
           | Type.PVal ({ name; ty; _ } as v) ->
+            let%bind.Result () =
+              let seals = ref false in
+              ignore
+                (Type.rewrite_frames
+                   ty
+                   ~id:(fun () -> Fresh.id fresh)
+                   ~needs_rewrite:(fun id ->
+                     (match id with
+                      | Sealed { value; ability = Copy | Free; _ } ->
+                        if Module_path.is_prefix value.module_ ~prefix:psig.self
+                        then seals := true
+                      | Sealed { ability = Opaque; _ } -> ()
+                      | Literal _ -> ());
+                     false)
+                   ~rewrite_frame:(fun _ _ -> assert false)
+                 : Type.ty);
+              if !seals
+              then
+                Error
+                  (Typecheck_error.create ~loc (Package_sealed_frame { name }))
+              else Ok ()
+            in
             let%map.Result () =
               check_inner_sizedness
                 ~abstract_types

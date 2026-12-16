@@ -243,14 +243,16 @@ type t = private
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
-  ; functor_instances : Module_path.Hash_set.t
-  (** The instances of functors applied, whose frames are those of the
-      functor's, at the instance's path ([Instance_frames]). *)
+  ; functor_instances : Module_scope.t Module_path.Table.t
+  (** The instances of functors applied, by path, with where each was applied
+      from: their frames are those of the functor's ([Instance_frames]). *)
   ; frame_instances : Typed.Toplevel_ident.t Synth_key.Table.t
   (** The functions of the instances of sealed frames ([Sealed_frame] plans), by
       their key. *)
-  ; pending_frame_instances : (Fresh.t -> Toplevel_binding.t option) Queue.t
-  (** Builds of [frame_instances], each run once every seal is matched. *)
+  ; pending_frame_instances :
+      (Frame_id.t * (Fresh.t -> Toplevel_binding.t option)) Queue.t
+  (** Builds of [frame_instances] (of the frame), each run once its seal is
+      matched. *)
   ; mutable evaluate_sig_splice :
       Module_scope.t
       -> Syntax.Expr.t
@@ -600,13 +602,14 @@ val set_ensure_module_implicits : t -> (Module_scope.t -> unit) -> unit
     registered in [t.implicit_store]. *)
 val ensure_module_implicits : t -> Module_scope.t -> unit
 
-(** The function of the instance of a sealed frame of key [key], made by
-    [create] the first time: its ident, and its build, run once every seal is
-    matched ([pending_frame_instances]), returning the toplevel to check, if its
-    implementation is known. *)
+(** The function of the instance of the sealed frame [frame] of key [key] used
+    before its seal is matched, made by [create] the first time: its ident, and
+    its build, run once the seal is matched ([pending_frame_instances]),
+    returning the toplevel to check. *)
 val frame_instance
   :  t
   -> Synth_key.t
+  -> frame:Frame_id.t
   -> create:
        (unit -> Typed.Toplevel_ident.t * (Fresh.t -> Toplevel_binding.t option))
   -> Typed.Toplevel_ident.t
@@ -677,6 +680,9 @@ val add_implicit_specialization
 (** Allocates a fresh numeric id for a compiler-synthesised [Free]/[Copy] module
     name. *)
 val fresh_synth_id : t -> int
+
+(** Adds a toplevel the checker makes, checked on demand as one written. *)
+val add_toplevel : t -> Toplevel_binding.t -> unit
 
 (** Registers a compiler-synthesised toplevel and its builder in [t.toplevels]
     and [t.synth_builders]. *)

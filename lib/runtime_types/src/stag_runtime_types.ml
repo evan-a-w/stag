@@ -665,7 +665,7 @@ and literal_frame_cases t ~ids literal ~args =
         let ty () = subst_ty ~bindings ~ids ~resolving:Int.Set.empty ty in
         match storage with
         | Cell -> Some (Type.ptr (ty ()))
-        | Value -> Some (ty ())
+        | Value | Instance -> Some (ty ())
         | Static -> None))
 
 (* The variables of the literal's frame arguments, by what [args] have in their

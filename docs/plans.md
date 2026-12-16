@@ -1149,11 +1149,12 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   as unresolved, not silently).
 - `Stag.Code.erase` of a coroutine at run time (in `stag_quote.c`) is only
   exercised through code that is later run, not by a test of its output.
-- A sealed frame (`[_]` in a signature) has no `Free` or `Copy`: what it holds
-  is the implementation's, which the signature hides, as an abstract type's
-  is. A signature has no way yet to promise them (eg. `[_ : Copy]`, sealing
-  the frame together with an instance); a module can still export a copying
-  function, or pack the frame with its `Copy` as a first-class module.
+- A first-class module's signature cannot seal frames with an ability
+  (`[_ : Copy]`, `[_ : Free]`; `[_]` is fine): packing is refused
+  (`Package_sealed_frame`), as a package would have to carry each packed
+  module's frame instances. A module can still export
+  a copying function, or pack the frame with its `Copy` as a first-class
+  module.
 - A frame occurring twice in a value's type prints as two `[_]` in an
   interface, which read back as two distinct sealed frames: an interface can't
   say that they are one. Named frame wildcards (all occurrences of one name in
@@ -1170,24 +1171,24 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
 ### Copying frames: remaining gaps
 
 - A frame sealed `[_ : Copy]` (or `[_ : Free]`) is copied by its exported
-  instance: a function the sealing module owns (`Implicit_synth.frame_instance`,
-  one per sealed frame and instances of what it is over, keyed by
-  `Synth_key`), made once seals are matched by resolving the implementation
-  frame's instance where the module is, with what the frame is over taken as
-  given (`Frame_arg`). Uses apply it and never look into the implementation,
-  so the result is the same checked against an interface or whole. Such a
-  frame's instance can only be made for instances of what it is over known
-  statically: in code generic over an implicit parameter (`{C : Copy}`), copying
-  a sealed frame over `C.t` is refused. Lifting this needs the exported
-  instance to be a functor applied at run time to the parameter's instance.
-- `yield_from` of a hand-written `Coroutine` evaluates the instance's
-  `resume` at each resume when it is an implicit argument, so that a static
-  instance leaves the frame copyable (a held function would be a closure). An
-  instance made where it is used (of a type-parameterised implicit module) is
-  then made at each resume, repeating its effects. The frame is planned before
-  implicit arguments settle; deciding hold-or-recompute from what the argument
-  settles to (a static path, or a local construction to hold) needs the frame's
-  declaration made, or remade, after settlement.
+  instance: a `Frame_template`, a toplevel the sealing module owns, made when
+  the seal is matched (`$frameN_copy {A_i : Copy} x`, over an alias of the
+  implementation's frame), and specialised for the instances of what the frame
+  is over at each use (`Implicit_synth.frame_instance`), inline for local ones.
+  Each functor instance gets its own (`Instance_frames`), with the functor's
+  paths substituted by the instance's. Uses never look into the implementation
+  beyond the template, so the result is the same checked against an interface
+  or whole. Uses checked before the seal is matched (the same file) go through
+  an indirection built once it is (`Program_env.pending_frame_instances`);
+  with a local instance (`let implicit module` closing over locals) the
+  template must already exist, so such a use is refused until the module
+  sealing the frame is checked first (eg. in an earlier file).
+- `yield_from` of a hand-written `Coroutine` makes its instance once
+  (`coroutine_instance`, a package) and holds it in the frame
+  (`Frame_decl.Held.Storage.Instance`): the frame's copies share it, and none
+  frees it, as with a static instance. It is held even when the instance is a
+  static path (one pointer), as the frame is planned before implicit arguments
+  settle.
 - A partial application of a toplevel function held across a suspension makes
   the frame uncopyable: it is held as a closure, since its arity and whether
   it is a `let mut` are not known when the suspension plan is made. Partial

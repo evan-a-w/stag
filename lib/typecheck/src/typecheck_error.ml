@@ -184,6 +184,7 @@ module Kind = struct
         ; name : string
         ; ty : string
         }
+    | Package_sealed_frame of { name : string }
     | Package_type_unknown
     | Not_a_package of { got : string }
     | Unpack_type_unknown
@@ -797,6 +798,7 @@ let splice_evaluation_error t =
     | Package_implicit_value _
     | Package_implicit_module _
     | Package_unsized_value _
+    | Package_sealed_frame _
     | Package_type_unknown
     | Not_a_package _
     | Unpack_type_unknown
@@ -1907,6 +1909,12 @@ let rec kind_message (kind : Kind.t) ~show =
       kind
       name
       ty
+  | Package_sealed_frame { name } ->
+    sprintf
+      "The value `%s` of a first-class module package seals a coroutine's \
+       frame with an ability (`[_ : Copy]` or `[_ : Free]`): a package cannot, \
+       as the instances are of each module packed"
+      name
   | Package_type_unknown ->
     "Cannot determine the module type of this first-class module; annotate it \
      as `(module M : S)`"

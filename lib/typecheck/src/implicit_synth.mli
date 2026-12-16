@@ -70,22 +70,41 @@ type self_val_lookup =
 (** The [free] or [copy] function of the instance of a sealed frame, of a
     [Sealed_frame] plan. *)
 type frame_instance_lookup =
-  Implicit_resolve.Synthesized.t
+  Implicit_resolve.Synthesized.t -> [ `Free | `Copy ] -> Typed.Expr.t
+
+(** Specialises a [Frame_template] for static instances: set by
+    [Implicit_specialize]. *)
+val specialize_template
+  : (Program_env.t
+     -> viewpoint:Module_scope.t
+     -> loc:Loc.t
+     -> template:Toplevel_binding.t
+     -> Implicit_resolve.Resolved.t list
+     -> (Toplevel_binding.t, Typecheck_error.t) Result.t)
+      ref
+
+(** The [Frame_template] function of the sealed frame of [frame] for [kind], if
+    its seal is matched. *)
+val frame_template
+  :  Program_env.t
+  -> Frame_id.t
   -> [ `Free | `Copy ]
-  -> Typed.Var_ref.t * Type.ty
+  -> Toplevel_binding.t option
+
+(** The instances of what the frame of a [Sealed_frame] plan is over, which its
+    [Frame_template] takes. *)
+val frame_template_args
+  :  Implicit_resolve.Synthesized.t
+  -> Implicit_resolve.Resolved.t list
 
 (** The function of the instance of the sealed frame of [synth] (a
-    [Sealed_frame] plan), used from [viewpoint]: made once per program, and
-    built once the program's seals are all matched, from the instance of the
-    frame's implementation, resolved within its sealed module, given those of
-    what the frame is over ([Program_env.frame_instance]). *)
+    [Sealed_frame] plan) for instances known statically, used from [viewpoint]:
+    made once per program and instances, and built once the frame's seal is
+    matched, as the specialisation of its [Frame_template]. *)
 val frame_instance
   :  Program_env.t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
-  -> materialize_sub:
-       (Implicit_resolve.Resolved.t
-        -> (Module_path.t * Module_scope.t, Typecheck_error.t) Result.t)
   -> frame_instance_lookup
 
 (** Builds the [Typed.Expr.t] body of a synthesised [free] or [copy] function

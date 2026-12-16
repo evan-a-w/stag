@@ -251,11 +251,12 @@ type t =
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
-  ; functor_instances : Module_path.Hash_set.t
+  ; functor_instances : Module_scope.t Module_path.Table.t
   ; frame_instances : Typed.Toplevel_ident.t Synth_key.Table.t
   (** The functions of the instances of sealed frames ([Sealed_frame] plans), by
       their key. *)
-  ; pending_frame_instances : (Fresh.t -> Toplevel_binding.t option) Queue.t
+  ; pending_frame_instances :
+      (Frame_id.t * (Fresh.t -> Toplevel_binding.t option)) Queue.t
   (** Builds of [frame_instances], each run once every seal is matched. *)
   ; mutable evaluate_sig_splice :
       Module_scope.t
@@ -851,7 +852,7 @@ let create
       ; registered_implicit_modules = Module_path.Hash_set.create ()
       ; registering_implicit_modules = Module_path.Hash_set.create ()
       ; ensure_module_implicits = (fun _ -> ())
-      ; functor_instances = Module_path.Hash_set.create ()
+      ; functor_instances = Module_path.Table.create ()
       ; frame_instances = Synth_key.Table.create ()
       ; pending_frame_instances = Queue.create ()
       ; evaluate_sig_splice =
@@ -1196,13 +1197,13 @@ let ensure_module_implicits t scope =
   build_declaration (fun () -> t.ensure_module_implicits scope)
 ;;
 
-let frame_instance t key ~create =
+let frame_instance t key ~frame ~create =
   match Hashtbl.find t.frame_instances key with
   | Some ident -> ident
   | None ->
     let ident, build = create () in
     Hashtbl.set t.frame_instances ~key ~data:ident;
-    Queue.enqueue t.pending_frame_instances build;
+    Queue.enqueue t.pending_frame_instances (frame, build);
     ident
 ;;
 
@@ -1353,6 +1354,13 @@ let fresh_synth_id t =
   let id = t.next_synth_id in
   t.next_synth_id <- id + 1;
   id
+;;
+
+let add_toplevel t (tl : Toplevel_binding.t) =
+  Hashtbl.set
+    t.toplevels
+    ~key:(Typed.Toplevel_ident.name tl.ident)
+    ~data:(Lazy.from_val tl)
 ;;
 
 let add_synth_toplevel t (tl : Toplevel_binding.t) (builder : Synth_builder.t) =
