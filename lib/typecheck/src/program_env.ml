@@ -247,6 +247,7 @@ type t =
   ; pending_specializations : Toplevel_binding.t Queue.t
   ; synth_modules : Synth_entry.t Synth_key.Table.t
   ; synth_builders : Synth_builder.t Typed.Toplevel_ident.Table.t
+  ; synth_instances : ([ `Free | `Copy ] * Type.ty) Module_path.Table.t
   ; mutable next_synth_id : int
   ; mutable specialize_depth : int
   ; registered_implicit_modules : Module_path.Hash_set.t
@@ -858,6 +859,7 @@ let create
       ; pending_specializations = Queue.create ()
       ; synth_modules = Synth_key.Table.create ()
       ; synth_builders = Typed.Toplevel_ident.Table.create ()
+      ; synth_instances = Module_path.Table.create ()
       ; next_synth_id = 0
       ; specialize_depth = 0
       ; registered_implicit_modules = Module_path.Hash_set.create ()

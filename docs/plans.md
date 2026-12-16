@@ -1229,13 +1229,15 @@ a local module in a function. A library that brands values per graph (incr's
 Generative functors (`()` parameters, applications evaluated per call, their
 abstract types fresh per application) are a future language feature.
 
-### Library units: dependency order
+### Library units: order
 
-A library's units are checked (and run) after the units their module, module
-type and type paths name (`Driver.Module_group.dependency_order`), so an
-interface or a module type may name a unit whose name sorts later; values,
-constructors and fields don't order units, as they are found wherever they
-are. Units in a cycle keep their (name) order.
+A library's units see each other whatever their order: a module, module type
+or type path from one unit may name any other (`Module_scope.add ~units`, from
+the driver's groups), while within a unit a module type still sees only the
+modules declared before it. The unit a path reaches is elaborated on demand,
+so the units are checked in (name) order, and a real cycle (a module type
+defined in terms of itself across units) is an error. Units run in the order
+their values' references give (`Driver.group_order`), else in name order.
 
 ### Incremental checkpointing: copying is not replay safety
 

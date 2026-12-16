@@ -30,7 +30,8 @@
   sealed_frame_interface
   sealed_frame_review
   sealed_frame_review2
-  sink_gaps)
+  sink_gaps
+  review4_unit_order)
  (deps
   %{bin:stag-build}
   %{bin:stag}

@@ -139,7 +139,13 @@ end
     Checking goes on past errors: what did not check has type [Type.error], so
     that what uses it is not in error too, and splices whose code did not check
     are not run, generating nothing. *)
-val typecheck : t -> program:Syntax.Program.t -> (Checked.t, Failed.t) Result.t
+(** The modules of each of [units] are a library's units (see
+    {!Module_scope.add}). *)
+val typecheck
+  :  ?units:Module_path.t list
+  -> t
+  -> program:Syntax.Program.t
+  -> (Checked.t, Failed.t) Result.t
 
 (** Checks the prelude itself, as [typecheck] does a program, all of its
     declarations, not only those a program uses: its [signature] is the

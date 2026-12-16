@@ -1101,6 +1101,10 @@ let rec materialize_static_in
             ~types:[ "t" ]
             ~values
         in
+        Hashtbl.set
+          program.synth_instances
+          ~key:(Module_scope.path synth_scope)
+          ~data:((if is_copy then `Copy else `Free), synth.target_ty);
         Type_env.declare_compiled_type
           program.type_env
           synth_scope
@@ -1194,6 +1198,10 @@ and create_synth_module_and_toplevels
       ~types:[ "t" ]
       ~values
   in
+  Hashtbl.set
+    program.synth_instances
+    ~key:(Module_scope.path synth_scope)
+    ~data:((if is_copy then `Copy else `Free), synth.target_ty);
   let synth_path = Module_scope.path synth_scope in
   let free_cn = Canonical_name.create synth_path "free" in
   let free_ident = Program_env.fresh_toplevel_ident program free_cn in

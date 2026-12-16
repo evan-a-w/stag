@@ -363,6 +363,10 @@ module Kind = struct
         ; shadows : bool
         }
     | Compile_time_use_of_toplevel_being_checked of Canonical_name.t
+    | Compile_time_use_of_instance_being_checked of
+        { kind : [ `Free | `Copy ]
+        ; ty : Type.ty
+        }
     | Expect_outside_expect_test
     | Splice_evaluation_failed of
         { code : Typed.Expr.t
@@ -734,6 +738,7 @@ let splice_evaluation_error t =
     | Toplevel_initialization_cycle _
     | Used_before_defined _
     | Compile_time_use_of_toplevel_being_checked _
+    | Compile_time_use_of_instance_being_checked _
     | Expect_outside_expect_test
     | Malformed_syntax_splice _
     | Syntax_splice_with_substitutions
@@ -1585,6 +1590,24 @@ let rec kind_message (kind : Kind.t) ~show =
       "The toplevel %s is used at compile time before it is fully checked (it \
        is in the same recursive group as this splice)"
       (Canonical_name.to_string name)
+  | Compile_time_use_of_instance_being_checked { kind; ty } ->
+    let printer =
+      Type.Printer.create
+        ~type_name:show_type
+        ~unsized:true
+        ~name_mode_args:true
+        ()
+    in
+    let ty = Type.Printer.ty printer ty in
+    sprintf
+      "The %s instance of %s is used at compile time before it is fully \
+       checked (what it frees or copies is in the same recursive group as this \
+       splice)%s"
+      (match kind with
+       | `Free -> "Free"
+       | `Copy -> "Copy")
+      ty
+      (Type.Printer.where printer)
   | Expect_outside_expect_test ->
     "[%expect] is only allowed in the body of a let%expect_test where it runs \
      with the test: not in a quote's code nor in a toplevel splice"

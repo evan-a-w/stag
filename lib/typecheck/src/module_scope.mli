@@ -188,8 +188,9 @@ val create_root
 
 (** Adds the members of [toplevels], declared in the root module [t], once,
     creating their modules. Those whose names are not unique (a member per
-    module, a parameter per type) are reported instead. *)
-val add : t -> Syntax.Toplevel.t list -> unit
+    module, a parameter per type) are reported instead. The modules of each of
+    [units] are a library's units, which see each other whatever their order. *)
+val add : ?units:Module_path.t list -> t -> Syntax.Toplevel.t list -> unit
 
 (** The declarations of [t]'s module, in order, an include's in its place, once
     generated. *)

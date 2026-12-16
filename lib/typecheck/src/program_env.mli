@@ -239,6 +239,9 @@ type t = private
   ; pending_specializations : Toplevel_binding.t Queue.t
   ; synth_modules : Synth_entry.t Synth_key.Table.t
   ; synth_builders : Synth_builder.t Typed.Toplevel_ident.Table.t
+  ; synth_instances : ([ `Free | `Copy ] * Type.ty) Module_path.Table.t
+  (** The modules the checker makes as [Free] or [Copy] instances, and of what
+      type. *)
   ; mutable next_synth_id : int
   ; mutable specialize_depth : int
   ; registered_implicit_modules : Module_path.Hash_set.t

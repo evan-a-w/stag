@@ -263,6 +263,8 @@ module Error_key = struct
           ; shadows : bool
           }
       | Compile_time_use_of_toplevel_being_checked of Canonical_name.t
+      | Compile_time_use_of_instance_being_checked of
+          [ `Free | `Copy ] * Type_key.t
       | Expect_outside_expect_test
       | Splice_evaluation_failed of
           { code_loc : Loc.t
@@ -581,6 +583,8 @@ module Error_key = struct
         Used_before_defined { name; shadows }
       | Compile_time_use_of_toplevel_being_checked s ->
         Compile_time_use_of_toplevel_being_checked s
+      | Compile_time_use_of_instance_being_checked { kind; ty } ->
+        Compile_time_use_of_instance_being_checked (kind, Type_key.of_ty ty)
       | Expect_outside_expect_test -> Expect_outside_expect_test
       | Splice_evaluation_failed { code; error } ->
         Splice_evaluation_failed

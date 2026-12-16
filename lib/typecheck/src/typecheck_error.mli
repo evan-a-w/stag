@@ -398,6 +398,12 @@ module Kind : sig
         } (** A local value used in computing itself. *)
     | Compile_time_use_of_toplevel_being_checked of Canonical_name.t
     (** It can't be evaluated yet. *)
+    | Compile_time_use_of_instance_being_checked of
+        { kind : [ `Free | `Copy ]
+        ; ty : Type.ty
+        }
+    (** The [Free] or [Copy] instance the checker makes for [ty] (as a frame's,
+        of the values it holds) can't be evaluated yet. *)
     | Expect_outside_expect_test
     | Splice_evaluation_failed of
         { code : Typed.Expr.t (** The toplevel splice's. *)

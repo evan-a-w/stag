@@ -285,6 +285,9 @@ and program =
   ; compiled : compiled_hooks option
   ; owns : (Module_path.t -> bool) option
   ; populated : Module_path.Hash_set.t
+  ; units : Module_path.Hash_set.t
+  (* Modules whose modules are the units of a library: each sees all the others,
+     whatever their order. *)
   }
 
 and compiled_hooks =
@@ -706,6 +709,7 @@ let create_root
     ; compiled
     ; owns = None
     ; populated = Module_path.Hash_set.create ()
+    ; units = Module_path.Hash_set.create ()
     }
   in
   let module_ =
@@ -1673,7 +1677,8 @@ and functor_module
     ~generated_by
 ;;
 
-let add t toplevels =
+let add ?(units = []) t toplevels =
+  List.iter units ~f:(Hash_set.add t.module_.program.units);
   register
     t.module_
     toplevels
@@ -1952,11 +1957,14 @@ let first splices =
 (* As in OCaml, a module type sees only the modules declared before it, even
    checked once its whole module is declared: from [t], with [modules], whether
    [member] is a module declared later. Module types, like types, are seen from
-   anywhere in their module, a cycle of them being an error. *)
+   anywhere in their module, a cycle of them being an error. So are a library's
+   units, whatever their order. *)
 let declared_later ~modules (t : t) ((kind, name) : Member.t) =
   let later (declared : t) = Position.before t.position declared.position in
   match t.position, kind with
   | End, _ -> false
+  | At _, Module when Hash_set.mem t.module_.program.units t.module_.path ->
+    false
   | At _, Module when modules ->
     Option.exists
       (Option.bind

@@ -3622,7 +3622,6 @@ let is_unsized_abstract t (name : Canonical_name.t) =
   | Some viewpoint ->
     (not (Module_path.mentions_self name.module_))
     && (not (Module_path.is_local name.module_))
-    && Option.is_some (Module_scope.at_path viewpoint name.module_)
     && Module_scope.Type_visibility.equal
          (Module_scope.type_visibility viewpoint name)
          Abstract_unsized
@@ -3649,7 +3648,6 @@ let is_abstract_from_viewpoint t (name : Canonical_name.t) =
   | Some viewpoint ->
     (not (Module_path.mentions_self name.module_))
     && (not (Module_path.is_local name.module_))
-    && Option.is_some (Module_scope.at_path viewpoint name.module_)
     && Module_scope.Type_visibility.is_abstract
          (Module_scope.type_visibility viewpoint name)
 ;;
@@ -4217,7 +4215,6 @@ let con t ~viewpoint name args =
   let unexpanded = Type.TCon (name, args) in
   let is_abstract () =
     (not (Module_path.mentions_self name.module_))
-    && Option.is_some (Module_scope.at_path viewpoint name.module_)
     && Module_scope.Type_visibility.is_abstract
          (Module_scope.type_visibility viewpoint name)
   in

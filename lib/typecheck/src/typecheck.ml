@@ -901,8 +901,25 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
         | Some _ | None ->
           error
             ~loc
-            (Compile_time_use_of_toplevel_being_checked
-               (Typed.Toplevel_ident.name toplevel.ident)))
+            (let instance path =
+               Hashtbl.find scope.program.synth_instances path
+             in
+             match
+               match instance (Module_scope.path toplevel.module_) with
+               | Some _ as found -> found
+               | None ->
+                 List.find_map
+                   (Option.value_map
+                      toplevel.bound_implicits
+                      ~default:[]
+                      ~f:snd)
+                   ~f:(fun (path, _) -> instance path)
+             with
+             | Some (kind, ty) ->
+               Compile_time_use_of_instance_being_checked { kind; ty }
+             | None ->
+               Compile_time_use_of_toplevel_being_checked
+                 (Typed.Toplevel_ident.name toplevel.ident)))
      | Some _ | None ->
        (* [toplevel] is in the component being checked, so this is a recursive
           reference. A function captures nothing (toplevels are referred to by
@@ -11224,7 +11241,7 @@ let check_module t (program_env : Program_env.t) module_
   | errors -> Error { Failed.errors; partial = checked }
 ;;
 
-let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
+let typecheck ?units ({ fresh; stamps; interpreter; _ } as t) ~program =
   Timings.record Typecheck
   @@ fun () ->
   let program_env =
@@ -11280,7 +11297,7 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
           ~warnings:t.warnings
       , fun () -> Prelude_units.check_program_ids units program_env ~fresh )
   in
-  Timings.record Module_scope (fun () -> Module_scope.add root program);
+  Timings.record Module_scope (fun () -> Module_scope.add ?units root program);
   Interpreter.set_check_code interpreter (check_run_code fresh program_env root);
   Interpreter.set_viewpoint_seal
     interpreter
