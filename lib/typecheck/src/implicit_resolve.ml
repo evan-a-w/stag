@@ -73,6 +73,17 @@ module Synthesized = struct
         { layout : Frame_decl.Layout.t
         ; held : (Type.ty * resolved option) list
         } (** A coroutine frame, by what it holds. *)
+    | Sealed_frame of
+        { frame : Frame_id.t
+        ; args : (Type.ty * resolved option) list
+        }
+    (** A frame its signature seals [[_ : Copy]] (or [Free]): by the instance
+        its implementation's frame has, given those of what it is over ([args]),
+        built once the program's seals are all matched
+        ([Program_env.frame_instance]). *)
+    | Frame_arg of int
+    (** In the instance of a sealed frame's implementation, that of what it is
+        over, numbered from 0: [subst_frame_args] replaces it. *)
 
   and resolved =
     | Static of Module_path.t
@@ -115,6 +126,8 @@ module Resolved = struct
         | Open_row of bool
         | Recursive_self of int
         | Coroutine_frame of t option list
+        | Sealed_frame of Frame_id.t * t option list
+        | Frame_arg of int
 
       and t =
         | Static of Module_path.t
@@ -130,11 +143,12 @@ module Resolved = struct
 
   let synth_sub_resolved (plan : Synthesized.plan) : t list =
     match plan with
-    | Trivial | Open_row _ | Recursive_self _ -> []
+    | Trivial | Open_row _ | Recursive_self _ | Frame_arg _ -> []
     | Box_free { elem_resolved; _ } | Box_copy { elem_resolved; _ } ->
       [ elem_resolved ]
-    | Tuple { elems } | Coroutine_frame { held = elems; _ } ->
-      List.filter_map elems ~f:snd
+    | Tuple { elems }
+    | Coroutine_frame { held = elems; _ }
+    | Sealed_frame { args = elems; _ } -> List.filter_map elems ~f:snd
     | Record { fields; _ } -> List.filter_map fields ~f:(fun (_, _, r) -> r)
     | Variant { tags; _ } -> List.filter_map tags ~f:(fun (_, _, r) -> r)
   ;;
@@ -165,7 +179,61 @@ module Resolved = struct
     | Coroutine_frame { held; _ } ->
       Coroutine_frame
         (List.map held ~f:(fun (_, r_opt) -> Option.map r_opt ~f:key))
+    | Sealed_frame { frame; args } ->
+      Sealed_frame
+        (frame, List.map args ~f:(fun (_, r_opt) -> Option.map r_opt ~f:key))
+    | Frame_arg i -> Frame_arg i
     | Recursive_self id -> Recursive_self id
+  ;;
+
+  let rec subst_frame_args t ~args =
+    let opt = Option.map ~f:(subst_frame_args ~args) in
+    match t with
+    | Static _ | Local _ -> t
+    | Apply_implicit { functor_path; args = applied } ->
+      Apply_implicit
+        { functor_path; args = List.map applied ~f:(subst_frame_args ~args) }
+    | Synthesized ({ plan; _ } as synth) ->
+      let entries = List.map ~f:(fun (label, ty, r) -> label, ty, opt r) in
+      let pairs = List.map ~f:(fun (ty, r) -> ty, opt r) in
+      (match plan with
+       | Frame_arg i ->
+         (match List.nth_exn args i with
+          | Some r -> r
+          | None -> Synthesized { synth with plan = Trivial })
+       | Trivial | Open_row _ | Recursive_self _ -> t
+       | Box_free { elem_ty; elem_resolved } ->
+         Synthesized
+           { synth with
+             plan =
+               Box_free
+                 { elem_ty
+                 ; elem_resolved = subst_frame_args elem_resolved ~args
+                 }
+           }
+       | Box_copy { elem_ty; elem_resolved } ->
+         Synthesized
+           { synth with
+             plan =
+               Box_copy
+                 { elem_ty
+                 ; elem_resolved = subst_frame_args elem_resolved ~args
+                 }
+           }
+       | Tuple { elems } ->
+         Synthesized { synth with plan = Tuple { elems = pairs elems } }
+       | Record { struct_id; fields } ->
+         Synthesized
+           { synth with plan = Record { struct_id; fields = entries fields } }
+       | Variant { struct_id; tags } ->
+         Synthesized
+           { synth with plan = Variant { struct_id; tags = entries tags } }
+       | Coroutine_frame { layout; held } ->
+         Synthesized
+           { synth with plan = Coroutine_frame { layout; held = pairs held } }
+       | Sealed_frame { frame; args = over } ->
+         Synthesized
+           { synth with plan = Sealed_frame { frame; args = pairs over } })
   ;;
 
   let rec contains_local = function
@@ -1359,9 +1427,9 @@ and resolve_at
             ; limit = max_depth
             }))
   else (
-    (* An instance is chosen by its target's structure, which a join's is
-       to be (as [let mut]'s cell or a constructor's argument, of a value of
-       a variable's type): made equal now, as generalizing would. *)
+    (* An instance is chosen by its target's structure, which a join's is to be
+       (as [let mut]'s cell or a constructor's argument, of a value of a
+       variable's type): made equal now, as generalizing would. *)
     ignore
       (Scheme.fix_joins ctx.fresh (List.map ob.targets ~f:snd)
        : Unification_error.t list);

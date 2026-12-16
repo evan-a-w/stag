@@ -1,10 +1,18 @@
 open! Import
 
 type sub_val_lookup =
-  Implicit_resolve.Resolved.t -> [ `Free | `Copy ] -> Typed.Var_ref.t * Type.ty
+  Implicit_resolve.Resolved.t
+  -> [ `Free | `Copy ]
+  -> arg_ty:Type.ty
+  -> Typed.Var_ref.t * Type.ty
 
 type self_val_lookup =
   int -> Type.ty -> [ `Free | `Copy ] -> Typed.Var_ref.t * Type.ty
+
+type frame_instance_lookup =
+  Implicit_resolve.Synthesized.t
+  -> [ `Free | `Copy ]
+  -> Typed.Var_ref.t * Type.ty
 
 let local_const : Mode.Const.t =
   { Arrow_modes.default_const with locality = Local }
@@ -147,7 +155,7 @@ end
 let create_fallback
   ?(row_args = Int.Map.empty)
   ?(close_non_escaping_variant = Fn.const false)
-  ?(assumed = Int.Set.empty)
+  ?(assumed = Int.Map.empty)
   ()
   : Implicit_resolve.Fallback.t
   =
@@ -183,9 +191,9 @@ let create_fallback
       let canon = Type.canonical_ty target_ty in
       (match canon with
        | TVar ({ state = Unbound _ | Generic; _ } as var) ->
-         if Set.mem assumed var.id
-         then mk_synth kind target_ty Trivial
-         else `Not_applicable
+         (match Map.find assumed var.id with
+          | Some index -> mk_synth kind target_ty (Frame_arg index)
+          | None -> `Not_applicable)
        | TCon (cn, _) when Canonical_name.equal cn (Builtin_type.name Error) ->
          `Not_applicable
        | _ ->
@@ -247,58 +255,37 @@ let create_fallback
              in
              mk_synth ~shape ~children kind target_ty (build ops)
          in
-         (* A sealed frame is abstract to its users, as in another file, where
-            its implementation is not seen, unless its signature says it allows
-            [kind]: then it is as its implementation's. *)
-         let rec of_frame frame =
+         (* A sealed frame is abstract to its users. If its signature says it
+            allows [kind], its instance is its implementation's, given those of
+            what it is over: never resolved from here. *)
+         let of_frame frame =
            match Type.canonical_ty frame with
-           | TFrame { id = Sealed { ability; value; index = _ } as id; args } ->
+           | TFrame
+               { id = Sealed { ability; value = _; index = _ } as id; args } ->
              if Frame_ability.allows
                   ability
                   (match kind with
                    | Free -> `Free
                    | Copy -> `Copy)
              then (
-               let expand () =
-                 Frames.expand_sealed
-                   program.frames
-                   ~id:(fun () -> Fresh.id fresh)
-                   id
-                   args
-               in
                match
-                 match expand () with
-                 | Some _ as expanded -> expanded
-                 | None ->
-                   Program_env.match_seal_now
-                     program
-                     ~viewpoint
-                     value.module_;
-                   expand ()
-               with
-               | Some frame -> of_frame frame
-               | None
-                 when Option.exists
-                        (Module_scope.find_module_at_path
-                           viewpoint
-                           value.module_)
-                        ~f:(fun owner ->
-                          Option.is_some
-                            (Module_scope.interface_stub_of owner)) ->
-                 (* Known by its interface only, so the program is never run
-                    and its frames never laid out: what the signature promises
-                    is checked, but the instance is never called. *)
                  derive
                    Tuple
                    (List.mapi args ~f:(fun i ty ->
-                      ( None
-                      , sprintf "what the frame is over (%d)" (i + 1)
-                      , ty )))
-                   ~build:(fun _ -> Trivial)
-               | None ->
+                      None, sprintf "what the frame is over (%d)" (i + 1), ty))
+                   ~build:(fun ops ->
+                     Sealed_frame { frame = id; args = List.zip_exn args ops })
+               with
+               | `Synthesized ({ plan = Sealed_frame { args; _ }; _ }, _, _)
+                 when List.exists args ~f:(fun (_, r) ->
+                        Option.exists
+                          r
+                          ~f:Implicit_resolve.Resolved.contains_local) ->
                  `Refused
-                   "the coroutine's frame is sealed by a signature whose \
-                    implementation is not known here")
+                   "the coroutine's frame is sealed, and its instance is made \
+                    for instances of what it is over known statically, not for \
+                    an implicit parameter's"
+               | outcome -> outcome)
              else
                `Refused
                  (let kind =
@@ -312,29 +299,27 @@ let create_fallback
                     kind
                     kind)
            | TFrame { id = Literal id; args } ->
-               (match Frames.find_literal program.frames id with
-                | None -> `Refused "the coroutine's frame is not known yet"
-                | Some info ->
-                  (match kind, Coroutine_frame_info.captures_cell info with
-                   | Copy, true ->
-                     `Refused
-                       "the coroutine captures a `let mut` from outside, whose \
-                        cell a copy would share"
-                   | _ ->
-                     (match Coroutine_frame_info.held_at info fresh ~args with
-                      | None -> `Refused "the coroutine's frame does not fit"
-                      | Some held ->
-                        derive
-                          Tuple
-                          (List.mapi held ~f:(fun i ty ->
-                             ( None
-                             , sprintf "what the frame holds (%d)" (i + 1)
-                             , ty )))
-                          ~build:(fun ops ->
-                            Coroutine_frame
-                              { layout = info.layout
-                              ; held = List.zip_exn held ops
-                              }))))
+             (match Frames.find_literal program.frames id with
+              | None -> `Refused "the coroutine's frame is not known yet"
+              | Some info ->
+                (match kind, Coroutine_frame_info.captures_cell info with
+                 | Copy, true ->
+                   `Refused
+                     "the coroutine captures a `let mut` from outside, whose \
+                      cell a copy would share"
+                 | _ ->
+                   (match Coroutine_frame_info.held_at info fresh ~args with
+                    | None -> `Refused "the coroutine's frame does not fit"
+                    | Some held ->
+                      derive
+                        Tuple
+                        (List.mapi held ~f:(fun i ty ->
+                           None, sprintf "what the frame holds (%d)" (i + 1), ty))
+                        ~build:(fun ops ->
+                          Coroutine_frame
+                            { layout = info.layout
+                            ; held = List.zip_exn held ops
+                            }))))
            | _ -> `Refused "the coroutine's frame is not known here"
          in
          (match canon with
@@ -494,6 +479,7 @@ let build_body
   ~level
   ~(lookup_self : self_val_lookup)
   ~(lookup_sub : sub_val_lookup)
+  ~(frame_instance : frame_instance_lookup)
   ~(kind : [ `Free | `Copy ])
   ~(arg_ident : Typed.Ident.t)
   (synth : Implicit_resolve.Synthesized.t)
@@ -511,7 +497,7 @@ let build_body
       match r with
       | Synthesized { plan = Recursive_self id; target_ty = r_ty; _ } ->
         lookup_self id r_ty sub_kind
-      | _ -> lookup_sub r sub_kind
+      | _ -> lookup_sub r sub_kind ~arg_ty:arg_expr.ty
     in
     let res_ty =
       match sub_kind with
@@ -739,6 +725,19 @@ let build_body
          ; captures = slots layout.captures
          ; live = List.map layout.live ~f:slots
          })
+  | Sealed_frame _, _ ->
+    let fn_ref, fn_ty = frame_instance synth kind in
+    mk_expr
+      ~loc
+      (match kind with
+       | `Free -> Type.unit
+       | `Copy -> target_ty)
+      (App (mk_expr ~loc fn_ty (Var (fn_ref, [])), arg_var))
+  | Frame_arg _, _ ->
+    raise_s
+      [%message
+        "Implicit_synth.build_body: a sealed frame's argument outside its \
+         instance"]
   | Open_row _, _ ->
     raise_s
       [%message
@@ -797,7 +796,12 @@ let rec synth_key_of_plan ~ancestors (plan : Implicit_resolve.Synthesized.plan)
     Coroutine_frame
       (List.map held ~f:(fun (_, r_opt) ->
          Option.map r_opt ~f:(synth_key_of_resolved ~ancestors)))
-  | Open_row _ | Recursive_self _ ->
+  | Sealed_frame { frame; args } ->
+    Sealed_frame
+      ( frame
+      , List.map args ~f:(fun (_, r_opt) ->
+          Option.map r_opt ~f:(synth_key_of_resolved ~ancestors)) )
+  | Open_row _ | Recursive_self _ | Frame_arg _ ->
     raise_s [%message "Implicit_synth: unexpected plan in static synth_key"]
 
 and synth_key_of_resolved ~ancestors (r : Implicit_resolve.Resolved.t)
@@ -952,6 +956,7 @@ let rec materialize_static_in
         let res =
           create_synth_module_and_toplevels
             program
+            ~materialize_sub
             ~viewpoint
             ~loc
             ~self_refs
@@ -1031,6 +1036,7 @@ let rec materialize_static_in
           ~f:(fun () ->
             populate_synth_module
               program
+              ~materialize_sub
               ~type_already_declared:true
               ~viewpoint
               ~loc
@@ -1045,6 +1051,7 @@ let rec materialize_static_in
 
 and create_synth_module_and_toplevels
   (program : Program_env.t)
+  ~materialize_sub
   ~viewpoint
   ~loc
   ~self_refs
@@ -1076,6 +1083,7 @@ and create_synth_module_and_toplevels
   in
   populate_synth_module
     program
+    ~materialize_sub
     ~viewpoint
     ~loc
     ~self_refs
@@ -1089,6 +1097,7 @@ and create_synth_module_and_toplevels
 and populate_synth_module
   ?(type_already_declared = false)
   (program : Program_env.t)
+  ~materialize_sub
   ~viewpoint
   ~loc
   ~self_refs
@@ -1115,7 +1124,7 @@ and populate_synth_module
     Syntax.Binder.Name (Located.create ~loc "$x"), { ty = None; mode = None }
   in
   let make_lookup ~resolve_toplevel : sub_val_lookup =
-    fun r sub_kind ->
+    fun r sub_kind ~arg_ty ->
     let key = Implicit_resolve.Resolved.key r in
     let _, sub_scope = Hashtbl.find_exn sub_by_key key in
     let val_name =
@@ -1128,13 +1137,9 @@ and populate_synth_module
     in
     let ident = resolve_toplevel callee_tl in
     let r_ty =
-      match callee_tl.state with
-      | Done { entry; _ } -> entry.scheme
-      | In_progress { ty; _ } -> ty
-      | Unchecked ->
-        raise_s
-          [%message
-            "Implicit_synth: sub toplevel still unchecked after resolve"]
+      match sub_kind with
+      | `Free -> free_ty arg_ty
+      | `Copy -> copy_ty arg_ty
     in
     Typed.Var_ref.Bound (Toplevel ident), r_ty
   in
@@ -1210,6 +1215,8 @@ and populate_synth_module
               ~level:0
               ~lookup_self
               ~lookup_sub
+              ~frame_instance:
+                (frame_instance program ~viewpoint ~loc ~materialize_sub)
               ~kind:fn_kind
               ~arg_ident
               synth)
@@ -1220,6 +1227,237 @@ and populate_synth_module
   register_fn free_ident ~fn_kind:`Free;
   Option.iter copy_ident_opt ~f:(fun copy_ident ->
     register_fn copy_ident ~fn_kind:`Copy)
+
+and frame_instance
+  (program : Program_env.t)
+  ~viewpoint
+  ~loc
+  ~materialize_sub
+  (synth : Implicit_resolve.Synthesized.t)
+  fn_kind
+  =
+  let fn_ty, arg_mode =
+    match fn_kind with
+    | `Free -> free_ty synth.target_ty, local_const
+    | `Copy -> copy_ty synth.target_ty, Arrow_modes.default_const
+  in
+  let key : Program_env.Synth_key.t =
+    { is_copy =
+        (match fn_kind with
+         | `Copy -> true
+         | `Free -> false)
+    ; target = Type_key.of_ty synth.target_ty
+    ; plan = synth_key_of_plan ~ancestors:[] synth.plan
+    }
+  in
+  let ident =
+    Program_env.frame_instance program key ~create:(fun () ->
+      let scope =
+        Module_scope.create_synth_module
+          ~within:viewpoint
+          ~name:(sprintf "$frame_%d" (Program_env.fresh_synth_id program))
+          ~types:[]
+          ~values:[ "instance" ]
+      in
+      let ident =
+        Program_env.fresh_toplevel_ident
+          program
+          (Canonical_name.create (Module_scope.path scope) "instance")
+      in
+      let arg_ident =
+        mk_local_ident
+          program
+          ~level:0
+          ~name:"$x"
+          ~ty:synth.target_ty
+          ~mode_const:arg_mode
+      in
+      let tl =
+        Toplevel_binding.create
+          ~ident
+          ~module_:scope
+          ~kind:
+            (Function
+               (Nonempty_list.singleton
+                  (( Syntax.Binder.Name (Located.create ~loc "$x")
+                   , { ty = None; mode = None } )
+                   : Syntax.Binding.t)))
+          ~annot:None
+          ~mode:None
+          ~declared:false
+          ~loc
+          ~name_loc:loc
+          ~expr:(Located.create ~loc (Syntax.Expr.Lit Unit))
+          ~export:None
+          ~generated:None
+          ()
+      in
+      (* Set by the build run once every seal is matched, before [tl] is
+         checked. *)
+      let implementation = ref None in
+      Program_env.add_synth_toplevel
+        program
+        tl
+        { ty = fn_ty
+        ; arg = arg_ident
+        ; build =
+            (fun ~resolve_toplevel ->
+              let implementation_fn =
+                match !implementation with
+                | Some implementation_fn -> implementation_fn
+                | None ->
+                  raise_s
+                    [%message
+                      "Implicit_synth: a sealed frame's instance checked \
+                       before its implementation is known"]
+              in
+              let callee = resolve_toplevel implementation_fn in
+              let callee_ty =
+                match implementation_fn.state with
+                | Done { entry; _ } -> entry.scheme
+                | In_progress { ty; _ } -> ty
+                | Unchecked ->
+                  raise_s
+                    [%message
+                      "Implicit_synth: a sealed frame's implementation \
+                       unchecked"]
+              in
+              mk_expr
+                ~loc
+                (match fn_kind with
+                 | `Free -> Type.unit
+                 | `Copy -> synth.target_ty)
+                (App
+                   ( mk_expr ~loc callee_ty (Var (Bound (Toplevel callee), []))
+                   , mk_expr
+                       ~loc
+                       synth.target_ty
+                       (Var (Bound (Local arg_ident), [])) )))
+        };
+      ( ident
+      , fun fresh ->
+          match tl.state with
+          | In_progress _ | Done _ -> None
+          | Unchecked ->
+            let%map.Option implementation_fn =
+              implementation_instance
+                program
+                fresh
+                ~loc
+                ~materialize_sub
+                ~fn_kind
+                synth
+            in
+            implementation := Some implementation_fn;
+            tl ))
+  in
+  Program_env.demand_emission_dep
+    program
+    ~viewpoint
+    (Specialization (Typed.Toplevel_ident.name ident));
+  Typed.Var_ref.Bound (Toplevel ident), fn_ty
+
+(* The function of the instance the implementation of the sealed frame of
+   [synth] has, resolved within the sealed module, given those of what the frame
+   is over: [None] when the implementation is not known (by its interface only,
+   or its seal did not match), where the program is not run. *)
+and implementation_instance
+  (program : Program_env.t)
+  fresh
+  ~loc
+  ~materialize_sub
+  ~fn_kind
+  (synth : Implicit_resolve.Synthesized.t)
+  =
+  match synth.plan with
+  | Sealed_frame { frame; args } ->
+    let%bind.Option witness = Frames.find_sealed program.frames frame in
+    let%bind.Option owner = Hashtbl.find program.sealed_frame_owners frame in
+    let vars = List.map witness.params ~f:(fun _ -> Fresh.var fresh ~rank:1) in
+    let implementation =
+      Frame_witness.instantiate
+        witness
+        ~id:(fun () -> Fresh.id fresh)
+        (List.map vars ~f:(fun var -> Type.TVar var))
+    in
+    let sig_name, named_sigs =
+      match synth.kind with
+      | Copy ->
+        ( Prelude_name.copy
+        , Canonical_name.Set.of_list [ Prelude_name.copy; Prelude_name.free ] )
+      | Free ->
+        Prelude_name.free, Canonical_name.Set.singleton Prelude_name.free
+    in
+    let ctx : Implicit_resolve.Context.t =
+      { fresh
+      ; program
+      ; viewpoint = owner
+      ; local_implicits = []
+      ; find_local_module_by_path = (fun _ -> None)
+      ; rank = 1
+      ; fallback =
+          create_fallback
+            ~assumed:
+              (Int.Map.of_alist_exn
+                 (List.mapi
+                    vars
+                    ~f:(fun index (var : (Type.ty, _) Type.Var.t) ->
+                      var.id, index)))
+            ()
+      }
+    in
+    let%bind.Option resolved =
+      Implicit_resolve.resolve
+        ctx
+        { param_name = "frame"
+        ; sig_name = Some sig_name
+        ; named_sigs
+        ; targets =
+            [ ( "t"
+              , match Type.canonical_ty synth.target_ty with
+                | TCoroutine coroutine ->
+                  Type.TCoroutine { coroutine with frame = implementation }
+                | _ -> implementation )
+            ]
+        ; loc
+        }
+      |> Result.ok
+    in
+    List.iter2_exn vars args ~f:(fun var (ty, _) ->
+      match Unify.unify_ty fresh ~ty1:(Type.TVar var) ~ty2:ty with
+      | Ok () -> ()
+      | Error error ->
+        raise_s
+          [%message
+            "Implicit_synth: a sealed frame's argument"
+              (error : Unification_error.t)]);
+    let resolved =
+      Implicit_resolve.Resolved.subst_frame_args
+        resolved
+        ~args:(List.map args ~f:snd)
+    in
+    let%map.Option _, implementation_scope =
+      (match resolved with
+       | Synthesized synth ->
+         materialize_static_in
+           program
+           ~viewpoint:owner
+           ~loc
+           ~self_refs:(Int.Table.create ())
+           ~self_mods:(Int.Table.create ())
+           ~materialize_sub
+           synth
+       | Static _ | Apply_implicit _ | Local _ -> materialize_sub resolved)
+      |> Result.ok
+    in
+    find_static_val_toplevel
+      program
+      ~viewpoint:owner
+      implementation_scope
+      (match fn_kind with
+       | `Free -> "free"
+       | `Copy -> "copy")
+  | _ -> None
 ;;
 
 let materialize_static program ~viewpoint ~loc ~materialize_sub synth =

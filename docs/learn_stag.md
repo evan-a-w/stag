@@ -763,7 +763,8 @@ A signature's `val` giving out a coroutine whose frame it writes `_` seals the
 frame: users resume it, but can't copy or free it, as they don't see what it
 holds. `[_ : Copy]` (or `[_ : Free]`) says they can, and the implementation's
 frame must then allow it, whatever the `val`'s type variables are, so long as
-they do too:
+they do too. A copy is made as the module would make it, with its own instances
+for what the frame holds:
 
 ```stag
 module Gen : sig

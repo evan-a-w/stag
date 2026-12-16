@@ -101,6 +101,17 @@ module Synthesized : sig
         { layout : Frame_decl.Layout.t
         ; held : (Type.ty * resolved option) list
         } (** A coroutine frame, by what it holds. *)
+    | Sealed_frame of
+        { frame : Frame_id.t
+        ; args : (Type.ty * resolved option) list
+        }
+    (** A frame its signature seals [[_ : Copy]] (or [Free]): by the instance
+        its implementation's frame has, given those of what it is over ([args]),
+        built once the program's seals are all matched
+        ([Program_env.frame_instance]). *)
+    | Frame_arg of int
+    (** In the instance of a sealed frame's implementation, that of what it is
+        over, numbered from 0: [subst_frame_args] replaces it. *)
 
   and resolved =
     | Static of Module_path.t
@@ -142,6 +153,9 @@ module Resolved : sig
   val contains_open_row : t -> bool
   val to_string_hum : t -> string
   val synth_sub_resolved : Synthesized.plan -> t list
+
+  (** Replaces each [Frame_arg i] by the [i]th of [args] ([None]: trivial). *)
+  val subst_frame_args : t -> args:t option list -> t
 end
 
 type solution = Resolved.t * Implicit_evidence.t

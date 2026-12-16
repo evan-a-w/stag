@@ -19,8 +19,9 @@ let holds fresh (program : Program_env.t) ~viewpoint ~rank ~loc frame kind =
     ; fallback =
         Implicit_synth.create_fallback
           ~assumed:
-            (Int.Set.of_list
-               (List.map (Type.ty_vars frame) ~f:(fun var -> var.id)))
+            (Int.Map.of_alist_exn
+               (List.mapi (Type.ty_vars frame) ~f:(fun index var ->
+                  var.id, index)))
           ()
     }
   in

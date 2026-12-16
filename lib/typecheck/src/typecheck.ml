@@ -1803,19 +1803,7 @@ and expr_type_of_view
   | Struct_quote toplevels ->
     (match Struct_quote.expand toplevels ~loc with
      | Ok expanded ->
-       let scope, expanded =
-         match scope.functor_body_site with
-         | None -> scope, expanded
-         | Some parent ->
-           let expanded, index =
-             Implicit_specialize.index_sites ~parent expanded
-           in
-           ( { scope with
-               functor_body_sites = Some index
-             ; functor_body_site = None
-             }
-           , expanded )
-       in
+       let scope, expanded = synthesized_sites scope expanded in
        expr_type ?expected ~hint t scope ~at ~expr:(Source.Expr.Syntax expanded)
      | Error (loc, message) ->
        fail (Typecheck_error.create ~loc (Malformed_struct_quote message)))
@@ -2064,7 +2052,16 @@ and expr_type_of_view
   | App (f, x) ->
     (match callable_application t scope ~loc f x with
      | `Arrow -> application_type ?expected ~hint ~applied t scope ~at ~loc f x
-     | `Call call -> expr_type ?expected ~hint ~applied t scope ~at ~expr:call
+     | `Call call ->
+       let scope, call = synthesized_sites scope call in
+       expr_type
+         ?expected
+         ~hint
+         ~applied
+         t
+         scope
+         ~at
+         ~expr:(Source.Expr.Syntax call)
      | `Error error -> expr_fail scope ~loc error)
   | Let
       { binder
@@ -2973,6 +2970,16 @@ and expr_type_of_view
     Mode_rules.Parts.finish parts;
     node (Dynamic_exn_construct { source; modalities; args }) Type.exn
 
+(* Syntax made from [scope]'s expression, whose implicits a functor's instance
+   replays by their sites below its. *)
+and synthesized_sites (scope : Scope.t) expr =
+  match scope.functor_body_site with
+  | None -> scope, expr
+  | Some parent ->
+    let expr, index = Implicit_specialize.index_sites ~parent expr in
+    ( { scope with functor_body_sites = Some index; functor_body_site = None }
+    , expr )
+
 (* Only checked for its errors, as what it is part of did not check. *)
 and discarded t scope expr =
   expr_type t scope ~at:(Mode_rules.Expected.fresh (Scope.modes scope)) ~expr
@@ -3009,19 +3016,18 @@ and callable_application t (scope : Scope.t) ~loc f x =
         if nontail then Located.create ~loc (Syntax.Expr.Nontail e) else e
       in
       `Call
-        (Source.Expr.Syntax
-           (wrap
-            @@ List.fold
-                 args
-                 ~init:
-                   (Located.create
-                      ~loc
-                      (Syntax.Expr.Var
-                         ( Syntax.Decl_path.Resolved
-                             (Syntax.Decl_name.of_canonical name)
-                         , Syntax.Annot.none )))
-                 ~f:(fun acc arg ->
-                   Located.create ~loc (Syntax.Expr.App (acc, arg)))))
+        (wrap
+         @@ List.fold
+              args
+              ~init:
+                (Located.create
+                   ~loc
+                   (Syntax.Expr.Var
+                      ( Syntax.Decl_path.Resolved
+                          (Syntax.Decl_name.of_canonical name)
+                      , Syntax.Annot.none )))
+              ~f:(fun acc arg ->
+                Located.create ~loc (Syntax.Expr.App (acc, arg))))
     in
     (* Of the error's type, as [f]'s own check finds it. *)
     let error kind =
@@ -3824,9 +3830,6 @@ and resolve_explicit_implicit_arg
        in
        `Resolved (Implicit_resolve.Resolved.Static mpath))
 
-(* Whether [resolved] is of the frame of a literal whose component is not
-   finished: its frame's type is not yet final, so it can't be a static
-   instance's, which its own component would generalise. *)
 (* Whether [resolved] is of a frame whose code is still being inferred: of a
    component being checked, or of the code [scope] is in and those it is within
    (code outside toplevels, as an expect test's, is not on the stack). *)
@@ -4341,7 +4344,7 @@ and materialize_resolved_as_local
                                    (id : int)]
                          in
                          let lookup_sub : Implicit_synth.sub_val_lookup =
-                           fun r sub_kind ->
+                           fun r sub_kind ~arg_ty:_ ->
                            let sub_lm =
                              Hashtbl.find_exn
                                sub_map
@@ -4430,6 +4433,16 @@ and materialize_resolved_as_local
                            ~level:body_scope.level
                            ~lookup_self
                            ~lookup_sub
+                           ~frame_instance:
+                             (Implicit_synth.frame_instance
+                                body_scope.program
+                                ~viewpoint:body_scope.module_
+                                ~loc
+                                ~materialize_sub:
+                                  (Implicit_specialize.materialize_static_module
+                                     body_scope.program
+                                     ~viewpoint:body_scope.module_
+                                     ~loc))
                            ~kind:fn_kind
                            ~arg_ident
                            synth)
@@ -9449,15 +9462,11 @@ let rec failed_seal_in_ancestors
 (* Checks the sealed module [name] of [module_] against its signature: a sealed
    module's body (or a functor's, its result) from within it, and a sealed
    alias's target as the alias's module sees it, through the target's own seals. *)
-let match_seal t (program : Program_env.t) module_ ~name =
+let match_seal t program module_ ~name =
   let sealed = Module_scope.enter module_ name in
   if Module_scope.is_declared sealed
      || Option.is_some
           (Program_env.failed_seal_witness program (Module_scope.path sealed))
-     || Hash_set.Ok_or_duplicate.is_duplicate
-          (Hash_set.strict_add
-             program.matched_seals
-             (Module_scope.path sealed))
   then ()
   else
     Option.iter
@@ -10002,6 +10011,15 @@ let check_pending_applications
                     ~param
                     ~functor_:functor_name
                     arg
+                    compiled_sig;
+                  Sig_match.witness_parameter_frames
+                    sig_match_callbacks
+                    t
+                    program
+                    ~viewpoint
+                    ~loc
+                    ~param_path:(Module_path.child applied (Name param))
+                    arg
                     compiled_sig))))
   in
   apps
@@ -10057,7 +10075,24 @@ let drain_instances ?within_seal t (program : Program_env.t) module_ =
       done;
       !ran_any
     in
-    if had_new || had_apps || had_specs
+    (* The instances of sealed frames, once their seals are matched (at
+       [check_pending]): those whose implementations are not known stay. *)
+    let had_frame_instances =
+      let pending = program.pending_frame_instances in
+      let unbuilt = Queue.create () in
+      let ran_any = ref false in
+      while not (Queue.is_empty pending) do
+        let build = Queue.dequeue_exn pending in
+        match build t with
+        | Some instance ->
+          ran_any := true;
+          ignore (check_toplevel t program instance : Scc_frame.t)
+        | None -> Queue.enqueue unbuilt build
+      done;
+      Queue.blit_transfer ~src:unbuilt ~dst:pending ();
+      !ran_any
+    in
+    if had_new || had_apps || had_specs || had_frame_instances
     then
       loop true (deferred @ check_pending ?within_seal t program module_ pending)
     else ran, deferred
@@ -10332,13 +10367,6 @@ let program_env
   Program_env.set_ensure_module_implicits
     program
     (ensure_module_implicits t program);
-  Program_env.set_match_seal_now program (fun ~viewpoint path ->
-    match Module_path.split_last path with
-    | Some (parent, Name name) ->
-      Option.iter
-        (Module_scope.find_module_at_path viewpoint parent)
-        ~f:(fun module_ -> match_seal t program module_ ~name)
-    | Some (_, (Apply _ | Struct_arg _)) | None -> ());
   Program_env.set_evaluate_sig_splice program (fun module_ expr ~loc ->
     Compile_time.evaluate_sig_splice
       ~check_expr:compile_time_check_expr
@@ -10451,13 +10479,6 @@ let rec check_unit
   Program_env.set_ensure_module_implicits
     program_env
     (ensure_module_implicits fresh program_env);
-  Program_env.set_match_seal_now program_env (fun ~viewpoint path ->
-    match Module_path.split_last path with
-    | Some (parent, Name name) ->
-      Option.iter
-        (Module_scope.find_module_at_path viewpoint parent)
-        ~f:(fun module_ -> match_seal fresh program_env module_ ~name)
-    | Some (_, (Apply _ | Struct_arg _)) | None -> ());
   Program_env.set_evaluate_sig_splice program_env (fun module_ expr ~loc ->
     Compile_time.evaluate_sig_splice
       ~check_expr:compile_time_check_expr

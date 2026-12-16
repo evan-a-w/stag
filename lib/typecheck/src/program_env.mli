@@ -67,6 +67,7 @@ module Synth_key : sig
       | Record of (string * t option) list
       | Variant of (string * t option) list
       | Coroutine_frame of t option list
+      | Sealed_frame of Frame_id.t * t option list
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -242,9 +243,14 @@ type t = private
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
-  ; mutable match_seal_now : viewpoint:Module_scope.t -> Module_path.t -> unit
-  ; matched_seals : Module_path.Hash_set.t
-  (** The sealed modules matched with their signatures, each once. *)
+  ; sealed_frame_owners : Module_scope.t Frame_id.Table.t
+  (** Of each frame a signature seals with an ability, the sealed module, from
+      within which its implementation's instance is resolved. *)
+  ; frame_instances : Typed.Toplevel_ident.t Synth_key.Table.t
+  (** The functions of the instances of sealed frames ([Sealed_frame] plans), by
+      their key. *)
+  ; pending_frame_instances : (Fresh.t -> Toplevel_binding.t option) Queue.t
+  (** Builds of [frame_instances], each run once every seal is matched. *)
   ; mutable evaluate_sig_splice :
       Module_scope.t
       -> Syntax.Expr.t
@@ -594,16 +600,16 @@ val set_ensure_module_implicits : t -> (Module_scope.t -> unit) -> unit
     registered in [t.implicit_store]. *)
 val ensure_module_implicits : t -> Module_scope.t -> unit
 
-val set_match_seal_now
+(** The function of the instance of a sealed frame of key [key], made by
+    [create] the first time: its ident, and its build, run once every seal is
+    matched ([pending_frame_instances]), returning the toplevel to check, if its
+    implementation is known. *)
+val frame_instance
   :  t
-  -> (viewpoint:Module_scope.t -> Module_path.t -> unit)
-  -> unit
-
-(** Matches the sealed module at [path] (seen from [viewpoint]) with its
-    signature now, if not yet: so a frame it seals has its witness
-    ([Frames.record_sealed]) before the end of the check, where seals are
-    otherwise matched. *)
-val match_seal_now : t -> viewpoint:Module_scope.t -> Module_path.t -> unit
+  -> Synth_key.t
+  -> create:
+       (unit -> Typed.Toplevel_ident.t * (Fresh.t -> Toplevel_binding.t option))
+  -> Typed.Toplevel_ident.t
 
 (** Registers the callback that evaluates a signature splice [include .~e] at
     compile time. *)

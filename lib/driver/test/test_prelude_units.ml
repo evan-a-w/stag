@@ -903,8 +903,8 @@ module O : sig module M : sig val y : int end end = struct module M = Nope end
     |}]
 ;;
 
-let%expect_test "a module type sees a later one of its own module before an \
-                 outer one"
+let%expect_test "a module type naming a later one of its own module, which \
+                 shadows an outer one, is refused"
   =
   check
     {|
@@ -915,19 +915,7 @@ module M = struct
 end
 |};
   [%expect
-    {|
-    module type S = sig
-      val x : int
-    end
-    module M : sig
-      module type X = sig
-        val y : int
-      end
-      module type S = sig
-        val y : int
-      end
-    end
-    |}]
+    {| The module type S here is the one declared after it (at a.stag:5:14-15), not S: rename one of them |}]
 ;;
 
 let%expect_test "a program applies a prelude functor to its own modules" =

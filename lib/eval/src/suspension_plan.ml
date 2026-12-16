@@ -357,6 +357,27 @@ let partial_builtin (e : Typed.Expr.t) =
   | _ -> false
 ;;
 
+(* Whether evaluating [e] has no effects and gives the same value each time:
+   reads of immutable variables, functions, and lets and packages of them. *)
+let rec effect_free (ctx : Ctx.t) (e : Typed.Expr.t) =
+  match e.desc with
+  | Lit _ | Fun _ | Var ((Prim _ | Intrinsic _ | Bound (Toplevel _)), _) -> true
+  | Var (Bound (Local ident), _) -> not (Hash_set.mem ctx.mutable_ ident)
+  | Let { args = _ :: _; in_; _ } -> effect_free ctx in_
+  | Let { args = []; body; in_; _ } ->
+    effect_free ctx body && effect_free ctx in_
+  | Pack { slots; slot_kinds = _ } ->
+    List.for_all slots ~f:(function
+      | Val e -> effect_free ctx e
+      | Mut (Local _ | Toplevel _) | Exn (Static _ | Local _) -> true
+      | Mut (Package_slot _) | Exn (Package_slot _) -> false)
+  | App _ -> partial_builtin e
+  (* An implicit argument: the typechecker plans the frame before it is settled,
+     so it is taken as its instance's path, whatever it settles to. *)
+  | Settled_splice _ -> true
+  | _ -> false
+;;
+
 let bind_temp (b : Builder.t) (e : Typed.Expr.t) =
   let ident = Builder.fresh b ~name:"$t" ~ty:e.ty ~mode:e.made.at in
   Builder.emit b (Let { ident; value = e });
@@ -660,9 +681,10 @@ and refresh_fn (b : Builder.t) ctx f (fn : Ctx.Fn.t) : Ctx.Fn.t =
 
 (* [loop a: match resume child a with Yield y -> a <- yield y; loop a | Return r -> r].
    [resume], the typechecker's (a function its child's type determines, with its
-   implicit arguments), is evaluated afresh at each resume, as it has no
-   effects: the frame holds what it refers to, not the function, which (as a
-   closure) would have no [Copy]. *)
+   implicit arguments), is evaluated afresh at each resume if it has no effects
+   ([effect_free]): the frame then holds what it refers to, not the function,
+   which (as a closure) would have no [Copy]. An implicit instance made locally
+   (of a type-parameterised implicit module) is then made at each resume. *)
 and yield_from
   b
   (ctx : Ctx.t)
@@ -692,6 +714,17 @@ and yield_from
   in
   let arg =
     Builder.fresh b ~name:"$arg" ~ty:arg_atom.ty ~mode:arg_atom.made.at
+  in
+  (* An instance made where it is used (an implicit functor's application, whose
+     body may have effects) is made once, and held. *)
+  let resume =
+    if effect_free ctx resume
+    then resume
+    else (
+      match split b ctx ~kind:Value ~stable:true resume with
+      | Some atom -> atom
+      | None ->
+        raise_s [%message "Suspension_plan: [yield_from]'s resume suspends"])
   in
   let loop = Builder.new_block b ~params:[ arg ] ~handlers:ctx.handlers in
   Builder.terminate b (Jump { target = loop.id; args = [ arg_atom ] });

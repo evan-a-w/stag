@@ -93,8 +93,11 @@ In a signature, a `_` frame a `val` gives out is sealed: users see one frame,
 not what it holds, so they can only resume it. `[_ : Copy]` (or `[_ : Free]`)
 also lets them copy and free it (or only free it): the implementation's frame
 must then have `Copy` (`Free`) whenever what it is over (the `val`'s type
-variables) does, and is copied as it. An inferred interface writes each frame
-with the most it allows. Only a frame the `val` gives out may say so.
+variables) does. It is copied (freed) with the implementation's instances
+for what it holds, given the user's for what it is over, never with instances
+seen where it is used. An inferred interface writes each frame given out with
+the most it allows, and a frame a `val` takes as `_`. Only a frame the `val`
+gives out may say so.
 
 A type argument in brackets is a type, or a row `{...}` (record-style row,
 used for row parameters). A `{...}` argument always parses as a row; given to

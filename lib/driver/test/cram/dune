@@ -26,7 +26,8 @@
   bench_compiled
   sealed_refs
   sealed_refs_views
-  sealed_refs_modalities)
+  sealed_refs_modalities
+  sealed_frame_interface)
  (deps
   %{bin:stag-build}
   %{bin:stag}

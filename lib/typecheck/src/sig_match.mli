@@ -105,3 +105,17 @@ val check_argument
   -> Module_scope.t
   -> Compiled_sig.t
   -> unit
+
+(** Matches a functor's argument against its parameter's signature as seen in
+    the instance, at [param_path], for what the frames the signature seals stand
+    for there: the argument's. Mismatches are [check_argument]'s to report. *)
+val witness_parameter_frames
+  :  Callbacks.t
+  -> Fresh.t
+  -> Program_env.t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> param_path:Module_path.t
+  -> Module_scope.t
+  -> Compiled_sig.t
+  -> unit

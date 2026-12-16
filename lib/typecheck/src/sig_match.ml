@@ -498,7 +498,15 @@ let check_value_type
       | Ok { frames; abstract_types = inferred } ->
         List.iter frames ~f:(fun (id, witness) ->
           Frames.record_sealed program.frames id witness;
-          check_frame_ability t scope ~report:(report program) ~name ~loc id witness);
+          Hashtbl.set program.sealed_frame_owners ~key:id ~data:scope.module_;
+          check_frame_ability
+            t
+            scope
+            ~report:(report program)
+            ~name
+            ~loc
+            id
+            witness);
         List.iter inferred ~f:(fun (type_name, witness) ->
           Frame_seal.Abstract_types.infer abstract_types type_name witness;
           on_inferred type_name witness)
@@ -2936,4 +2944,26 @@ let check_argument
                 | Some splice -> Syntax_splice.wrap_error splice error
                 | None -> error)
              : Error_sink.Reported.t)))
+;;
+
+let witness_parameter_frames
+  callbacks
+  t
+  program
+  ~viewpoint
+  ~loc
+  ~param_path
+  arg
+  compiled
+  =
+  match_module
+    ~loc
+    callbacks
+    t
+    program
+    ~viewpoint
+    ~path:None
+    arg
+    (rebase t ~target:param_path compiled)
+    ~report:(fun _ _ -> ())
 ;;

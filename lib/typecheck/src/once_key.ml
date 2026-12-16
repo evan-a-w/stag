@@ -91,6 +91,8 @@ module Error_key = struct
       | Non_regular_recursive_alias of Canonical_name.t
       | Duplicate_module of Canonical_name.t
       | Unbound_module_type of Syntax.Decl_path.t
+      | Module_type_declared_later of
+          Syntax.Decl_path.t * Loc.t * Canonical_name.t
       | Invalid_constraint of string
       | Duplicate_signature_item of Item_namespace.Name.t
       | Signature_missing of
@@ -476,6 +478,8 @@ module Error_key = struct
       | Non_regular_recursive_alias s -> Non_regular_recursive_alias s
       | Duplicate_module s -> Duplicate_module s
       | Unbound_module_type p -> Unbound_module_type p
+      | Module_type_declared_later { path; later; outer } ->
+        Module_type_declared_later (path, later, outer)
       | Invalid_constraint s -> Invalid_constraint s
       | Duplicate_signature_item item -> Duplicate_signature_item item
       | Signature_missing { kind; name } -> Signature_missing { kind; name }

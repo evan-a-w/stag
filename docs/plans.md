@@ -1169,16 +1169,25 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
 
 ### Copying frames: remaining gaps
 
-- A frame sealed `[_ : Copy]` (or `[_ : Free]`) is copied through its witness,
-  the implementation's frame, which the seal is matched for on demand
-  (`Program_env.match_seal_now`) when a use needs it before the end of the
-  check. A program checked against a dependency's interfaces only (stubs, never
-  run) checks the instance by the frame's arguments and builds a placeholder
-  (`Trivial`) for it. A sealed frame without a witness at all, as a functor
-  parameter's `val`, has no `Copy`: the principled design exports the frame's
-  instances with the signature (an implicit instance over the frame's
-  arguments' instances, which the implementation provides and a functor's
-  argument supplies), which would also remove the stub placeholder.
+- A frame sealed `[_ : Copy]` (or `[_ : Free]`) is copied by its exported
+  instance: a function the sealing module owns (`Implicit_synth.frame_instance`,
+  one per sealed frame and instances of what it is over, keyed by
+  `Synth_key`), made once seals are matched by resolving the implementation
+  frame's instance where the module is, with what the frame is over taken as
+  given (`Frame_arg`). Uses apply it and never look into the implementation,
+  so the result is the same checked against an interface or whole. Such a
+  frame's instance can only be made for instances of what it is over known
+  statically: in code generic over an implicit parameter (`{C : Copy}`), copying
+  a sealed frame over `C.t` is refused. Lifting this needs the exported
+  instance to be a functor applied at run time to the parameter's instance.
+- `yield_from` of a hand-written `Coroutine` evaluates the instance's
+  `resume` at each resume when it is an implicit argument, so that a static
+  instance leaves the frame copyable (a held function would be a closure). An
+  instance made where it is used (of a type-parameterised implicit module) is
+  then made at each resume, repeating its effects. The frame is planned before
+  implicit arguments settle; deciding hold-or-recompute from what the argument
+  settles to (a static path, or a local construction to hold) needs the frame's
+  declaration made, or remade, after settlement.
 - A partial application of a toplevel function held across a suspension makes
   the frame uncopyable: it is held as a closure, since its arity and whether
   it is a `let mut` are not known when the suspension plan is made. Partial

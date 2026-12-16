@@ -117,6 +117,11 @@ module Kind = struct
     | Non_regular_recursive_alias of Canonical_name.t
     | Duplicate_module of Canonical_name.t
     | Unbound_module_type of Syntax.Decl_path.t
+    | Module_type_declared_later of
+        { path : Syntax.Decl_path.t
+        ; later : Loc.t
+        ; outer : Canonical_name.t
+        }
     | Invalid_constraint of string
     | Duplicate_signature_item of Item_namespace.Name.t
     | Signature_missing of
@@ -677,6 +682,7 @@ let splice_evaluation_error t =
     | Non_regular_recursive_alias _
     | Duplicate_module _
     | Unbound_module_type _
+    | Module_type_declared_later _
     | Invalid_constraint _
     | Duplicate_signature_item _
     | Signature_missing _
@@ -1196,6 +1202,13 @@ let rec kind_message (kind : Kind.t) ~show =
       (Canonical_name.to_string name)
   | Unbound_module_type path ->
     sprintf "Unbound module type %s" (decl_path path)
+  | Module_type_declared_later { path; later; outer } ->
+    sprintf
+      "The module type %s here is the one declared after it (at %s), not %s: \
+       rename one of them"
+      (decl_path path)
+      (Loc.to_string later)
+      (Canonical_name.to_string outer)
   | Invalid_constraint message -> message
   | Duplicate_signature_item (namespace, name) ->
     sprintf

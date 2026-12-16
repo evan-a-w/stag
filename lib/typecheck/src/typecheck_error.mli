@@ -136,6 +136,11 @@ module Kind : sig
     | Non_regular_recursive_alias of Canonical_name.t
     | Duplicate_module of Canonical_name.t
     | Unbound_module_type of Syntax.Decl_path.t
+    | Module_type_declared_later of
+        { path : Syntax.Decl_path.t
+        ; later : Loc.t
+        ; outer : Canonical_name.t
+        }
     | Invalid_constraint of string
     | Duplicate_signature_item of Item_namespace.Name.t
     | Signature_missing of
@@ -446,6 +451,8 @@ module Kind : sig
         { name : string
         ; index : int
         }
+    (** A signature's [val name] seals the frame of its [index]th coroutine type
+        written [_] (from 0), and its implementation gives no one frame there. *)
     | Sealed_frame_ability_not_held of
         { name : string
         ; index : int
@@ -454,8 +461,6 @@ module Kind : sig
         }
     (** The [index]th frame of the [val name] written [_ : Copy] (or [Free]),
         whose implementation's frame does not allow it, as [reason] says. *)
-    (** A signature's [val name] seals the frame of its [index]th coroutine type
-        written [_] (from 0), and its implementation gives no one frame there. *)
     | Abstract_type_not_inferred of
         { type_name : string
         ; value : string

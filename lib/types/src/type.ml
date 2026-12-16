@@ -5468,7 +5468,11 @@ module Printer = struct
       in
       let yield_str = moded ~polarity ~position:`Res yield modes.yield in
       let frame_str =
-        ty_to_string ~polarity:Invariant ~crossing t ~prec:0 frame
+        match canonical_ty frame, polarity with
+        | TFrame _, (Contravariant | Invariant | Bivariant) when t.signature ->
+          (* Only a frame a value gives is sealed, with what it allows. *)
+          "_"
+        | _ -> ty_to_string ~polarity:Invariant ~crossing t ~prec:0 frame
       in
       let unboxed_closure =
         is_never ret

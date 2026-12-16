@@ -98,6 +98,7 @@ module Synth_key = struct
       | Record of (string * t option) list
       | Variant of (string * t option) list
       | Coroutine_frame of t option list
+      | Sealed_frame of Frame_id.t * t option list
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -250,8 +251,14 @@ type t =
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
-  ; mutable match_seal_now : viewpoint:Module_scope.t -> Module_path.t -> unit
-  ; matched_seals : Module_path.Hash_set.t
+  ; sealed_frame_owners : Module_scope.t Frame_id.Table.t
+  (** Of each frame a signature seals with an ability, the sealed module, from
+      within which its implementation's instance is resolved. *)
+  ; frame_instances : Typed.Toplevel_ident.t Synth_key.Table.t
+  (** The functions of the instances of sealed frames ([Sealed_frame] plans), by
+      their key. *)
+  ; pending_frame_instances : (Fresh.t -> Toplevel_binding.t option) Queue.t
+  (** Builds of [frame_instances], each run once every seal is matched. *)
   ; mutable evaluate_sig_splice :
       Module_scope.t
       -> Syntax.Expr.t
@@ -846,8 +853,9 @@ let create
       ; registered_implicit_modules = Module_path.Hash_set.create ()
       ; registering_implicit_modules = Module_path.Hash_set.create ()
       ; ensure_module_implicits = (fun _ -> ())
-      ; match_seal_now = (fun ~viewpoint:_ _ -> ())
-      ; matched_seals = Module_path.Hash_set.create ()
+      ; sealed_frame_owners = Frame_id.Table.create ()
+      ; frame_instances = Synth_key.Table.create ()
+      ; pending_frame_instances = Queue.create ()
       ; evaluate_sig_splice =
           (fun _ _ ~loc:_ ->
             raise_s [%message "Program_env.evaluate_sig_splice: unset"])
@@ -1190,10 +1198,14 @@ let ensure_module_implicits t scope =
   build_declaration (fun () -> t.ensure_module_implicits scope)
 ;;
 
-let set_match_seal_now t f = t.match_seal_now <- f
-
-let match_seal_now t ~viewpoint path =
-  build_declaration (fun () -> t.match_seal_now ~viewpoint path)
+let frame_instance t key ~create =
+  match Hashtbl.find t.frame_instances key with
+  | Some ident -> ident
+  | None ->
+    let ident, build = create () in
+    Hashtbl.set t.frame_instances ~key ~data:ident;
+    Queue.enqueue t.pending_frame_instances build;
+    ident
 ;;
 
 let set_evaluate_sig_splice t f = t.evaluate_sig_splice <- f

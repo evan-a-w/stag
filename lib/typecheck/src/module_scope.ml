@@ -5273,6 +5273,27 @@ let find t namespace path ~loc ~unbound =
   find_ordered t namespace path ~loc ~unbound
 ;;
 
+(* Module types are seen from before their declarations: an unqualified [path]
+   at [loc] naming one declared after it, where an enclosing module also has one
+   of that name, is ambiguous to the reader. That enclosing one's name. *)
+let shadowed_outer_module_type scope (path : Decl_path.t) ~loc ~name ~name_loc =
+  match path with
+  | Path [ Name _ ]
+    when Loc.File.equal loc.Loc.file name_loc.Loc.file
+         && Loc.Pos.compare name_loc.start loc.start > 0 ->
+    let%bind.Option declaring = module_at scope name.Canonical_name.module_ in
+    let%bind.Option outer = declaring.enclosing in
+    let outer = with_viewer ~viewer:(viewer_of scope) outer in
+    (match
+       find outer Module_type path ~loc ~unbound:(fun path ->
+         Typecheck_error.Kind.Unbound_module_type path)
+     with
+     | Ok outer_name when not (Canonical_name.equal outer_name name) ->
+       Some outer_name
+     | Ok _ | Error _ -> None)
+  | _ -> None
+;;
+
 let named_sig scope (path : Decl_path.t) ~loc =
   let%bind.Result name =
     find scope Module_type path ~loc ~unbound:(fun path ->
@@ -5294,7 +5315,14 @@ let named_sig scope (path : Decl_path.t) ~loc =
       Option.bind (module_at scope module_) ~f:(fun module_ ->
         Hashtbl.find module_.module_types mty_name)
     with
-    | Some (name_loc, mty, scope) -> Ok (name, name_loc, mty, scope)
+    | Some (name_loc, mty, declaring) ->
+      (match shadowed_outer_module_type scope path ~loc ~name ~name_loc with
+       | Some outer ->
+         Error
+           (Typecheck_error.create
+              ~loc
+              (Module_type_declared_later { path; later = name_loc; outer }))
+       | None -> Ok (name, name_loc, mty, declaring))
     | None -> Error (Typecheck_error.create ~loc (Unbound_module_type path)))
 ;;
 

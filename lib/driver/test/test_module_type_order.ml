@@ -55,3 +55,16 @@ module type B = sig include A end
 |};
   [%expect {| The module type A is defined in terms of itself |}]
 ;;
+
+let%expect_test "a module type declared after its use, shadowing an outer one" =
+  show
+    {|
+module type S = sig val x : int end
+module P = struct
+  module M : S = struct let x = 1 end
+  module type S = sig val y : int end
+end
+|};
+  [%expect
+    {| The module type S here is the one declared after it (at t.stag:5:14-15), not S: rename one of them |}]
+;;
