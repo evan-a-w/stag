@@ -85,6 +85,8 @@ type module_ =
   ; mutable compiled_seal : Compiled_sig.t option
   ; macro_depth : int
   ; macro_step : int list
+  ; mutable unfinished_values : int
+  (* Of its declared values and those of the modules in it, not yet inferred. *)
   }
 
 and implicit_module_info =
@@ -661,6 +663,7 @@ let create
   ; instance = None
   ; declared = None
   ; compiled_seal = None
+  ; unfinished_values = 0
   ; macro_depth
   ; macro_step
   }
@@ -4884,7 +4887,12 @@ let type_visibility
     | [] -> Transparent
     | _ :: _ ->
       (match module_at t module_ with
-       | None -> Transparent
+       | None ->
+         raise_s
+           [%message
+             "Module_scope.type_visibility: unknown module"
+               (module_ : Module_path.t)
+               (type_name : string)]
        | Some module_ ->
          let views = seal_views ~direct:true t module_ type_name in
          if List.is_empty views
@@ -6208,6 +6216,12 @@ let functor_params ?viewer t name =
 
 let is_sealed (t : t) = Option.is_some t.module_.seal
 
+let has_sealed_submodule (t : t) name =
+  match Hashtbl.find t.module_.modules (Name name) with
+  | Some sub -> Option.is_some sub.seal
+  | None -> false
+;;
+
 let seal_info (t : t) : Seal_info.t option =
   let viewer = viewer_of t in
   let from_t scope =
@@ -6585,6 +6599,16 @@ let interface_stub_of t =
 ;;
 
 let is_declared t = Option.is_some t.module_.declared
+
+let add_unfinished_values t delta =
+  let rec go (module_ : module_) =
+    module_.unfinished_values <- module_.unfinished_values + delta;
+    Option.iter module_.enclosing ~f:(fun enclosing -> go enclosing.module_)
+  in
+  go t.module_
+;;
+
+let values_inferred t = t.module_.unfinished_values = 0
 
 let is_within t ~outer =
   let rec go (m : module_) =

@@ -4,16 +4,28 @@ open! Import
    once its seal is matched. A failed seal's is an error, which is already
    reported. *)
 let declare_frame_type (program : Program_env.t) ~owner ~loc frame ~name ~arity =
-  (match Program_env.match_frame_seal program ~viewpoint:owner frame with
-   | `Ready -> ()
-   | `Not_ready ->
-     raise_s
-       [%message
-         "Frame_template: a sealed frame's instance checked before its seal \
-          can be matched"
-           (frame : Frame_id.t)]);
+  let found =
+    match Program_env.match_frame_seal program ~viewpoint:owner frame with
+    | `Ready -> Frames.find_sealed program.frames frame
+    | `Not_ready ->
+      (* Its body is checked once the component using it is finished, when the
+         seal can be matched. *)
+      ignore
+        (Program_env.report
+           program
+           (Typecheck_error.create
+              ~loc
+              (Internal_error
+                 (Error.create_s
+                    [%message
+                      "a sealed frame's instance checked before its seal can \
+                       be matched"
+                        (frame : Frame_id.t)])))
+         : Error_sink.Reported.t);
+      None
+  in
   let params, definition =
-    match Frames.find_sealed program.frames frame with
+    match found with
     | Some { witness; owner = _ } -> witness.params, witness.definition
     | None ->
       ( List.init arity ~f:(fun (_ : int) ->

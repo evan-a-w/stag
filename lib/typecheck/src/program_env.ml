@@ -135,6 +135,7 @@ module Synth_builder = struct
     ; arg : Typed.Ident.t
     ; build :
         resolve_toplevel:(Toplevel_binding.t -> Typed.Toplevel_ident.t)
+        -> defer:(fn_ty:Type.ty -> (unit -> Typed.Expr.t) -> Typed.Expr.t)
         -> Typed.Expr.t
     }
 end
@@ -251,8 +252,9 @@ type t =
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
-  ; seals_to_match : (Module_scope.t * string) Module_path.Table.t
   ; matched_seals : Module_path.Hash_set.t
+  ; failed_seals : Error_sink.Reported.t Module_path.Table.t
+  ; module_values : Toplevel_binding.t Lazy.t Queue.t Module_path.Table.t
   ; mutable match_frame_seal :
       viewpoint:Module_scope.t -> Frame_id.t -> [ `Ready | `Not_ready ]
   ; frame_instances : Frames.Sealed.Instances.t Frame_id.Table.t
@@ -361,6 +363,17 @@ let mark t =
   { Mark.reported = Error_sink.mark t.sinks.reports
   ; muted = Error_sink.mark t.sinks.muted
   }
+;;
+
+let reported_or_muted_since t ~(since : Mark.t) =
+  match
+    ( Error_sink.since t.sinks.reports ~since:since.reported
+    , Error_sink.since t.sinks.muted ~since:since.muted )
+  with
+  | (reported, { Report.explanation; _ }) :: _, _ ->
+    Some (Option.value explanation ~default:reported)
+  | [], (reported, _) :: _ -> Some reported
+  | [], [] -> None
 ;;
 
 let reported_since t ~(since : Mark.t) =
@@ -850,8 +863,9 @@ let create
       ; registered_implicit_modules = Module_path.Hash_set.create ()
       ; registering_implicit_modules = Module_path.Hash_set.create ()
       ; ensure_module_implicits = (fun _ -> ())
-      ; seals_to_match = Module_path.Table.create ()
       ; matched_seals = Module_path.Hash_set.create ()
+      ; failed_seals = Module_path.Table.create ()
+      ; module_values = Module_path.Table.create ()
       ; match_frame_seal = (fun ~viewpoint:_ _ -> `Ready)
       ; frame_instances = Frame_id.Table.create ()
       ; evaluate_sig_splice =
@@ -1188,6 +1202,44 @@ let failed_seal_witness t path =
     Option.bind
       (Hashtbl.find t.compiled_module_types name)
       ~f:Compiled_sig.witness)
+;;
+
+let matching_seal t path ~f =
+  let since = mark t in
+  let result = f () in
+  Option.iter (reported_or_muted_since t ~since) ~f:(fun reported ->
+    Hashtbl.set t.failed_seals ~key:path ~data:reported);
+  result
+;;
+
+let add_module_value t path toplevel =
+  let rec go path =
+    Queue.enqueue
+      (Hashtbl.find_or_add t.module_values path ~default:Queue.create)
+      toplevel;
+    Option.iter (Module_path.split_last path) ~f:(fun (parent, _) -> go parent)
+  in
+  go path
+;;
+
+let module_values t path =
+  Option.value_map
+    (Hashtbl.find t.module_values path)
+    ~default:[]
+    ~f:Queue.to_list
+;;
+
+let innermost_open_check t =
+  Stack.find t.checking ~f:(fun (scc : Scc_frame.t) ->
+    Component.is_open scc.component)
+;;
+
+let rec failed_seal t path =
+  match Hashtbl.find t.failed_seals path, failed_seal_witness t path with
+  | Some reported, _ | None, Some reported -> Some reported
+  | None, None ->
+    Option.bind (Module_path.split_last path) ~f:(fun (parent, _) ->
+      failed_seal t parent)
 ;;
 
 let set_ensure_module_implicits t f = t.ensure_module_implicits <- f

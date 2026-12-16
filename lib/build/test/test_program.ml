@@ -56,15 +56,15 @@ let%expect_test "libraries are wrapped; executables are not" =
   [%expect
     {|
     module Util : sig
-      module A : sig
-        val x : int
-        type t = B.u
-        val g : t -> int
-      end
       module B : sig
         val y : int
         type u = int
         val f : A.t -> int
+      end
+      module A : sig
+        val x : int
+        type t = B.u
+        val g : t -> int
       end
     end
     module Lib : sig
@@ -81,8 +81,8 @@ let%expect_test "libraries are wrapped; executables are not" =
       val u : int
     end
     ---
-    Util.A
     Util.B
+    Util.A
     Lib.Lib
     Helper
     Main
@@ -96,30 +96,30 @@ let%expect_test "a library is checked with those it depends on" =
   [%expect
     {|
     module Util : sig
-      module A : sig
-        val x : int
-        type t = B.u
-        val g : t -> int
-      end
       module B : sig
         val y : int
         type u = int
         val f : A.t -> int
+      end
+      module A : sig
+        val x : int
+        type t = B.u
+        val g : t -> int
       end
     end
     ---
-    Util.A
     Util.B
+    Util.A
     module Util : sig
-      module A : sig
-        val x : int
-        type t = B.u
-        val g : t -> int
-      end
       module B : sig
         val y : int
         type u = int
         val f : A.t -> int
+      end
+      module A : sig
+        val x : int
+        type t = B.u
+        val g : t -> int
       end
     end
     module Lib : sig

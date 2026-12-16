@@ -90,6 +90,9 @@ type t = private
   (** Whether its code is of its module's (not made by the checker, as a
       [Frame_template]): only then does a functor's instance's replay the
       implicits its body resolved. *)
+  ; declared_value : bool
+  (** One its module declares, counted until inferred
+      ([Module_scope.values_inferred]). *)
   ; quoted_splice : bool Lazy.t
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
@@ -107,6 +110,7 @@ val create
   -> ?bound_row_scheme:Module_path.t Row_argument.t
   -> ?whole_annot:bool
   -> ?of_module_code:bool
+  -> ?declared_value:bool
   -> ident:Typed.Toplevel_ident.t
   -> module_:Module_scope.t
   -> kind:Kind.t

@@ -148,6 +148,9 @@ module Builder = struct
     ; stamps : Stamp_counter.t
     ; level : int
     ; instances : Typed.Ident.Hash_set.t
+    ; definitions : Typed.Expr.t Typed.Ident.Table.t
+        (* The values of the immutable locals the coroutine binds. *)
+    ; outside : Typed.Ident.Set.t (* The locals it captures from outside. *)
     }
 
   let new_block t ~params ~handlers =
@@ -163,7 +166,7 @@ module Builder = struct
     block
   ;;
 
-  let create ~stamps ~level =
+  let create ~stamps ~level ~outside =
     let blocks = Queue.create () in
     let start =
       { Open.id = 0; params = []; handlers = []; stmts = []; terminator = None }
@@ -174,6 +177,8 @@ module Builder = struct
     ; stamps
     ; level
     ; instances = Typed.Ident.Hash_set.create ()
+    ; definitions = Typed.Ident.Table.create ()
+    ; outside
     }
   ;;
 
@@ -185,8 +190,11 @@ module Builder = struct
           "Suspension_plan: adding to a finished block" (block.id : int)]
   ;;
 
-  let emit t stmt =
+  let emit t (stmt : Stmt.t) =
     check_open t.current;
+    (match stmt with
+     | Let { ident; value } -> Hashtbl.set t.definitions ~key:ident ~data:value
+     | Let_mut _ | Drop _ -> ());
     t.current.stmts <- stmt :: t.current.stmts
   ;;
 
@@ -690,8 +698,10 @@ and refresh_fn (b : Builder.t) ctx f (fn : Ctx.Fn.t) : Ctx.Fn.t =
    [resume], the typechecker's, is evaluated afresh at each resume if it has no
    effects ([effect_free]): the frame then holds what it refers to, not the
    function, which (as a closure) would have no [Copy]. A local instance's
-   ([local_instance]) is made once, before the loop, and held by reference
-   ([is_instance]): if it is a local, that local is. *)
+   ([local_instance]) made of what the coroutine captures from outside only is
+   made once and held by reference ([is_instance]). One that may close over the
+   frame's own state, which a copy must not share, is made anew at each resume
+   if it has no effects, else held as any other value is. *)
 and yield_from
   b
   (ctx : Ctx.t)
@@ -735,10 +745,54 @@ and yield_from
         | Package_get { pkg; _ } -> root pkg
         | _ -> None
       in
+      (* [e] with its root, the local [ident], made anew from [value]. *)
+      let rec remake (e : Typed.Expr.t) ~ident ~value =
+        match e.desc with
+        | Var ((Bound (Local ident') | Persistent (Local ident')), _)
+          when Typed.Ident.equal ident ident' -> value
+        | Package_get get ->
+          { e with
+            desc = Package_get { get with pkg = remake get.pkg ~ident ~value }
+          }
+        | In_viewpoint view ->
+          { e with
+            desc =
+              In_viewpoint { view with expr = remake view.expr ~ident ~value }
+          }
+        | _ -> e
+      in
       match root resume with
       | Some ident ->
-        Hash_set.add b.instances ident;
-        resume
+        (* Whether [ident] is of what the coroutine captures from outside only,
+           through the immutable locals it binds. *)
+        let rec of_outside ident ~seen =
+          Set.mem b.outside ident
+          || ((not (Set.mem seen ident))
+              &&
+              match Hashtbl.find b.definitions ident with
+              | None -> false
+              | Some value ->
+                let seen = Set.add seen ident in
+                List.for_all
+                  (Captures.run_time_free_locals
+                     ~bound:Typed.Ident.Set.empty
+                     ~in_scope:(fun _ -> true)
+                     value)
+                  ~f:(of_outside ~seen))
+        in
+        if of_outside ident ~seen:Typed.Ident.Set.empty
+        then (
+          Hash_set.add b.instances ident;
+          resume)
+        else (
+          (* It may close over the frame's own state, which a copy must not
+             share: made anew at each resume from what the frame holds if it can
+             be, else held as any other value. *)
+          match Hashtbl.find b.definitions ident with
+          | Some value ->
+            let remade = remake resume ~ident ~value in
+            if effect_free ctx remade then remade else resume
+          | None -> resume)
       | None ->
         (match split b ctx ~kind:Value ~stable:false resume with
          | None ->
@@ -1067,7 +1121,14 @@ let create
     }
   in
   register ctx body;
-  let b = Builder.create ~stamps ~level in
+  let outside =
+    Captures.run_time_free_locals
+      ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents arg))
+      ~in_scope:(fun _ -> true)
+      body
+    |> Typed.Ident.Set.of_list
+  in
+  let b = Builder.create ~stamps ~level ~outside in
   let start = b.current in
   let first = Builder.fresh b ~name:"$arg" ~ty:arg.ty ~mode:None in
   let start = { start with params = [ first ] } in

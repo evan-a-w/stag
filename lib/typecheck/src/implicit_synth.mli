@@ -78,6 +78,10 @@ type sub_val_lookup =
 type self_val_lookup =
   int -> Type.ty -> [ `Free | `Copy ] -> Typed.Var_ref.t * Type.ty
 
+(** [defer ~fn_ty fill]: an expression of type [fn_ty], [fill ()] once the
+    component being inferred is ([Scc_frame.deferred_instances]). *)
+type defer = fn_ty:Type.ty -> (unit -> Typed.Expr.t) -> Typed.Expr.t
+
 (** The [free] or [copy] function of the instance of a sealed frame, of a
     [Sealed_frame] plan. *)
 type frame_instance_lookup =
@@ -93,17 +97,18 @@ type frame_instance_lookup =
 val frame_template
   :  Program_env.t
   -> viewpoint:Module_scope.t
+  -> loc:Loc.t
   -> arity:int
   -> Frame_id.t
   -> [ `Free | `Copy ]
   -> [ `Template of Toplevel_binding.t * bool
      | `Interface of Toplevel_binding.t
-     | `Failed
+     | `Failed of Error_sink.Reported.t
      | `Not_ready
      ]
 
-(** The error for a sealed frame copied or freed where its instance cannot be
-    made yet. *)
+(** The error for a sealed frame whose instance can't be made with no component
+    being inferred: a checker bug. *)
 val frame_not_ready : loc:Loc.t -> Typecheck_error.t
 
 (** The instances of what the frame of a [Sealed_frame] plan is over, which its
@@ -115,13 +120,15 @@ val frame_template_args
 (** The function of the instance of the sealed frame of [synth] (a
     [Sealed_frame] plan) for instances known statically, used from [viewpoint]:
     the specialisation of its [Frame_template], used through [resolve_toplevel]
-    (which checks it, as any use of a toplevel). *)
+    (which checks it, as any use of a toplevel). Before its seal can be matched
+    (in the recursive component that defines it), [defer]red. *)
 val frame_instance
   :  Program_env.t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> specialize:specialize
   -> resolve_toplevel:(Toplevel_binding.t -> Typed.Toplevel_ident.t)
+  -> defer:defer
   -> frame_instance_lookup
 
 (** Builds the [Typed.Expr.t] body of a synthesised [free] or [copy] function

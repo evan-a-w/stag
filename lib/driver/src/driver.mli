@@ -55,9 +55,10 @@ module Module_group : sig
     (** A [Toplevel.Module], as [Source_file.parse] makes, or a [Sealed_module]
         by its interface. *)
     | Group of Syntax.Name.t * Syntax.Module_type.t option * t list
-    (** The module of these, eg. a library of files, which are ordered among
-        themselves as the files of [check_files] are, sealed by the interface,
-        if any. *)
+    (** The module of these, eg. a library of files, sealed by the interface, if
+        any. They are checked and run after the members their paths start with
+        (as a module type, a signature or an alias of a later one can't be), and
+        otherwise, and within a cycle, in order. *)
 
   (** [t] (a library) for checking its dependents against its interfaces only:
       sealed by an interface, its [Interface_stub], else each of its files

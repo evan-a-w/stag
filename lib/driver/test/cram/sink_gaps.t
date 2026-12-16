@@ -74,6 +74,36 @@ The same through a generative functor's sealed result (gap G):
   > X
   $ (cd gf && stag-build test)
 
+Each application's abstract type is its own, also where the implicit's
+specialisation checks the coroutine's type against the functor's: a
+coroutine yielding `A.req` can't be run by `B.run`, from another library:
+
+  $ mkdir -p gf2/p gf2/t
+  $ touch gf2/stag-project
+  $ sed -e 's/^  type req$/  type req\n  val need : int -> req/' -e 's/^  type req = Req.t$/  type req = Req.t\n  let need (n : int) = Req.Need n/' gf/p/brand.stag > gf2/p/brand.stag
+  $ grep -c need gf2/p/brand.stag
+  2
+  $ echo '(library (name p))' > gf2/p/stag
+  $ echo '(test (name pt) (libraries p))' > gf2/t/stag
+  $ cat > gf2/t/t.stag <<'X'
+  > module A = P.Brand.Make (struct end)
+  > module B = P.Brand.Make (struct end)
+  > 
+  > let%expect_test "own" =
+  >   print_int (A.run (fun (_ : unit) => yield (A.need 1); 3));
+  >   [%expect {| 3 |}]
+  > 
+  > let%expect_test "another's" =
+  >   print_int (B.run (fun (_ : unit) => yield (A.need 1); 3));
+  >   [%expect {| |}]
+  > X
+  $ (cd gf2 && stag-build test)
+  File "t/t.stag", line 9, characters 19-58:
+  9 |   print_int (B.run (fun (_ : unit) => yield (A.need 1); 3));
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: This expression has type P.Brand.Make(T.A#1).req but an expression was expected of type P.Brand.Make(T.B#1).req
+  [1]
+
 Copying a frame holding an array of a type whose Copy is a parametric implicit module of an interface (gap E):
 
   $ mkdir -p e/g e/h
@@ -114,3 +144,53 @@ Copying a frame holding an array of a type whose Copy is a parametric implicit m
   > X
   $ echo '(library (name h))' > e/h/stag
   $ (cd e && stag-build build)
+
+A library's units are checked after the units their paths name, so an
+interface (`brand.stagi`) or a module type path can name a unit whose name
+sorts later (`sigs`):
+
+  $ mkdir -p j/p j/t
+  $ touch j/stag-project
+  $ echo '(library (name p))' > j/p/stag
+  $ echo '(test (name pt) (libraries p))' > j/t/stag
+  $ cat > j/p/sigs.stag <<'X'
+  > module type S = sig
+  >   val v : int
+  > end
+  > module type Brand = sig
+  >   module type S = S
+  >   module M : S
+  > end
+  > type foo = int
+  > X
+  $ cat > j/p/brand.stag <<'X'
+  > module type S = Sigs.S
+  > module M : S = struct let v = 3 end
+  > type bar = Sigs.foo
+  > X
+  $ cat > j/p/brand.stagi <<'X'
+  > include Sigs.Brand
+  > X
+  $ cat > j/t/t.stag <<'X'
+  > let%expect_test "j" = print_int P.Brand.M.v; [%expect {| 3 |}]
+  > X
+  $ (cd j && stag-build test)
+
+A value may refer to any unit, so a unit whose values refer back to one
+that depends on it is no cycle:
+
+  $ cat > j/p/sigs.stag <<'X'
+  > module type S = sig
+  >   val v : int
+  > end
+  > module type Brand = sig
+  >   module type S = S
+  >   module M : S
+  > end
+  > type foo = int
+  > let w (_ : unit) = Brand.M.v
+  > X
+  $ cat > j/t/t.stag <<'X'
+  > let%expect_test "j" = print_int (P.Sigs.w ()); [%expect {| 3 |}]
+  > X
+  $ (cd j && stag-build test)

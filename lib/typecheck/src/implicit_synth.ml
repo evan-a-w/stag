@@ -9,6 +9,8 @@ type sub_val_lookup =
 type self_val_lookup =
   int -> Type.ty -> [ `Free | `Copy ] -> Typed.Var_ref.t * Type.ty
 
+type defer = fn_ty:Type.ty -> (unit -> Typed.Expr.t) -> Typed.Expr.t
+
 type frame_instance_lookup =
   Implicit_resolve.Synthesized.t -> [ `Free | `Copy ] -> Typed.Expr.t
 
@@ -66,7 +68,27 @@ let interface_owner ~viewpoint (frame : Frame_id.t) =
       ~f:(fun (_ : Module_path.t) -> owner)
 ;;
 
-let frame_template (program : Program_env.t) ~viewpoint ~arity frame fn_kind =
+let frame_template
+  (program : Program_env.t)
+  ~viewpoint
+  ~loc
+  ~arity
+  frame
+  fn_kind
+  =
+  (* Not found where it must be: a checker bug, reported rather than failing
+     silently. *)
+  let internal what =
+    `Failed
+      (Program_env.report
+         program
+         (Typecheck_error.create
+            ~loc
+            (Internal_error
+               (Error.create_s
+                  [%message
+                    what (frame : Frame_id.t) (fn_kind : [ `Free | `Copy ])]))))
+  in
   match interface_owner ~viewpoint frame with
   | Some owner ->
     (match
@@ -89,7 +111,7 @@ let frame_template (program : Program_env.t) ~viewpoint ~arity frame fn_kind =
        Program_env.find_toplevel program name
      with
      | Some declared -> `Interface declared
-     | None -> `Failed)
+     | None -> internal "a sealed frame's declared instance is missing")
   | None ->
     let ready =
       match Frames.find_sealed program.frames frame with
@@ -109,7 +131,14 @@ let frame_template (program : Program_env.t) ~viewpoint ~arity frame fn_kind =
           toplevel.Toplevel_binding.module_, false)
     in
     (match ready, owner with
-     | `Ready, None -> `Failed
+     | `Ready, None ->
+       (match
+          match frame with
+          | Sealed { value; _ } -> Program_env.failed_seal program value.module_
+          | Literal _ -> None
+        with
+        | Some reported -> `Failed reported
+        | None -> internal "a sealed frame's seal neither gave it nor failed")
      | `Not_ready, None -> `Not_ready
      | _, Some (owner, matched) ->
        (match
@@ -129,16 +158,15 @@ let frame_template (program : Program_env.t) ~viewpoint ~arity frame fn_kind =
           Program_env.find_toplevel program name
         with
         | Some template -> `Template (template, matched)
-        | None -> `Failed))
+        | None -> internal "a sealed frame's instance can't be made"))
 ;;
 
 let frame_not_ready ~loc =
   Typecheck_error.create
     ~loc
-    (Unsupported
-       "copying or freeing a sealed frame, within the recursive component that \
-        defines it, with a local instance or before its signature can be \
-        matched")
+    (Internal_error
+       (Error.of_string
+          "a sealed frame's instance deferred with no component being inferred"))
 ;;
 
 let is_trivial ~viewpoint (type_env : Type_env.t) ~kind (ty : Type.ty) : bool =
@@ -1279,7 +1307,7 @@ and populate_synth_module
       { ty = fn_ty
       ; arg = arg_ident
       ; build =
-          (fun ~resolve_toplevel ->
+          (fun ~resolve_toplevel ~defer ->
             let lookup_sub = make_lookup ~resolve_toplevel in
             let lookup_self : self_val_lookup =
               fun id r_ty sub_kind ->
@@ -1318,7 +1346,8 @@ and populate_synth_module
                    ~viewpoint
                    ~loc
                    ~specialize
-                   ~resolve_toplevel)
+                   ~resolve_toplevel
+                   ~defer)
               ~kind:fn_kind
               ~arg_ident
               synth)
@@ -1336,6 +1365,7 @@ and frame_instance
   ~loc
   ~(specialize : specialize)
   ~resolve_toplevel
+  ~(defer : defer)
   (synth : Implicit_resolve.Synthesized.t)
   fn_kind
   =
@@ -1351,40 +1381,37 @@ and frame_instance
     | _ -> raise_s [%message "Implicit_synth: not a sealed frame's plan"]
   in
   match
-    frame_template program ~viewpoint ~arity:(List.length args) frame fn_kind
+    frame_template
+      program
+      ~viewpoint
+      ~loc
+      ~arity:(List.length args)
+      frame
+      fn_kind
   with
-  | `Failed ->
-    (* Its seal failed, as reported. *)
-    mk_expr ~loc fn_ty (Error [])
-  | `Not_ready ->
-    ignore
-      (Program_env.report program (frame_not_ready ~loc)
-       : Error_sink.Reported.t);
-    mk_expr ~loc fn_ty (Error [])
+  | `Failed (_ : Error_sink.Reported.t) -> mk_expr ~loc fn_ty (Error [])
+  | `Not_ready | `Template (_, false) ->
+    (* In the recursive component that defines it, whose values its seal is
+       matched against once inferred. *)
+    defer ~fn_ty (fun () ->
+      frame_instance
+        program
+        ~viewpoint
+        ~loc
+        ~specialize
+        ~resolve_toplevel
+        ~defer
+        synth
+        fn_kind)
   | `Interface declared ->
     mk_expr ~loc fn_ty (Var (Bound (Toplevel (resolve_toplevel declared)), []))
-  | `Template (template, matched) ->
+  | `Template (template, true) ->
     (match specialize program ~viewpoint ~loc ~template args with
      | Ok spec ->
-       (* Used as any toplevel is once its seal is matched; before (a use in the
-          recursive component that defines it), checked at the end, so as not to
-          match the seal of values not inferred yet. *)
-       let ident =
-         if matched
-         then resolve_toplevel spec
-         else (
-           Program_env.demand_emission_dep
-             program
-             ~viewpoint
-             (Specialization (Typed.Toplevel_ident.name spec.ident));
-           spec.ident)
-       in
-       mk_expr ~loc fn_ty (Var (Bound (Toplevel ident), []))
+       mk_expr ~loc fn_ty (Var (Bound (Toplevel (resolve_toplevel spec)), []))
      | Error error ->
-       raise_s
-         [%message
-           "Implicit_synth: a sealed frame's instance"
-             (error : Typecheck_error.t)])
+       ignore (Program_env.report program error : Error_sink.Reported.t);
+       mk_expr ~loc fn_ty (Error []))
 ;;
 
 let materialize_static

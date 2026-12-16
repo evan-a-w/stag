@@ -127,10 +127,69 @@ module Module_group = struct
     | File _ -> t, []
   ;;
 
+  (* The names of the modules [toplevel]'s module, module type and type paths
+     start with: the units of its group it must come after, as modules, module
+     types and signatures are elaborated in order. Values, constructors and
+     fields are found wherever they are, so a value may refer to a unit that
+     refers back to its own. *)
+  let referenced_modules toplevel =
+    let names = String.Hash_set.create () in
+    ignore
+      (Stag_syntax.Decl_paths.map
+         toplevel
+         ~f:(fun namespace ~modules:_ ~locals:_ path ->
+           (match namespace, path.txt with
+            | (Module | Module_type), Path (head :: _)
+            | Type, Path (head :: _ :: _) ->
+              Hash_set.add names (Syntax.Decl_path.Path.Segment.name head)
+            | (Type | Constructor | Field | Value), Path _
+            | (Module | Module_type), Path []
+            | _, (Root _ | Resolved _ | Resolved_module _) -> ());
+           path)
+       : Syntax.Toplevel.t);
+    names
+  ;;
+
+  (* [members] after those they refer to ([referenced_modules]); otherwise, and
+     within a cycle, in order. *)
+  let dependency_order members =
+    let members = Array.of_list members in
+    let index = String.Table.create () in
+    Array.iteri members ~f:(fun i member ->
+      Hashtbl.set index ~key:(name member) ~data:i);
+    let rec references member =
+      match member with
+      | File toplevel -> referenced_modules toplevel |> Hash_set.to_list
+      | Group (_, interface, members) ->
+        Option.value_map
+          interface
+          ~default:[]
+          ~f:(fun (mty : Syntax.Module_type.t) ->
+            referenced_modules
+              (Located.create
+                 ~loc:mty.loc
+                 (Syntax.Toplevel.Module_type
+                    (Located.create ~loc:mty.loc "_", mty)))
+            |> Hash_set.to_list)
+        @ List.concat_map members ~f:references
+    in
+    let successors =
+      Array.mapi members ~f:(fun i member ->
+        references member
+        |> List.filter_map ~f:(Hashtbl.find index)
+        |> List.filter ~f:(fun j -> j <> i)
+        |> Int.Set.of_list
+        |> Set.to_list)
+    in
+    Scc.topological_components ~successors
+    |> List.concat
+    |> List.map ~f:(fun i -> members.(i))
+  ;;
+
   let rec to_toplevel = function
     | File toplevel -> toplevel
     | Group (name, interface, members) ->
-      let members = List.map members ~f:to_toplevel in
+      let members = List.map (dependency_order members) ~f:to_toplevel in
       Located.create
         ~loc:name.loc
         (match interface with
@@ -211,7 +270,11 @@ let rec group_order
   |> List.concat_map ~f:(fun i ->
     match members.(i) with
     | File _ -> member_toplevels.(i)
-    | Group (_, _, members) -> group_order ~references member_items.(i) members)
+    | Group (_, _, members) ->
+      group_order
+        ~references
+        member_items.(i)
+        (Module_group.dependency_order members))
 ;;
 
 let check_modules

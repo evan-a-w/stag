@@ -70,7 +70,7 @@ let cases { held; layout = { captures; live }; _ } =
   ((Case.Start, stored captures)
    :: List.mapi live ~f:(fun i live ->
      Case.Suspended i, stored (captures @ live)))
-  @ [ Done, []; Running, [] ]
+  @ [ Done, stored captures; Running, [] ]
 ;;
 
 module Resume = struct

@@ -18,6 +18,7 @@ type t =
   ; mutable reopened : Local_uses.Generalized.t list
   ; mutable implicit_mode_vars : (string * Mode.Var.t) list
   ; mutable frame_checks : Frame_recursion.Pending.t list
+  ; mutable deferred_instances : (unit -> unit) list
   }
 
 let create id kind =
@@ -32,6 +33,7 @@ let create id kind =
   ; reopened = []
   ; implicit_mode_vars = []
   ; frame_checks = []
+  ; deferred_instances = []
   }
 ;;
 
@@ -53,6 +55,16 @@ let add_implicit_mode_vars t vars =
 
 let add_frame_check t pending = t.frame_checks <- pending :: t.frame_checks
 let frame_checks t = t.frame_checks
+
+let add_deferred_instance t fill =
+  t.deferred_instances <- fill :: t.deferred_instances
+;;
+
+let take_deferred_instances t =
+  let fills = List.rev t.deferred_instances in
+  t.deferred_instances <- [];
+  fills
+;;
 
 let take_frame_checks t =
   let checks = t.frame_checks in
@@ -81,7 +93,8 @@ let clear t =
   t.siblings <- [];
   t.reopened <- [];
   t.implicit_mode_vars <- [];
-  t.frame_checks <- []
+  t.frame_checks <- [];
+  t.deferred_instances <- []
 ;;
 
 let depends_on t ~lowlink = t.lowlink <- Int.min t.lowlink lowlink
@@ -97,6 +110,7 @@ let absorb t ~child =
     t.reopened <- child.reopened @ t.reopened;
     t.implicit_mode_vars <- child.implicit_mode_vars @ t.implicit_mode_vars;
     t.frame_checks <- child.frame_checks @ t.frame_checks;
+    t.deferred_instances <- child.deferred_instances @ t.deferred_instances;
     clear child)
 ;;
 
@@ -106,7 +120,8 @@ let hand_over t =
   | Code { within = None }
     when List.is_empty t.pending
          && List.is_empty t.quoting
-         && List.is_empty t.frame_checks -> ()
+         && List.is_empty t.frame_checks
+         && List.is_empty t.deferred_instances -> ()
   | Code { within = None } | Toplevel _ ->
     raise_s [%message "Scc_frame.hand_over" (t.id : int)]
 ;;

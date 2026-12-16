@@ -487,7 +487,8 @@ let finish_code_frames t (program : Program_env.t) (scc : Scc_frame.t) =
     let frame_checks = Scc_frame.take_frame_checks scc in
     finish_frames t program frame_checks ~report:(fun error ->
       ignore (Program_env.report program error : Error_sink.Reported.t));
-    Frame_recursion.generalized ~frames:program.frames frame_checks
+    Frame_recursion.generalized ~frames:program.frames frame_checks;
+    List.iter (Scc_frame.take_deferred_instances scc) ~f:(fun fill -> fill ())
   | Code { within = Some _ } | Toplevel _ -> ()
 ;;
 
@@ -502,6 +503,7 @@ let finish_scc
   ~reopened
   ~implicit_mode_vars
   ~frame_checks
+  ~deferred_instances
   =
   finish_frames t program frame_checks ~report:(fun error ->
     ignore (Program_env.report ~component program error : Error_sink.Reported.t));
@@ -958,6 +960,8 @@ let finish_scc
         None)
       else Some typed)
   in
+  (* Once its members are [Done], before it is emitted. *)
+  List.iter deferred_instances ~f:(fun fill -> fill ());
   if not (List.is_empty finished_members)
   then (
     let scc = { Typed.Scc.members = finished_members } in

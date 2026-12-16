@@ -100,6 +100,38 @@ let expr_node ~loc ?(made = Typed.Expr.Made.none) desc ty =
   { Typed.Expr.desc; ty; loc; made }
 ;;
 
+(* A hole of type [fn_ty], filled ([fill]) once the component being inferred
+   (the innermost) is: if it is filled before the seal can be matched, of values
+   of a component enclosing that one, [fill] defers again. *)
+let defer_instance t (program : Program_env.t) ~viewpoint ~loc
+  : Implicit_synth.defer
+  =
+  fun ~fn_ty fill ->
+  match Program_env.innermost_open_check program with
+  | None ->
+    ignore
+      (Program_env.report program (Implicit_synth.frame_not_ready ~loc)
+       : Error_sink.Reported.t);
+    expr_node ~loc (Error []) fn_ty
+  | Some scc ->
+    let hole =
+      Typed.Expr.Settled_splice.create ~code:(expr_node ~loc (Error []) fn_ty)
+    in
+    Scc_frame.add_deferred_instance scc (fun () ->
+      let filled = fill () in
+      Type_env.with_viewpoint program.type_env viewpoint (fun () ->
+        match Unify.sub_ty t ~lower:filled.Typed.Expr.ty ~upper:fn_ty with
+        | Ok () -> ()
+        | Error error ->
+          ignore
+            (Program_env.report
+               program
+               (Typecheck_error.unification_error ~loc error)
+             : Error_sink.Reported.t));
+      Typed.Expr.Settled_splice.settle hole filled);
+    expr_node ~loc (Settled_splice hole) fn_ty
+;;
+
 let expr_fail (scope : Scope.t) ~loc ?(children = []) error =
   ignore (Scope.report scope error : Error_sink.Reported.t);
   expr_node ~loc (Error children) Type.error
@@ -1270,7 +1302,16 @@ and check_toplevel_in
                : (Env.Entry.t, Typecheck_error.t) Result.t);
             callee_tl.ident
           in
-          let body = builder.build ~resolve_toplevel in
+          let body =
+            builder.build
+              ~resolve_toplevel
+              ~defer:
+                (defer_instance
+                   t
+                   program
+                   ~viewpoint:base_scope.module_
+                   ~loc:toplevel.loc)
+          in
           (match toplevel.state with
            | In_progress in_progress -> in_progress.body <- Some body
            | Unchecked | Done _ -> assert false);
@@ -1287,7 +1328,8 @@ and check_toplevel_in
               ~siblings:(Scc_frame.siblings scc)
               ~reopened:scc.reopened
               ~implicit_mode_vars:scc.implicit_mode_vars
-              ~frame_checks:(Scc_frame.frame_checks scc);
+              ~frame_checks:(Scc_frame.frame_checks scc)
+              ~deferred_instances:(Scc_frame.take_deferred_instances scc);
             Scc_frame.clear scc;
             Scc_finish.settle t program members);
           scc
@@ -1506,7 +1548,8 @@ and check_toplevel_in
                  ~siblings:(Scc_frame.siblings scc)
                  ~reopened:scc.reopened
                  ~implicit_mode_vars:scc.implicit_mode_vars
-                 ~frame_checks:(Scc_frame.frame_checks scc);
+                 ~frame_checks:(Scc_frame.frame_checks scc)
+                 ~deferred_instances:(Scc_frame.take_deferred_instances scc);
                Scc_frame.clear scc;
                while Stack.length program.unfinished > unfinished do
                  Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)
@@ -3934,6 +3977,7 @@ and applies_type_parameterised
    for [kind]: its [Frame_template] applied to the instances of what it is over,
    specialised inline for local ones. *)
 and sealed_frame_instance t (scope : Scope.t) ~loc synth kind =
+  let defer = defer_instance t scope.program ~viewpoint:scope.module_ ~loc in
   let args = Implicit_synth.frame_template_args synth in
   let fn_ty =
     match kind with
@@ -3946,15 +3990,14 @@ and sealed_frame_instance t (scope : Scope.t) ~loc synth kind =
       Implicit_synth.frame_template
         scope.program
         ~viewpoint:scope.module_
+        ~loc
         ~arity:(List.length args)
         frame
         kind
     | _ -> raise_s [%message "sealed_frame_instance: not a sealed frame"]
   in
   match template with
-  | `Failed ->
-    (* Its seal failed, as reported. *)
-    expr_node ~loc (Error []) fn_ty
+  | `Failed (_ : Error_sink.Reported.t) -> expr_node ~loc (Error []) fn_ty
   | `Interface declared ->
     (match toplevel_entry t scope declared ~loc with
      | Ok (_ : Env.Entry.t) ->
@@ -3978,36 +4021,44 @@ and sealed_frame_instance t (scope : Scope.t) ~loc synth kind =
           (toplevel_entry t scope callee ~loc
            : (Env.Entry.t, Typecheck_error.t) Result.t);
         callee.ident)
+      ~defer
       synth
       kind
   | `Not_ready | `Template (_, false) ->
-    (* Inline, its code would match the seal now. *)
-    expr_fail scope ~loc (Implicit_synth.frame_not_ready ~loc)
+    (* In the recursive component that defines it, whose values its seal is
+       matched against once inferred. *)
+    defer ~fn_ty (fun () -> sealed_frame_instance t scope ~loc synth kind)
   | `Template (template, true) ->
-    specialize_inline_expr
-      t
-      scope
-      ~at:(Mode_rules.Expected.fresh (Scope.modes scope))
-      ~loc
-      ~memo_id:(Some (Typed.Toplevel_ident.stamp template.ident))
-      ~name:(Typed.Toplevel_ident.name template.ident).name
-      ~nonrec_:false
-      ~def_module:template.module_
-      ~def_locals:(Env.create ())
-      ~def_local_modules:String.Map.empty
-      ~def_local_modules_by_path:Module_path.Map.empty
-      ~def_local_implicits:[]
-      ~def_row_args:Int.Map.empty
-      ~def_local_implicit_funs:String.Map.empty
-      ~functor_body_binding:""
-      ~functor_body_sites:None
-      ~implicit_params:template.implicit_params
-      ~args:(List.map (Toplevel_binding.args template) ~f:Source.Expr.binding)
-      ~annot:template.annot
-      ~mode_annot:template.mode
-      ~whole_annot:template.whole_annot
-      ~body:(Source.Expr.Syntax template.expr)
-      ~resolved_args:args
+    (* Of the implementation's frame ([$frame<N>]), which the sealed frame is by
+       its seal: at the sealed frame's type, as its static use is
+       ([Implicit_synth.frame_instance]). *)
+    let spec =
+      specialize_inline_expr
+        t
+        scope
+        ~at:(Mode_rules.Expected.fresh (Scope.modes scope))
+        ~loc
+        ~memo_id:(Some (Typed.Toplevel_ident.stamp template.ident))
+        ~name:(Typed.Toplevel_ident.name template.ident).name
+        ~nonrec_:false
+        ~def_module:template.module_
+        ~def_locals:(Env.create ())
+        ~def_local_modules:String.Map.empty
+        ~def_local_modules_by_path:Module_path.Map.empty
+        ~def_local_implicits:[]
+        ~def_row_args:Int.Map.empty
+        ~def_local_implicit_funs:String.Map.empty
+        ~functor_body_binding:""
+        ~functor_body_sites:None
+        ~implicit_params:template.implicit_params
+        ~args:(List.map (Toplevel_binding.args template) ~f:Source.Expr.binding)
+        ~annot:template.annot
+        ~mode_annot:template.mode
+        ~whole_annot:template.whole_annot
+        ~body:(Source.Expr.Syntax template.expr)
+        ~resolved_args:args
+    in
+    { spec with ty = fn_ty }
 
 and materialize_resolved_as_local
   ?(self_entries = Int.Table.create ())
@@ -5711,7 +5762,9 @@ and instantiate_and_defer_implicit
                 let viewpoint =
                   Option.some_if
                     (not (List.is_empty seals))
-                    toplevel.Toplevel_binding.module_
+                    (Module_scope.with_viewer_of
+                       ~viewer:scope.module_
+                       toplevel.Toplevel_binding.module_)
                 in
                 let open_at_viewpoint ty =
                   match viewpoint with
@@ -9634,89 +9687,90 @@ let match_seal t (program : Program_env.t) module_ ~name =
           (Program_env.failed_seal_witness program (Module_scope.path sealed))
   then ()
   else
-    Option.iter
-      (Compiled_sig_elab.compile_seal t program sealed)
-      ~f:(fun { uninstantiated; instantiated } ->
-        match
-          ( Module_scope.resolve_alias module_ name
-          , Module_scope.alias_source module_ name )
-        with
-        | Ok None, _ ->
-          let is_param_implicit =
-            match Module_scope.implicit_module_info sealed with
-            | Some { type_params = _ :: _; _ }
-            | Some { implicit_params = _ :: _; _ } -> true
-            | _ -> false
-          in
-          let path =
-            (* No path names a functor's or parameterised implicit's members. *)
-            match
-              ( Module_scope.functor_params module_ (Name name)
-              , Module_scope.in_functor_body module_
-              , is_param_implicit )
-            with
-            | Some _, _, _ | _, true, _ | _, _, true -> None
-            | None, false, false ->
-              Module_scope.root_path sealed (Module_scope.path sealed)
-          in
-          Sig_match.match_sig
-            ~frames_at:(Module_scope.path sealed)
-            ~loc:(Module_scope.loc sealed)
-            sig_match_callbacks
-            t
-            program
-            ~viewpoint:sealed
-            ~path
-            sealed
-            instantiated
-        | Ok (Some _), Some _
-          when Option.is_some (Module_scope.functor_params module_ (Name name))
-          ->
-          (* A view of a functor: its signature's functor type is matched with
-             the seal declaring it. *)
-          ()
-        | Ok (Some target), Some (_, path)
-          when Module_scope.in_cut target
-               && Compiled_sig.has_values instantiated ->
-          (* Reported once, here: not its values the signature describes, nor
-             their uses through it. Maybe in an instance, whose errors are
-             muted. *)
-          let loc = Module_scope.loc sealed in
-          ignore
-            (Program_env.with_muted program false ~f:(fun () ->
-               Program_env.report
-                 ~once:(Functor_cut loc)
-                 program
-                 (Typecheck_error.create
-                    ~loc
-                    (Functor_argument_cut (Syntax.Decl_path.to_string path))))
-             : Error_sink.Reported.t)
-        | Ok (Some target), Some (from, path) ->
-          Option.iter
-            (match path with
-             | Resolved decl ->
-               Module_scope.root_path from (Canonical_name.path decl.name)
-             | Resolved_module target -> Module_scope.root_path from target
-             | Path _ | Root _ -> Some path)
-            ~f:(fun path ->
-              let target_sig =
-                Compiled_sig.instantiate_top_at
-                  t
-                  ~target:(Module_scope.path target)
+    Program_env.matching_seal program (Module_scope.path sealed) ~f:(fun () ->
+      Option.iter
+        (Compiled_sig_elab.compile_seal t program sealed)
+        ~f:(fun { uninstantiated; instantiated } ->
+          match
+            ( Module_scope.resolve_alias module_ name
+            , Module_scope.alias_source module_ name )
+          with
+          | Ok None, _ ->
+            let is_param_implicit =
+              match Module_scope.implicit_module_info sealed with
+              | Some { type_params = _ :: _; _ }
+              | Some { implicit_params = _ :: _; _ } -> true
+              | _ -> false
+            in
+            let path =
+              (* No path names a functor's or parameterised implicit's members. *)
+              match
+                ( Module_scope.functor_params module_ (Name name)
+                , Module_scope.in_functor_body module_
+                , is_param_implicit )
+              with
+              | Some _, _, _ | _, true, _ | _, _, true -> None
+              | None, false, false ->
+                Module_scope.root_path sealed (Module_scope.path sealed)
+            in
+            Sig_match.match_sig
+              ~frames_at:(Module_scope.path sealed)
+              ~loc:(Module_scope.loc sealed)
+              sig_match_callbacks
+              t
+              program
+              ~viewpoint:sealed
+              ~path
+              sealed
+              instantiated
+          | Ok (Some _), Some _
+            when Option.is_some
+                   (Module_scope.functor_params module_ (Name name)) ->
+            (* A view of a functor: its signature's functor type is matched with
+               the seal declaring it. *)
+            ()
+          | Ok (Some target), Some (_, path)
+            when Module_scope.in_cut target
+                 && Compiled_sig.has_values instantiated ->
+            (* Reported once, here: not its values the signature describes, nor
+               their uses through it. Maybe in an instance, whose errors are
+               muted. *)
+            let loc = Module_scope.loc sealed in
+            ignore
+              (Program_env.with_muted program false ~f:(fun () ->
+                 Program_env.report
+                   ~once:(Functor_cut loc)
+                   program
+                   (Typecheck_error.create
+                      ~loc
+                      (Functor_argument_cut (Syntax.Decl_path.to_string path))))
+               : Error_sink.Reported.t)
+          | Ok (Some target), Some (from, path) ->
+            Option.iter
+              (match path with
+               | Resolved decl ->
+                 Module_scope.root_path from (Canonical_name.path decl.name)
+               | Resolved_module target -> Module_scope.root_path from target
+               | Path _ | Root _ -> Some path)
+              ~f:(fun path ->
+                let target_sig =
+                  Compiled_sig.instantiate_top_at
+                    t
+                    ~target:(Module_scope.path target)
+                    ~frames_at:(Module_scope.path sealed)
+                    uninstantiated
+                in
+                Sig_match.match_module
                   ~frames_at:(Module_scope.path sealed)
-                  uninstantiated
-              in
-              Sig_match.match_module
-                ~frames_at:(Module_scope.path sealed)
-                ~loc:(Module_scope.loc sealed)
-                sig_match_callbacks
-                t
-                program
-                ~viewpoint:from
-                ~path:(Some path)
-                target
-                target_sig)
-        | Ok (Some _), None | Error _, _ -> ())
+                  ~loc:(Module_scope.loc sealed)
+                  sig_match_callbacks
+                  t
+                  program
+                  ~viewpoint:from
+                  ~path:(Some path)
+                  target
+                  target_sig)
+          | Ok (Some _), None | Error _, _ -> ()))
 ;;
 
 (* Matches the seal that seals [frame] ([Program_env.match_frame_seal]): of the
@@ -9760,24 +9814,28 @@ and instance_signature t program ~viewpoint path =
 
 let match_frame_seal t (program : Program_env.t) ~viewpoint (frame : Frame_id.t)
   =
-  (* Whether the values of the module at [path] are all inferred: a seal is
-     matched against their generalised types, not those of a recursive component
-     still being checked (which a use within it would see). *)
-  let values_inferred path =
-    Hashtbl.for_alli program.toplevels ~f:(fun ~key ~data ->
-      (not (Module_path.is_prefix key.Canonical_name.module_ ~prefix:path))
-      ||
-      match Lazy.is_val data with
-      | false -> false
-      | true ->
-        let toplevel = Lazy.force data in
-        (not toplevel.of_module_code)
-        || Toplevel_binding.is_specialization toplevel
-        || Hashtbl.mem program.synth_builders toplevel.ident
-        ||
-          (match toplevel.state with
-          | Done _ -> true
-          | Unchecked | In_progress _ -> false))
+  (* Whether the values of the sealed module [module_] are inferred, checking
+     those not checked yet: a seal is matched against them generalised. The code
+     being checked depends on those still being inferred (its use of the frame's
+     instance waits for them): it is part of their component, whose finishing
+     fills its deferred instances. *)
+  let values_inferred module_ =
+    Module_scope.values_inferred module_
+    ||
+    (List.iter
+       (Program_env.module_values program (Module_scope.path module_))
+       ~f:(fun toplevel ->
+         let toplevel = force toplevel in
+         match toplevel.state with
+         | Unchecked ->
+           let child = check_toplevel t program toplevel in
+           Option.iter (Program_env.innermost_open_check program) ~f:(fun scc ->
+             Scc_frame.absorb scc ~child)
+         | In_progress { index; _ } ->
+           Option.iter (Program_env.innermost_open_check program) ~f:(fun scc ->
+             Scc_frame.depends_on scc ~lowlink:index)
+         | Done _ -> ());
+     Module_scope.values_inferred module_)
   in
   let match_instance path =
     if Hash_set.strict_add program.matched_seals path
@@ -9787,18 +9845,20 @@ let match_frame_seal t (program : Program_env.t) ~viewpoint (frame : Frame_id.t)
         Option.iter
           (instance_signature t program ~viewpoint path)
           ~f:(fun instantiated ->
-            (* Its errors are the functor's, reported where it is checked. *)
-            Program_env.with_muted program true ~f:(fun () ->
-              Sig_match.match_sig
-                ~frames_at:path
-                ~loc:(Module_scope.loc instance)
-                sig_match_callbacks
-                t
-                program
-                ~viewpoint:instance
-                ~path:None
-                instance
-                instantiated)))
+            (* Its errors are the functor's, reported where it is checked; if
+               not, muted, they fail the program ([check]). *)
+            Program_env.matching_seal program path ~f:(fun () ->
+              Program_env.with_muted program true ~f:(fun () ->
+                Sig_match.match_sig
+                  ~frames_at:path
+                  ~loc:(Module_scope.loc instance)
+                  sig_match_callbacks
+                  t
+                  program
+                  ~viewpoint:instance
+                  ~path:None
+                  instance
+                  instantiated))))
   in
   (* A functor instance's parameter: its frames are its argument's, as the
      parameter's signature seals them. *)
@@ -9850,11 +9910,23 @@ let match_frame_seal t (program : Program_env.t) ~viewpoint (frame : Frame_id.t)
     | `Not_ready -> `Not_ready
     | `Ready when found () -> `Ready
     | `Ready ->
-      (match Hashtbl.find program.seals_to_match path with
-       | Some (module_, name) ->
-         if values_inferred path
+      (* A seal is matched against its module's generalised types, not those of
+         a recursive component still being checked (which a use within it would
+         see). *)
+      let sealed =
+        match Module_path.split_last path with
+        | Some (parent, Name name) ->
+          let%bind.Option parent = Module_scope.at_path viewpoint parent in
+          Option.some_if
+            (Module_scope.has_sealed_submodule parent name)
+            (parent, name, Module_scope.enter parent name)
+        | Some (_, (Apply _ | Struct_arg _)) | None -> None
+      in
+      (match sealed with
+       | Some (parent, name, module_) ->
+         if values_inferred module_
          then (
-           match_seal t program module_ ~name;
+           match_seal t program parent ~name;
            `Ready)
          else `Not_ready
        | None ->
@@ -10159,13 +10231,7 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
   let views = pending.views in
   (* Matched here once the module's declarations are, or before when a sealed
      frame's instance is wanted ([Program_env.match_frame_seal]). *)
-  let enqueue_seal module_ name =
-    Hashtbl.set
-      program.seals_to_match
-      ~key:(Module_scope.path (Module_scope.enter module_ name))
-      ~data:(module_, name);
-    Queue.enqueue pending.seals (module_, name)
-  in
+  let enqueue_seal module_ name = Queue.enqueue pending.seals (module_, name) in
   fun module_ (toplevel : Syntax.Toplevel.t) ~generated_by ->
     let toplevel, (_ : Syntax.Attribute.t list) =
       Syntax.Toplevel.unattributed toplevel

@@ -5424,12 +5424,7 @@ and lower_coroutine_frame
       let%map body =
         match case with
         | Running -> raise_prelude_exn ctx "Coroutine_running" ~loc
-        | Done ->
-          Ok
-            (match op with
-             | Copy -> copied (construct_case ctx state_layout ~case:index [])
-             | Free -> Compiled.Expr.Lit Unit)
-        | Start | Suspended _ ->
+        | Start | Suspended _ | Done ->
           let%map ops =
             List.map fields ~f:(fun (held_index, place, slot) ->
               let (held : Frame_decl.Held.t) = held.(held_index) in
@@ -5942,10 +5937,22 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
              { slot; value; value_slot = alloc slot.layout })
           in_)
   in
-  let escape =
+  (* [Done], holding the captures. *)
+  let store_done env =
+    let case, fields = frame_case decl frame_layout Done in
+    let%map saved =
+      List.map fields ~f:(fun (held_index, place) ->
+        let%map value = save env held_index in
+        place, value)
+      |> Or_error.all
+    in
+    store_frame (construct_case ctx state_layout ~case saved)
+  in
+  let escape env =
     let exn_slot = alloc Slot.ptr_layout in
+    let%map store_done = store_done env in
     { Compiled.Match_case.pattern = Bind exn_slot
-    ; body = seq ctx (store_empty Done) (raise_exn ctx (Local exn_slot) ~loc)
+    ; body = seq ctx store_done (raise_exn ctx (Local exn_slot) ~loc)
     }
   in
   (* A handler's cases are lowered in each block it protects, binding the same
@@ -6037,13 +6044,14 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
       let%bind scrutinee = stmts env block.stmts ~value in
       let scrutinee_slot = alloc scrutinee_layout in
       let%bind cases = cases !end_env scrutinee_slot in
-      let%map handlers =
+      let%bind handlers =
         goto_cases
           !end_env
           ~scrutinee_ty:Type.exn
           ~scrutinee_layout:Slot.ptr_layout
           (List.concat_map block.handlers ~f:(fun handler -> handler.cases))
       in
+      let%map escape = escape env in
       Compiled.Expr.Match
         { scrutinee
         ; scrutinee_slot
@@ -6060,8 +6068,9 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
         protected
           ~value_ty:value.ty
           ~value:(fun env -> lower_expr t ctx env value ~tail:false)
-          ~cases:(fun _ slot ->
-            after (seq ctx (store_empty Done) (step ~case:1 (Local slot))))
+          ~cases:(fun env slot ->
+            let%bind store_done = store_done env in
+            after (seq ctx store_done (step ~case:1 (Local slot))))
       | Suspend { value; resume; loc = _ } ->
         let suspension = Suspension_plan.suspension plan ~resume in
         protected

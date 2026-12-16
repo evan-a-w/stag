@@ -101,6 +101,7 @@ module Synth_builder : sig
     ; arg : Typed.Ident.t
     ; build :
         resolve_toplevel:(Toplevel_binding.t -> Typed.Toplevel_ident.t)
+        -> defer:(fn_ty:Type.ty -> (unit -> Typed.Expr.t) -> Typed.Expr.t)
         -> Typed.Expr.t
     }
 end
@@ -243,11 +244,13 @@ type t = private
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
-  ; seals_to_match : (Module_scope.t * string) Module_path.Table.t
-  (** The seals of the program's modules, by the sealed module's path: the
-      enclosing module and the name ([match_frame_seal]). *)
   ; matched_seals : Module_path.Hash_set.t
   (** The modules whose seals are matched, or being matched. *)
+  ; failed_seals : Error_sink.Reported.t Module_path.Table.t
+  (** Of those, the ones whose match reported an error ([matching_seal]). *)
+  ; module_values : Toplevel_binding.t Lazy.t Queue.t Module_path.Table.t
+  (** The values each module declares, its submodules' included
+      ([add_module_value]). *)
   ; mutable match_frame_seal :
       viewpoint:Module_scope.t -> Frame_id.t -> [ `Ready | `Not_ready ]
   ; frame_instances : Frames.Sealed.Instances.t Frame_id.Table.t
@@ -593,6 +596,24 @@ val record_seal_module_types
 (** If any named module type referenced by the seal or parameter signature of
     [path] failed to compile, returns its error witness. *)
 val failed_seal_witness : t -> Module_path.t -> Error_sink.Reported.t option
+
+(** [f ()], matching the seal of the module at [path] (or a functor instance's
+    signature): recording it as failed if [f] reports an error, muted or not. *)
+val matching_seal : t -> Module_path.t -> f:(unit -> 'a) -> 'a
+
+(** An error of the seal of the module at [path], or of a module enclosing it:
+    its match's ([matching_seal]), or its signature's ([failed_seal_witness]). *)
+val failed_seal : t -> Module_path.t -> Error_sink.Reported.t option
+
+(** Records [toplevel] as declared by the module at [path] (and so by the
+    modules enclosing it). *)
+val add_module_value : t -> Module_path.t -> Toplevel_binding.t Lazy.t -> unit
+
+(** The values the module at [path] declares, its submodules' included. *)
+val module_values : t -> Module_path.t -> Toplevel_binding.t Lazy.t list
+
+(** The innermost check ([checking]) whose component is still being inferred. *)
+val innermost_open_check : t -> Scc_frame.t option
 
 (** Registers the callback invoked by [Implicit_env] to lazily register all
     [implicit module] declarations in a module on demand. *)

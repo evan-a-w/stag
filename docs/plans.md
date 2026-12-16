@@ -1181,33 +1181,61 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   inline for local ones. Seals are matched on demand
   (`Program_env.match_frame_seal`): a sealing module, a functor instance
   (`F(M)`, application by application, its parameters substituted), or a
-  functor parameter, once all of the module's values are inferred; a sealed
+  functor parameter, once all of the module's values are inferred (counted per
+  module, `Module_scope.values_inferred`; whether a path is sealed is asked of
+  the module scopes, `Module_scope.has_sealed_submodule`); a sealed
   frame's id is always the user-visible path's (`Compiled_sig.instantiate_top_at`,
   `frames_at`). A frame of a module known by its interface only
   (`Interface_stub`) has declared instances of the signature's types, without
   code (`Frame_template.create_interface`), so checking against an interface
   agrees with checking the whole program.
-  Remaining gap: within the recursive component that defines the sealed frame,
-  before the module's values are all inferred, only static instances of a value
-  with its own toplevel work (the template is checked at the end); a local
-  instance there, or an alias-sealed module in the cycle, is refused
-  (`Implicit_synth.frame_not_ready`).
+  Within the recursive component that defines the sealed frame, before its
+  seal can be matched, a use is a hole of the instance's fixed type (`copy :
+  frame -> frame`, `free : frame @ local -> unit`), filled (static or inline)
+  once the component is inferred, before it is emitted (`Scc_frame` deferred
+  instances): nothing flows back into the generalised types.
+  `Implicit_synth.frame_not_ready` remains only for a use with no component
+  being inferred, which checking never makes.
 - `yield_from` of a hand-written `Coroutine` resolves the instance where it is
   written (`coroutine_resume`). A static instance is called directly (no slot);
-  a local one (`let implicit module`) is held by reference
-  (`Frame_decl.Held.Storage.Instance`, rooted at the local the instance is
-  bound to): copies of the frame share it and none frees it, which is sound as
-  packages and closures are GC-allocated.
-- A viewpoint that can't reach a module (a dependency's code specialised for a
-  dependent's types, `Type_env.with_viewpoint` at the dependency) sees its
-  types as transparent (`Module_scope.type_visibility`). The specialised code
-  is generic in those types, and the call is also checked in the user's scope,
-  but judging such types from the user's viewpoint instead (a viewpoint stack,
-  with caches keyed by it) would be the exact rule.
+  a local one (`let implicit module`) made of what the coroutine captures from
+  outside only is held by reference (`Frame_decl.Held.Storage.Instance`):
+  copies of the frame share it and none frees it, which is sound as packages
+  and closures are GC-allocated. One bound inside the coroutine may close over
+  the frame's own state, which copies must not share: it is made anew at each
+  resume from what the frame holds when that is effect free, else held as any
+  other value (so the frame is copyable only if it is).
+- A dependency's code specialised for a dependent's types is checked from the
+  dependency's module as the dependent views it
+  (`Module_scope.with_viewer_of ~viewer:scope`), so it reaches the dependent's
+  modules and their seals; `Module_scope.type_visibility` raises for a module
+  it can't reach.
+- A frame holds its captures until it is freed, in every state: `Done` holds
+  them too (`Frame_decl.cases`), so freeing a frame that returned, or that an
+  exception left, frees them. What it returns is the caller's: returning a
+  capture itself aliases it, so return a copy.
 - A partial application of a toplevel function held across a suspension makes
   the frame uncopyable: it is held as a closure, since its arity and whether
   it is a `let mut` are not known when the suspension plan is made. Partial
   applications of primitives and intrinsics hold their arguments instead.
+
+### Generative functors (future)
+
+There are no generative functors: `module Make () : S` is a parse error, an
+argument written `struct end` is fresh only syntactically, applications to the
+same path share one instance and its state, and a functor can't be applied to
+a local module in a function. A library that brands values per graph (incr's
+`Make ()`) can only brand per written application, not per run-time call.
+Generative functors (`()` parameters, applications evaluated per call, their
+abstract types fresh per application) are a future language feature.
+
+### Library units: dependency order
+
+A library's units are checked (and run) after the units their module, module
+type and type paths name (`Driver.Module_group.dependency_order`), so an
+interface or a module type may name a unit whose name sorts later; values,
+constructors and fields don't order units, as they are found wherever they
+are. Units in a cycle keep their (name) order.
 
 ### Incremental checkpointing: copying is not replay safety
 

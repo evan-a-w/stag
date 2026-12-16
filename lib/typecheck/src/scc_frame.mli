@@ -31,6 +31,10 @@ type t = private
   ; mutable frame_checks : Frame_recursion.Pending.t list
   (** The coroutine literals of its code, latest first, finished with its
       component. *)
+  ; mutable deferred_instances : (unit -> unit) list
+  (** Fills the instances of sealed frames its code copies or frees before their
+      seals can be matched (in the component that defines them), latest first:
+      run once its component is inferred, before it is emitted. *)
   }
 
 val create : int -> t Kind.t -> t
@@ -40,6 +44,10 @@ val add_reopened : t -> Local_uses.Generalized.t -> unit
 val add_implicit_mode_vars : t -> (string * Mode.Var.t) list -> unit
 val add_frame_check : t -> Frame_recursion.Pending.t -> unit
 val frame_checks : t -> Frame_recursion.Pending.t list
+val add_deferred_instance : t -> (unit -> unit) -> unit
+
+(** Its deferred instances, in order, which it no longer has. *)
+val take_deferred_instances : t -> (unit -> unit) list
 
 (** Its frame checks, which it no longer has: of code within no toplevel, which
     its checker finishes itself. *)

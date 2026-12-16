@@ -70,7 +70,8 @@ module Case : sig
 end
 
 (** Of each case, in order: the indices into [held] it stores, all but the
-    [Static] ones. [Done] and [Running] hold nothing. *)
+    [Static] ones. [Done] holds the captures (a frame holds them until it is
+    freed, after it returns too), [Running] nothing (its run holds them). *)
 val cases : t -> (Case.t * int list) list
 
 (** The closure at the head of every literal's frame, which resumes it (so that

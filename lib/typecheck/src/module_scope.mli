@@ -397,6 +397,10 @@ end
 (** Whether [t]'s module is sealed by a signature it is written with or given. *)
 val is_sealed : t -> bool
 
+(** Whether [t] declares a submodule [name] (not a functor's parameter) sealed
+    by a signature, as written ([module M : S = ...], an alias included). *)
+val has_sealed_submodule : t -> string -> bool
+
 (** Returns how to compile the seal of [t]'s module, if it is sealed. *)
 val seal_info : t -> Seal_info.t option
 
@@ -489,9 +493,7 @@ end
 
 (** Visibility of the type [name] as seen from [t]: [Abstract] if a crossed seal
     declares it only abstract, [Hidden] if a crossed seal omits it entirely, or
-    [Transparent] if no crossed seal abstracts or hides it, or if [t] can't
-    reach its module (a dependency's viewpoint on a dependent's type: the
-    dependency's code is checked as the dependent sees it, generically). *)
+    [Transparent] if no crossed seal abstracts or hides it. *)
 val type_visibility : t -> Canonical_name.t -> Type_visibility.t
 
 (** If [name] refers to a type through a view that is seen as its target from
@@ -713,6 +715,14 @@ val param_of : t -> Module_path.t option
 (** The module known by its interface only ([Interface_stub]) that [t] is (or is
     in): its values are declared, not defined. *)
 val interface_stub_of : t -> Module_path.t option
+
+(** Counts [delta] more of [t]'s declared values (and those of the modules
+    enclosing it) as not yet inferred ([Toplevel_binding.set_state]). *)
+val add_unfinished_values : t -> int -> unit
+
+(** Whether all the declared values of [t]'s module, and of the modules in it,
+    are inferred. *)
+val values_inferred : t -> bool
 
 (** Whether [t]'s module is made of its signature's items: a functor's
     parameter, or a module known by its interface only. *)

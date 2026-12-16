@@ -72,6 +72,7 @@ type t =
   ; export : string Located.t option
   ; generated : Generated.t option
   ; of_module_code : bool
+  ; declared_value : bool
   ; quoted_splice : bool Lazy.t
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
@@ -97,6 +98,7 @@ let create
   ?bound_row_scheme
   ?(whole_annot = false)
   ?(of_module_code = true)
+  ?(declared_value = false)
   ~ident
   ~module_
   ~kind
@@ -110,31 +112,51 @@ let create
   ~generated
   ()
   =
-  { ident
-  ; module_
-  ; implicit_params
-  ; bound_implicits
-  ; bound_row_scheme
-  ; row_implicits = []
-  ; whole_annot
-  ; kind
-  ; annot
-  ; mode
-  ; declared
-  ; loc
-  ; name_loc
-  ; expr
-  ; export
-  ; generated
-  ; of_module_code
-  ; quoted_splice = lazy (has_quoted_splice expr)
-  ; state = Unchecked
-  ; pending_uses = []
-  ; awaited_by = []
-  }
+  let t =
+    { ident
+    ; module_
+    ; implicit_params
+    ; bound_implicits
+    ; bound_row_scheme
+    ; row_implicits = []
+    ; whole_annot
+    ; kind
+    ; annot
+    ; mode
+    ; declared
+    ; loc
+    ; name_loc
+    ; expr
+    ; export
+    ; generated
+    ; of_module_code
+    ; declared_value
+    ; quoted_splice = lazy (has_quoted_splice expr)
+    ; state = Unchecked
+    ; pending_uses = []
+    ; awaited_by = []
+    }
+  in
+  if declared_value then Module_scope.add_unfinished_values module_ 1;
+  t
 ;;
 
-let set_state t state = t.state <- state
+let is_done (state : State.t) =
+  match state with
+  | Done _ -> true
+  | Unchecked | In_progress _ -> false
+;;
+
+let set_state t state =
+  if t.declared_value
+  then (
+    match is_done t.state, is_done state with
+    | false, true -> Module_scope.add_unfinished_values t.module_ (-1)
+    | true, false -> Module_scope.add_unfinished_values t.module_ 1
+    | true, true | false, false -> ());
+  t.state <- state
+;;
+
 let has_quoted_splice t = force t.quoted_splice
 let add_pending_use t use = t.pending_uses <- use :: t.pending_uses
 
