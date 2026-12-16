@@ -18,7 +18,7 @@ end
   [%expect
     {|
     type holder = { r : (module R) }
-    val f : (module R) -> (module R)
+    val f : (module R) @ 'm0 -> (module R) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     module type R = sig
       val x : int
     end
@@ -49,10 +49,9 @@ module M : A = struct let x = 1 let y = 2 end
 ;;
 
 let%expect_test "a cycle of module types is an error" =
-  show
-    {|
+  show {|
 module type A = sig include B end
 module type B = sig include A end
 |};
-  [%expect {| |}]
+  [%expect {| The module type A is defined in terms of itself |}]
 ;;

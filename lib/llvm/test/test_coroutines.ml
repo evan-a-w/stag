@@ -1752,3 +1752,113 @@ let _ = main ()
 |};
   [%expect {| 3 |}]
 ;;
+
+let%expect_test "a partial application of a primitive across a yield_from \
+                 keeps the frame copyable"
+  =
+  diff_source
+    {|
+let child = fun (_ : unit) =>
+  yield 1;
+  2
+
+let body = fun (_ : unit) =>
+  Int.add 1000 (yield_from child ())
+
+let show (s : step[int, int]) =
+  match s with
+  | Yield n -> print_endline (String.append "yield " (Int.to_string n))
+  | Return n -> print_endline (String.append "return " (Int.to_string n))
+
+let _ =
+  let mut a = body in
+  show (resume (&a) ());
+  let mut b = copy a in
+  show (resume (&a) ());
+  show (resume (&b) ());
+  free a;
+  free b
+|};
+  [%expect {|
+    yield 1
+    return 1002
+    return 1002
+    |}]
+;;
+
+let%expect_test "yield_from of a hand-written Coroutine keeps the frame \
+                 copyable"
+  =
+  diff_source
+    {|
+type once = { started : bool }
+
+implicit module Once_copy : Copy with type t = once = struct
+  type t = once
+  let free (_ : t @ local) = ()
+  let copy (x : t) = x
+end
+
+implicit module Once : Coroutine with type t = once with type arg = unit
+    with type yield = int with type ret = string = struct
+  type t = once
+  type arg = unit
+  type yield = int
+  type ret = string
+  let resume (c : ptr[t] @ local) (_ : unit) : step[int, string] =
+    match c.*.started with
+    | false -> c.*.started <- true; Yield 1
+    | true -> Return "done"
+end
+
+let body = fun (_ : unit) =>
+  let s = yield_from { started = false } () in
+  String.append s "!"
+
+let show (s : step[int, string]) =
+  match s with
+  | Yield n -> print_endline (String.append "yield " (Int.to_string n))
+  | Return s -> print_endline (String.append "return " s)
+
+let _ =
+  let mut a = body in
+  show (resume (&a) ());
+  let mut b = copy a in
+  show (resume (&a) ());
+  show (resume (&b) ());
+  free a;
+  free b
+|};
+  [%expect {|
+    yield 1
+    return done!
+    return done!
+    |}]
+;;
+
+let%expect_test "a match on a never-returning generic coroutine's step needs \
+                 no Return arm"
+  =
+  diff_source
+    {|
+let f {F : Free with type t = (unit =[int]=> never)['k]} (p : ptr[F.t] @ local) : int =
+  match resume p () with
+  | Yield y -> y
+
+let forever = fun (_ : unit) =>
+  let mut n = 0 in
+  let loop (_ : unit) =
+    n <- Int.add n 1;
+    yield n;
+    loop ()
+  in
+  loop ()
+
+let _ =
+  let mut c = forever in
+  print_int (f (&c));
+  print_int (f (&c));
+  free c
+|};
+  [%expect {| 12 |}]
+;;

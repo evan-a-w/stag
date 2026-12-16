@@ -3828,9 +3828,11 @@ and resolve_explicit_implicit_arg
    finished: its frame's type is not yet final, so it can't be a static
    instance's, which its own component would generalise. *)
 (* Whether [resolved] is of a frame whose code is still being inferred: of a
-   component being checked, or of the code [scope] is in and those it is
-   within (code outside toplevels, as an expect test's, is not on the stack). *)
-and holds_unfinished_frame (scope : Scope.t) (resolved : Implicit_resolve.Resolved.t)
+   component being checked, or of the code [scope] is in and those it is within
+   (code outside toplevels, as an expect test's, is not on the stack). *)
+and holds_unfinished_frame
+  (scope : Scope.t)
+  (resolved : Implicit_resolve.Resolved.t)
   =
   let add_frames acc scc =
     List.fold (Scc_frame.frame_checks scc) ~init:acc ~f:(fun acc pending ->
@@ -7695,13 +7697,16 @@ and match_type
                   exception_cases
                   ~f:(fun ((pattern : Typed.Pattern.t), _) ->
                     Type.contains_error pattern.ty)) ->
-     report_coverage
-       t
-       scope
-       ~loc
-       ~scrutinee:scrutinee.ty
-       ~cases:(List.map cases ~f:fst)
-       ~exception_cases:(List.map exception_cases ~f:fst)
+     let cases = List.map cases ~f:fst in
+     let exception_cases = List.map exception_cases ~f:fst in
+     Scope.add_pending_check scope (fun () ->
+       report_coverage
+         t
+         scope
+         ~loc
+         ~scrutinee:scrutinee.ty
+         ~cases
+         ~exception_cases)
    | Syntax _ | Generated _ | Decoded _ | Within_viewpoint _ -> ());
   let match_ = node (Match { scrutinee; cases; exception_cases }) result in
   if !patterns_failed then node (Error [ match_ ]) result else match_

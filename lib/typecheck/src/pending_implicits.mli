@@ -20,6 +20,13 @@ val add : t -> Item.t -> unit
 
 val dequeue : t -> Item.t option
 
+(** Adds a check of types the obligations may yet determine (as a match's
+    coverage, of a scrutinee [resume] gives), run by [run_checks] once they are
+    settled: those of an inner [let] are forwarded with its obligations. *)
+val add_check : t -> (unit -> unit) -> unit
+
+val run_checks : t -> unit
+
 (** Those added to [t] from now on are [outer]'s. A [let] settled within its
     enclosing definition bubbles its obligations out to the enclosing one's;
     settling those can still add to the [let]'s (a specialisation the [let]'s

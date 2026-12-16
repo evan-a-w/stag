@@ -1391,7 +1391,8 @@ let make (c : (unit =[int]=> bool)['k]) : (module R) =
 let show (s : step[int, bool]) =
   match s with
   | Yield n -> print_endline (Int.to_string n)
-  | Return b -> print_endline (Bool.to_string b)
+  | Return true -> print_endline "true"
+  | Return false -> print_endline "false"
 
 let _ =
   let r = make (fun (_ : unit) => yield 1; yield 2; true) in

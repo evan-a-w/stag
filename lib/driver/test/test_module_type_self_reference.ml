@@ -224,5 +224,5 @@ module M = struct
 end
 module U : sig module H : M.G end = struct module H (X : sig end) (Y : sig end) = struct end end
 |};
-  [%expect {| Unbound module type M.G |}]
+  [%expect {| The module type M.G is defined in terms of itself |}]
 ;;

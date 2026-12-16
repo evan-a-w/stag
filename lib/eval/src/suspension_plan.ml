@@ -340,6 +340,23 @@ let is_stable (ctx : Ctx.t) (e : Typed.Expr.t) =
   | _ -> false
 ;;
 
+(* [f a1 ... ak] of a primitive or intrinsic [f] of more than [k] arguments: a
+   value with no effects but its arguments', so that the frame may hold them
+   rather than the closure (which has no [Copy]). *)
+let partial_builtin (e : Typed.Expr.t) =
+  match e.desc with
+  | App _ ->
+    let head, args = spine e in
+    let arity =
+      match (Typed.Expr.unwrap head).desc with
+      | Var (Prim prim, _) -> Some (Prim.arity prim)
+      | Var (Intrinsic intrinsic, _) -> Some (Intrinsic.arity intrinsic)
+      | _ -> None
+    in
+    Option.exists arity ~f:(fun arity -> List.length args < arity)
+  | _ -> false
+;;
+
 let bind_temp (b : Builder.t) (e : Typed.Expr.t) =
   let ident = Builder.fresh b ~name:"$t" ~ty:e.ty ~mode:e.made.at in
   Builder.emit b (Let { ident; value = e });
@@ -365,7 +382,11 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
     then Some e
     else (
       match kind with
-      | Value -> Some (if is_stable ctx e then e else bind_temp b e)
+      | Value when is_stable ctx e -> Some e
+      | Value when partial_builtin e ->
+        (* Its arguments made stable, not the closure. *)
+        generic b ctx ~kind ~stable e
+      | Value -> Some (bind_temp b e)
       | Place -> generic b ctx ~kind ~stable e)
   else (
     let rebind (e' : Typed.Expr.t) =
@@ -411,12 +432,11 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
                   | Value -> false)
                , child_sub )
              ; Value, false, arg
-             ; Value, true, resume
              ]
          in
-         let child_atom, arg_atom, resume_atom =
+         let child_atom, arg_atom =
            match atoms with
-           | [ c; a; r ] -> c, a, r
+           | [ c; a ] -> c, a
            | _ -> assert false
          in
          let child_atom =
@@ -433,7 +453,7 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
               ~child_is_ptr
               ~child_atom
               ~arg_atom
-              ~resume_atom
+              ~resume
               ~yield_ty)
        | Let { yielding = true; ident; args; body; in_; _ } ->
          split
@@ -638,7 +658,11 @@ and refresh_fn (b : Builder.t) ctx f (fn : Ctx.Fn.t) : Ctx.Fn.t =
        { args = Nonempty_list.to_list args; body }
      | _ -> assert false)
 
-(* [loop a: match resume child a with Yield y -> a <- yield y; loop a | Return r -> r] *)
+(* [loop a: match resume child a with Yield y -> a <- yield y; loop a | Return r -> r].
+   [resume], the typechecker's (a function its child's type determines, with its
+   implicit arguments), is evaluated afresh at each resume, as it has no
+   effects: the frame holds what it refers to, not the function, which (as a
+   closure) would have no [Copy]. *)
 and yield_from
   b
   (ctx : Ctx.t)
@@ -647,7 +671,7 @@ and yield_from
   ~child_is_ptr
   ~child_atom
   ~(arg_atom : Typed.Expr.t)
-  ~(resume_atom : Typed.Expr.t)
+  ~(resume : Typed.Expr.t)
   ~yield_ty
   =
   let loc = e.loc in
@@ -672,6 +696,12 @@ and yield_from
   let loop = Builder.new_block b ~params:[ arg ] ~handlers:ctx.handlers in
   Builder.terminate b (Jump { target = loop.id; args = [ arg_atom ] });
   Builder.switch b loop;
+  let resume_atom =
+    match split b ctx ~kind:Value ~stable:false resume with
+    | Some atom -> atom
+    | None ->
+      raise_s [%message "Suspension_plan: [yield_from]'s resume suspends"]
+  in
   let step_ty = Type.TCon (Prelude_name.step, [ ATy yield_ty; ATy e.ty ]) in
   let resume_child =
     match Type.canonical_ty resume_atom.ty with

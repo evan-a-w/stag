@@ -182,6 +182,10 @@ let find_local_implicit_fun t name =
 
 let add_pending_implicit t p = Pending_implicits.add t.pending_implicits p
 
+let add_pending_check t check =
+  Pending_implicits.add_check t.pending_implicits check
+;;
+
 let settle_pending ?bubble_to ?escaping_tys t =
   let escaping_ids =
     Option.map escaping_tys ~f:(fun tys -> Scheme.reachable_ids ~rank:0 tys)
@@ -190,8 +194,12 @@ let settle_pending ?bubble_to ?escaping_tys t =
     Pending_splices.settle t.pending_splices;
     match Pending_implicits.dequeue t.pending_implicits with
     | None ->
-      Option.iter bubble_to ~f:(fun outer ->
-        Pending_implicits.forward t.pending_implicits ~outer:outer.pending_implicits)
+      (match bubble_to with
+       | Some outer ->
+         Pending_implicits.forward
+           t.pending_implicits
+           ~outer:outer.pending_implicits
+       | None -> Pending_implicits.run_checks t.pending_implicits)
     | Some p ->
       (match bubble_to, p.min_unbound_rank () with
        | Some outer, Some r when r <= outer.rank ->

@@ -503,10 +503,10 @@ let%expect_test "LSP handles every code block in docs/learn_stag.md" =
     {|
     blocks: 42 program, 1 project, 26 error
     files: 71
-    symbols: 365
-    tokens: 5236
-    hovers: 1918
-    definitions: 1400
+    symbols: 366
+    tokens: 5246
+    hovers: 1923
+    definitions: 1403
     warnings: 2
     expected errors: 29
     failures: 0

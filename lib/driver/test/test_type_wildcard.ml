@@ -17,11 +17,11 @@ let boxed (b : box[_]) = b
 |};
   [%expect
     {|
-    val deref : ptr['a] -> 'a
-    val first : list[int] -> int
-    val any : 'a -> 'a
-    val pair : 'a * 'b -> 'a * 'b
-    val boxed : box['a] -> box['a]
+    val deref : ptr['a] @ 'm0 -> 'a @ 'm1 with access('m0) <= access('m1) and nonportable gc <= 'm1
+    val first : list[int] @ _ -> int @ _
+    val any : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val pair : 'a * 'b @ 'm0 -> 'a * 'b @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val boxed : box['a] @ 'm0 -> box['a] @ 'm1 with 'a : unsized and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     |}]
 ;;
 
@@ -33,8 +33,8 @@ let g (p : (_ * _)) = match p with (a, b) -> Int.add a 0
 |};
   [%expect
     {|
-    val f : 'a -> 'b -> 'a
-    val g : int * 'a -> int
+    val f : 'a @ 'm0 -> 'b @ _ -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val g : int * 'a @ _ -> int @ _
     |}]
 ;;
 
@@ -44,12 +44,12 @@ let%expect_test "[_] of an unsized type: a coroutine's frame behind a pointer" =
 let step (c : ptr[_]) : step[int, string] = resume c ()
 let run (_ : unit) =
   let mut c = fun (_ : unit) => yield 1; "done" in
-  step (&c)
+  step (&c) [@nontail]
 |};
   [%expect
     {|
-    val step : ptr[(unit =[int]=> string)['a]] -> step[int, string]
-    val run : unit -> step[int, string]
+    val step : ptr[(unit =[int]=> string)['a]] @ 'm0 -> step[int, string] @ 'm1 with 'a : unsized and 'm0 <= gc writable and nonportable gc <= 'm1
+    val run : unit @ _ -> step[int, string] @ 'm0 with nonportable gc <= 'm0
     |}]
 ;;
 
@@ -57,7 +57,7 @@ let%expect_test "[_] as a mode argument is an anonymous mode" =
   show {|
 let f (p : ptr[int, _]) = p.*
 |};
-  [%expect {| val f : ptr[int, 'a] -> int |}]
+  [%expect {| val f : ptr[int @@ _] @ _ -> int @ _ |}]
 ;;
 
 let%expect_test "[_] is not a type of a declaration or a signature's [val]" =

@@ -750,7 +750,9 @@ let%expect_test "a module type and a module of the same name" =
     |}]
 ;;
 
-let%expect_test "module types in the prelude see only earlier ones" =
+let%expect_test "module types in the prelude see later ones, and cycles are \
+                 errors"
+  =
   check {| let a = Core.R_fwd.W.x |};
   check
     {|
@@ -777,12 +779,21 @@ let a = Z.x
 |};
   [%expect
     {|
-    Unbound module type G
-    Unbound module type G
+    val a : int
+    module type F = sig
+      val x : int
+    end
+    module type G = sig
+      val x : int
+    end
+    module W : sig
+      val x : int
+    end
+    val a : int
     Unbound module B
     Unbound module B
-    Unbound module type D
-    Unbound module type D
+    The module type prelude.Core.R_cyc.C is defined in terms of itself
+    The module type C is defined in terms of itself
     |}]
 ;;
 
@@ -892,7 +903,9 @@ module O : sig module M : sig val y : int end end = struct module M = Nope end
     |}]
 ;;
 
-let%expect_test "printed module types see only earlier ones" =
+let%expect_test "a module type sees a later one of its own module before an \
+                 outer one"
+  =
   check
     {|
 module type S = sig val x : int end
@@ -908,7 +921,7 @@ end
     end
     module M : sig
       module type X = sig
-        val x : int
+        val y : int
       end
       module type S = sig
         val y : int

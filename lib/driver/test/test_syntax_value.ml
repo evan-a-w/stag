@@ -322,7 +322,7 @@ let%expect_test "the prelude's signature" =
         end
       end
       module Type_expr : sig
-        type t = Var of string | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Implicit_arrow of ptr[string * Module_type.t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Maybe_mut of ptr[string * t] | Maybe_present of ptr[string * t] | Recursive of ptr[t * string] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t] | Curried_arrow of ptr[t * Mode_expr.t * t] | Bounded of ptr[t * list[Bound.t]] | Package of Module_type.t | Coroutine of ptr[{`arg : t; `frame : option[Frame.t]; `ret : t; `yield : t}] | Unboxed_arrow of ptr[{`arg : t; `frame : option[Frame.t]; `ret : t}]
+        type t = Var of string | Wildcard | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Implicit_arrow of ptr[string * Module_type.t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Maybe_mut of ptr[string * t] | Maybe_present of ptr[string * t] | Recursive of ptr[t * string] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t] | Curried_arrow of ptr[t * Mode_expr.t * t] | Bounded of ptr[t * list[Bound.t]] | Package of Module_type.t | Coroutine of ptr[{`arg : t; `frame : option[Frame.t]; `ret : t; `yield : t}] | Unboxed_arrow of ptr[{`arg : t; `frame : option[Frame.t]; `ret : t}]
         module Frame : sig
           type t = Wildcard | Type of Type_expr.t
         end
@@ -1012,7 +1012,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 232)
+    ((constructors 233)
      (reflected
       (prelude.Return prelude.Yield prelude.Stag.Expr.Addr
        prelude.Stag.Expr.Apply_macro prelude.Stag.Expr.Array
@@ -1087,9 +1087,9 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Type_expr.Curried_arrow prelude.Stag.Type_expr.Implicit_arrow
        prelude.Stag.Type_expr.Maybe_mut prelude.Stag.Type_expr.Maybe_present
        prelude.Stag.Type_expr.Package prelude.Stag.Type_expr.Recursive
-       prelude.Stag.Type_expr.Unboxed_arrow prelude.Stag.Type_expr.Write_mode
-       prelude.Stag.Type_expr.Arg.Mode prelude.Stag.Type_expr.Bound.Assign
-       prelude.Stag.Type_expr.Bound.Equal
+       prelude.Stag.Type_expr.Unboxed_arrow prelude.Stag.Type_expr.Wildcard
+       prelude.Stag.Type_expr.Write_mode prelude.Stag.Type_expr.Arg.Mode
+       prelude.Stag.Type_expr.Bound.Assign prelude.Stag.Type_expr.Bound.Equal
        prelude.Stag.Type_expr.Bound.Presence_bound
        prelude.Stag.Type_expr.Bound.Row_bound
        prelude.Stag.Type_expr.Bound_lock.Closure

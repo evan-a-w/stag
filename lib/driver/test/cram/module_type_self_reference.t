@@ -17,19 +17,19 @@ Module types defined in terms of each other are errors, not loops:
   Error: Unbound module type N.T
   $ printf 'module type S = T\nmodule type T = S\n' > c2.stag
   $ check c2.stag
-  Error: Unbound module type T
+  Error: The module type C2.S is defined in terms of itself
   $ printf 'module A = struct module type S = B.T end\nmodule B = struct module type T = A.S end\n' > c3.stag
   $ check c3.stag
   Error: Unbound module B
   $ printf 'module M = struct module type T = S end\nmodule type S = M.T\n' > c4.stag
   $ check c4.stag
-  Error: Unbound module type S
+  Error: The module type C4.M.T is defined in terms of itself
   $ printf 'module M : sig module type T = M.T end = struct module type T = sig end end\n' > c5.stag
   $ check c5.stag
   Error: Unbound module M
   $ printf 'module type S = T\nmodule type T = S\nmodule X : S = struct end\n' > c6.stag
   $ check c6.stag
-  Error: Unbound module type T
+  Error: The module type C6.S is defined in terms of itself
   $ printf 'module A = struct module type S = B.T end\nmodule B = struct module type T = A.S end\nmodule X : A.S = struct end\n' > c7.stag
   $ check c7.stag
   Error: Unbound module B
