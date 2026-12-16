@@ -2252,15 +2252,16 @@ and match_sig_with_mismatched
                  params)
         }
       in
+      let name = Module_scope.canonical_name target decl.name in
       Type_env.declare_compiled_type program.type_env target ~loc defined;
+      (* Declared once what mentions it is checked: checked now, so that what
+         runs the program has its definition. *)
+      Type_env.ensure_decl program.type_env name;
       match decl.kind with
       | Abstract
         when not
-               (Package_sig.is_type_decl_sized
-                  t
-                  program.type_env
-                  ~name:(Module_scope.canonical_name target decl.name)
-                  defined) ->
+               (Package_sig.is_type_decl_sized t program.type_env ~name defined)
+        ->
         mismatch
           ~loc
           (Signature_type_mismatch { name = decl.name; defined_at = loc })

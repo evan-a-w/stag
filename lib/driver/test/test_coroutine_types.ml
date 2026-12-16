@@ -441,3 +441,56 @@ let closure (c : (int => int)[_]) = c|};
     end
     |}]
 ;;
+
+let%expect_test "an inferred abstract frame type is defined for what runs the \
+                 program"
+  =
+  List.iter
+    [ "treewalk", Treewalk.interpreter
+    ; "runtime_eval", Stag_runtime_eval.interpreter
+    ]
+    ~f:(fun (name, interpreter) ->
+      print_endline ("-- " ^ name);
+      File_check.check_files
+        ~interpreter
+        ~run:true
+        [ "a.stag", {|let read (x : 'a) = fun (_ : unit) => yield 7; x|}
+        ; ( "a.stagi"
+          , {|type read_k['a]
+val read : 'a -> (unit =[int]=> 'a)[read_k['a]]|}
+          )
+        ; ( "b.stag"
+          , {|let _ =
+  let mut c = A.read "done" in
+  (match c () with
+   | Yield n -> print_endline (Int.to_string n)
+   | Return s -> print_endline s);
+  match c () with
+  | Yield n -> print_endline (Int.to_string n)
+  | Return s -> print_endline s|}
+          )
+        ]);
+  [%expect
+    {|
+    -- treewalk
+    module A : sig
+      val read : 'a -> (unit =[int]=> 'a)[read_k['a]]
+    end
+    module B : sig
+      val _ : unit
+    end
+    --- output ---
+    7
+    done
+    -- runtime_eval
+    module A : sig
+      val read : 'a -> (unit =[int]=> 'a)[read_k['a]]
+    end
+    module B : sig
+      val _ : unit
+    end
+    --- output ---
+    7
+    done
+    |}]
+;;

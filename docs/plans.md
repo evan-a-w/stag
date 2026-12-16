@@ -1118,12 +1118,20 @@ Milestones A (typechecking, plans, prelude implicits, Treewalk) and B (frame
 layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
 [coroutines-impl.md](coroutines-impl.md). Known gaps they leave:
 
-- Resuming is always an indirect call through the resume function a frame
-  stores (its first word), even where the frame is statically known: code
-  shared over a frame variable behind a pointer, and a package's abstract
-  frame, can't name the frame's resume function. Calling it directly where
-  the frame type is a literal (and letting LLVM drop the stored word when
-  nothing reads it) would save a load and an indirect call per resume.
+- A resume is a direct call where the frame's type names its literal and the
+  literal resumes by type (`Lower.resume_by_type`), and otherwise an indirect
+  call through the resume function the frame stores (its first word): an
+  erased (`unsized`) frame, a literal with polymorphic (`Static`) captures,
+  one whose code depends on type or mode variables its frame's arguments
+  don't take (`Frames.mark_site_dependent`; this includes a literal resuming
+  a frame of its own enclosing function, at that function's generalised
+  result modes), and copies of literals in code
+  (`Frames.record_copy`, as a copy's splices may differ). The first word is
+  still written where nothing reads it; LLVM could drop it. A literal whose
+  code depends on enclosing type variables could take them as frame arguments
+  instead (frame arguments carrying modes too, changing what its signature can
+  seal it as), and a copy whose
+  splices are settled the same could keep resuming by type.
 - A frame stores every value it holds in each case of its state union, so its
   size is the largest of its start and its suspensions; values live across
   several suspensions are stored in each (no shared prefix).

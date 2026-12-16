@@ -7931,11 +7931,22 @@ and coroutine_type
     record_frame_info scope plan ~frame_args ~copy:(Option.is_some literal) ~loc;
     Scc_frame.add_frame_check
       scope.scc
-      (Frame_recursion.Pending.create plan ~loc ~args:base_args ~extension));
+      (Frame_recursion.Pending.create
+         plan
+         ~loc
+         ~ty
+         ~args:base_args
+         ~extension
+         ~arg:pattern
+         ~body));
   node
 
 and extend_frames t (scope : Scope.t) =
-  Frame_recursion.extend t (Scc_frame.frame_checks scope.scc) ~rank:scope.rank
+  Frame_recursion.extend
+    t
+    ~frames:scope.program.frames
+    (Scc_frame.frame_checks scope.scc)
+    ~rank:scope.rank
 
 and record_frame_info (scope : Scope.t) plan ~frame_args ~copy ~loc =
   (* What a resume of the frame gives, which engines lay out with it. *)

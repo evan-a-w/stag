@@ -4,13 +4,52 @@ module Pending = struct
   type t =
     { plan : Suspension_plan.t
     ; loc : Loc.t
+    ; ty : Type.ty
     ; args : Type.ty list
     ; extension : Type.ty
     ; mutable extension_tail : Type.ty
+    ; code_tys : Type.ty list
+    ; binder_modes : Mode.Var.t list
+    ; own_generic_modes : Int.Set.t
     }
 
-  let create plan ~loc ~args ~extension =
-    { plan; loc; args; extension; extension_tail = extension }
+  let code_modes t = Scheme.modes t.code_tys @ t.binder_modes
+
+  (* The types of [body]'s expressions and of the binders it binds or refers to
+     ([arg]'s among them), and the modes those are bound at: all its code is
+     lowered at. A pattern's type is its scrutinee's, or within it. Its own
+     [let]s have generalised their modes already. *)
+  let create plan ~loc ~ty ~args ~extension ~(arg : Typed.Pattern.t) ~body =
+    let rec tys acc (e : Typed.Expr.t) =
+      List.fold (Typed.Expr.sub_exprs e) ~init:(e.ty :: acc) ~f:tys
+    in
+    let binders = Typed.Expr.locals body in
+    List.iter (Typed.Pattern.idents arg) ~f:(Hash_set.add binders);
+    let infos =
+      List.filter_map (Hash_set.to_list binders) ~f:Typed.Ident.find_info
+    in
+    let t =
+      { plan
+      ; loc
+      ; ty
+      ; args
+      ; extension
+      ; extension_tail = extension
+      ; code_tys =
+          (arg.ty :: tys [] body)
+          @ List.map infos ~f:(fun (info : Typed.Ident_info.t) -> info.ty)
+      ; binder_modes =
+          List.filter_map infos ~f:(fun (info : Typed.Ident_info.t) ->
+            info.mode)
+      ; own_generic_modes = Int.Set.empty
+      }
+    in
+    { t with
+      own_generic_modes =
+        List.filter (code_modes t) ~f:Mode.Var.is_generic
+        |> List.map ~f:Mode.Var.id
+        |> Int.Set.of_list
+    }
   ;;
 
   let coroutine_id t = Suspension_plan.coroutine_id t.plan
@@ -29,6 +68,32 @@ let var_ids reached =
     | Row var -> Some var.Type.id
     | Presence _ -> None)
   |> Int.Set.of_list
+;;
+
+let presence_ids reached =
+  List.filter_map reached ~f:(function
+    | Scheme.Reached.Presence var -> Some var.Type.id
+    | Ty _ | Row _ -> None)
+  |> Int.Set.of_list
+;;
+
+(* After the extensions of [pending] have their variables of rank above [rank]:
+   whether its code has others, which its instances then run at the types of
+   where they are made, not given by their frames' arguments. *)
+let mark_site_dependent ~frames (pending : Pending.t) ~rank =
+  let id = Pending.coroutine_id pending in
+  if Frames.resumes_by_type frames id
+  then (
+    let mentioned = Scheme.free_vars (pending.extension :: pending.args) in
+    let tys = var_ids mentioned in
+    let presences = presence_ids mentioned in
+    if List.exists
+         (Scheme.reached_vars ~rank:(rank + 1) pending.code_tys)
+         ~f:(function
+           | Scheme.Reached.Ty var -> not (Set.mem tys var.Type.id)
+           | Row var -> not (Set.mem tys var.Type.id)
+           | Presence var -> not (Set.mem presences var.Type.id))
+    then Frames.mark_site_dependent frames id)
 ;;
 
 (* The variables of what the frame holds that are its own: of a rank above
@@ -58,18 +123,20 @@ let bind_tail fresh (pending : Pending.t) ty =
 
 (* The tail is left of [rank], so that the [let] does not generalise it: those
    around it may add to it. *)
-let extend fresh pending ~rank =
+let extend fresh ~frames pending ~rank =
   List.iter pending ~f:(fun (pending : Pending.t) ->
-    match own_vars fresh pending ~rank with
-    | [] -> Unify.lower_ty ~rank pending.extension_tail
-    | vars ->
-      let tail = Type.TVar (Fresh.var fresh ~rank) in
-      bind_tail fresh pending (TTuple (vars @ [ tail ]));
-      pending.extension_tail <- tail)
+    (match own_vars fresh pending ~rank with
+     | [] -> Unify.lower_ty ~rank pending.extension_tail
+     | vars ->
+       let tail = Type.TVar (Fresh.var fresh ~rank) in
+       bind_tail fresh pending (TTuple (vars @ [ tail ]));
+       pending.extension_tail <- tail);
+    mark_site_dependent ~frames pending ~rank)
 ;;
 
-let close fresh (pending : Pending.t) =
-  bind_tail fresh pending (TTuple (own_vars fresh pending ~rank:0))
+let close fresh ~frames (pending : Pending.t) =
+  bind_tail fresh pending (TTuple (own_vars fresh pending ~rank:0));
+  mark_site_dependent ~frames pending ~rank:0
 ;;
 
 let is_indirection name =
@@ -157,6 +224,24 @@ let check type_env fresh ~frames ({ plan; _ } : Pending.t) ~report =
 ;;
 
 let finish type_env fresh ~frames pending ~report =
-  List.iter pending ~f:(close fresh);
+  List.iter pending ~f:(close fresh ~frames);
   List.iter pending ~f:(check type_env fresh ~frames ~report)
+;;
+
+let generalized ~frames pending =
+  List.iter pending ~f:(fun (pending : Pending.t) ->
+    let id = Pending.coroutine_id pending in
+    if Frames.resumes_by_type frames id
+    then (
+      let named =
+        Scheme.modes [ pending.ty ]
+        |> List.map ~f:Mode.Var.id
+        |> Int.Set.of_list
+      in
+      if List.exists (Pending.code_modes pending) ~f:(fun var ->
+           let id = Mode.Var.id var in
+           Mode.Var.is_generic var
+           && (not (Set.mem pending.own_generic_modes id))
+           && not (Set.mem named id))
+      then Frames.mark_site_dependent frames id))
 ;;

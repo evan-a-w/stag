@@ -1655,3 +1655,27 @@ let _ =
     s41
     |}]
 ;;
+
+let%expect_test "a sized abstract frame type inferred for a sealed module" =
+  diff_source
+    {|module M : sig
+  type k
+  val mk : int -> (int =[int]=> int)[k]
+end = struct
+  let mk (n : int) = fun (x : int) => yield (Int.add x n); n
+end
+
+let _ =
+  let mut c = M.mk 1 in
+  (match c 2 with
+   | Yield y -> print_endline (Int.to_string y)
+   | Return _ -> print_endline "return");
+  match c 3 with
+  | Yield _ -> print_endline "yield"
+  | Return n -> print_endline (Int.to_string n)
+|};
+  [%expect {|
+    3
+    1
+    |}]
+;;

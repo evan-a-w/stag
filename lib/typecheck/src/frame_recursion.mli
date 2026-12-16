@@ -15,24 +15,34 @@ open! Import
 module Pending : sig
   type t
 
-  (** [extension] is a fresh variable. *)
+  (** [extension] is a fresh variable; [ty], [arg] and [body] the literal's. *)
   val create
     :  Suspension_plan.t
     -> loc:Loc.t
+    -> ty:Type.ty
     -> args:Type.ty list
     -> extension:Type.ty
+    -> arg:Typed.Pattern.t
+    -> body:Typed.Expr.t
     -> t
 
   val coroutine_id : t -> Coroutine_id.t
 end
 
 (** Before a [let] of rank [rank] generalises: adds to the extensions of
-    [pending] the variables they are to have that it generalises. *)
-val extend : Fresh.t -> Pending.t list -> rank:Type.Rank.t -> unit
+    [pending] the variables they are to have that it generalises, and marks
+    [Frames.mark_site_dependent] those whose code has other variables it
+    generalises. *)
+val extend
+  :  Fresh.t
+  -> frames:Frames.t
+  -> Pending.t list
+  -> rank:Type.Rank.t
+  -> unit
 
-(** Closes the extensions of [pending], before their component generalises, then
-    reports each value live across a suspension of a frame of [pending] that
-    holds its own frame by value. *)
+(** Closes the extensions of [pending], before their component generalises (as
+    [extend] at rank [0]), then reports each value live across a suspension of a
+    frame of [pending] that holds its own frame by value. *)
 val finish
   :  Type_env.t
   -> Fresh.t
@@ -40,3 +50,9 @@ val finish
   -> Pending.t list
   -> report:(Typecheck_error.t -> unit)
   -> unit
+
+(** Once the [let]s around the literals of [pending] have generalised, each
+    toplevel's included: marks those whose code has a mode variable one of them
+    generalised that the literal's type does not name, which its instances then
+    run at as where they are made ([Frames.mark_site_dependent]). *)
+val generalized : frames:Frames.t -> Pending.t list -> unit

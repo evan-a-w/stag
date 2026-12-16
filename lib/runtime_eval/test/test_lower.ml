@@ -29,8 +29,15 @@ module Lowering_interpreter = struct
     Treewalk.set_viewpoint_seal t.inner seal
   ;;
 
-  let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
-  let set_frames t = Treewalk.set_frames t.inner
+  let set_fresh_type_id t fresh_id =
+    Lower.set_fresh_type_id t.lower fresh_id;
+    Treewalk.set_fresh_type_id t.inner fresh_id
+  ;;
+
+  let set_frames t frames =
+    Lower.set_frames t.lower frames;
+    Treewalk.set_frames t.inner frames
+  ;;
 
   let add_type_decl t ~name ~decl =
     Lower.add_type_decl t.lower ~name ~decl;
@@ -3753,5 +3760,337 @@ let use_addrs (p : (module PAIR_UNSIZED)) =
        (ty "(module PAIR_UNSIZED) -> (module SUB_UNSIZED)") (kind (Function 4)))
       ((id 3) (name use_addrs) (layout ((bytes 8) (ptrdata 8)))
        (ty "(module PAIR_UNSIZED) -> int") (kind (Function 5)))))
+    |}]
+;;
+
+(* A literal's resume function: of [(ptr[frame], arg)], the frame its literal's. *)
+let is_literal_resume (fn : Compiled.Fn.t) =
+  match fn.param_tys with
+  | [| TTuple [ TCon (ptr, ATy frame :: _); _ ] |]
+    when Canonical_name.equal ptr Type.ptr_name ->
+    (match Type.canonical_ty frame with
+     | TCoroutine { frame; _ } ->
+       (match Type.canonical_ty frame with
+        | TFrame { id = Literal _; _ } -> true
+        | _ -> false)
+     | _ -> false)
+  | _ -> false
+;;
+
+(* Of each function that resumes a frame, its resumes in order: [direct] calls
+   of a literal's resume function (numbered among them), [indirect] calls of
+   what a frame's first word holds. Then the resume functions. *)
+let print_resumes lower =
+  let fns = Lower.fns lower in
+  let resumes = List.filter fns ~f:is_literal_resume in
+  let resume_index id =
+    List.find_mapi resumes ~f:(fun i (fn : Compiled.Fn.t) ->
+      Option.some_if (Compiled.Fn_id.equal fn.id id) i)
+  in
+  let name (fn : Compiled.Fn.t) =
+    match resume_index fn.id with
+    | Some i -> sprintf "resume#%d" i
+    | None -> fn.name
+  in
+  let ids =
+    List.map fns ~f:(fun (fn : Compiled.Fn.t) ->
+      [%sexp (fn.id : Compiled.Fn_id.t)], fn)
+  in
+  let rec calls (sexp : Sexp.t) =
+    match sexp with
+    | Atom _ -> []
+    | List (Atom "Call_direct" :: (List fields :: _ as rest)) ->
+      let here =
+        List.find_map fields ~f:(function
+          | List [ Atom "fn"; id ] ->
+            List.Assoc.find ids id ~equal:Sexp.equal
+            |> Option.bind ~f:(fun (fn : Compiled.Fn.t) ->
+              Option.map (resume_index fn.id) ~f:(fun i ->
+                Sexp.List [ Atom "direct"; Atom (sprintf "resume#%d" i) ]))
+          | _ -> None)
+      in
+      Option.to_list here @ List.concat_map rest ~f:calls
+    | List (Atom "Call_indirect" :: (List fields :: _ as rest)) ->
+      let here =
+        List.find_map fields ~f:(function
+          | List [ Atom "fn"; List (Atom "Deref" :: _) ] ->
+            Some (Sexp.Atom "indirect")
+          | _ -> None)
+      in
+      Option.to_list here @ List.concat_map rest ~f:calls
+    | List items -> List.concat_map items ~f:calls
+  in
+  List.iter fns ~f:(fun (fn : Compiled.Fn.t) ->
+    match calls (Pretty.expr fn.body) with
+    | [] -> ()
+    | calls -> print_s [%sexp (name fn : string), (calls : Sexp.t list)]);
+  List.iteri resumes ~f:(fun i (fn : Compiled.Fn.t) ->
+    print_s
+      [%sexp
+        (sprintf "resume#%d" i : string)
+        , (fn.param_tys : Mono_type.Mono_ty.t array)])
+;;
+
+let lower_resumes source ~mains =
+  let lower, find_top, _ = check_and_lower source in
+  List.iter mains ~f:(fun main ->
+    ignore
+      (Lower.specialize_toplevel lower ~ident:(find_top main) ()
+       |> Or_error.ok_exn
+       : Compiled.Global_id.t));
+  print_resumes lower
+;;
+
+let%expect_test "a frame of a known literal is resumed by a direct call" =
+  lower_resumes
+    ~mains:[ "main" ]
+    {|
+let mk (n : int) = fun (x : int) =>
+  let y = yield (Int.add x n) in
+  Int.add y n
+
+let main _ =
+  let mut c = mk 1 in
+  let _ = c 2 in
+  let r = resume (&c) 3 in
+  r
+|};
+  [%expect
+    {|
+    (prelude.resume_frame ((direct resume#0)))
+    (resume#0 ("ptr[(int =[int]=> int)[<coroutine at t.stag:2:19-4:13>]] * int"))
+    |}]
+;;
+
+let%expect_test "a resume lowered before its literal is a direct call" =
+  (* [resume_first]'s resume, in [step], is lowered before [mk]'s literal, which
+     it assigns after. *)
+  lower_resumes
+    ~mains:[ "resume_first" ]
+    {|
+let step c = resume c 1
+
+let mk (n : int) = fun (x : int) =>
+  let y = yield (Int.add x n) in
+  Int.add y n
+
+let resume_first c =
+  let r = step c in
+  (match false with
+   | true -> c.* <- mk 1
+   | false -> ());
+  r
+|};
+  [%expect
+    {|
+    (prelude.resume_frame ((direct resume#0)))
+    (resume#0 ("ptr[(int =[int]=> int)[<coroutine at t.stag:4:19-6:13>]] * int"))
+    |}]
+;;
+
+let%expect_test "a sealed frame is resumed by a direct call" =
+  lower_resumes
+    ~mains:[ "main" ]
+    {|
+module M : sig
+  val mk : int -> (int =[int]=> int)[_]
+end = struct
+  let mk (n : int) = fun (x : int) => yield (Int.add x n); n
+end
+
+let main _ =
+  let mut c = M.mk 1 in
+  let _ = c 2 in
+  c 3
+|};
+  [%expect
+    {|
+    (prelude.resume_frame ((direct resume#0)))
+    (resume#0 ("ptr[(int =[int]=> int)[<coroutine at t.stag:5:21-60>]] * int"))
+    |}]
+;;
+
+let%expect_test "yield_from and a user combinator resume by direct calls" =
+  lower_resumes
+    ~mains:[ "main" ]
+    {|
+type fuse['a, 'b] = { a : 'a; b : 'b; in_second : bool }
+
+implicit module Fuse_co
+  ['a, 'b]
+  {A : Coroutine with type t = 'a}
+  {B : Coroutine with type t = 'b with type arg = A.arg with type yield = A.yield}
+  : Coroutine
+    with type t = fuse['a, 'b]
+    with type arg = A.arg
+    with type yield = A.yield
+    with type ret = B.ret = struct
+  type t = fuse['a, 'b]
+  type arg = A.arg
+  type yield = A.yield
+  type ret = B.ret
+
+  let resume (c : ptr[t] @ local) (x : arg) : step[yield, ret] =
+    match c.*.in_second with
+    | false ->
+      (match A.resume (&c.*.a) x with
+       | Yield y -> Yield y
+       | Return _ ->
+         c.*.in_second <- true;
+         B.resume (&c.*.b) x)
+    | true -> B.resume (&c.*.b) x
+end
+
+let count (from : int) (upto : int) = fun (_ : unit) =>
+  let loop i =
+    match Int.lt i upto with
+    | true -> yield i; loop (Int.add i 1)
+    | false -> "end"
+  in
+  loop from
+
+let outer = fun (_ : unit) =>
+  let mut f = { a = count 0 2; b = count 10 12; in_second = false } in
+  let r = yield_from (&f) () in
+  let s = yield_from (count 3 4) () in
+  String.append r s
+
+let main _ =
+  let mut o = outer in
+  o ()
+|};
+  [%expect
+    {|
+    (resume#0 ((direct resume#1)))
+    (prelude.resume_frame ((direct resume#1)))
+    (prelude.resume_frame ((direct resume#0)))
+    (resume#0
+     ("ptr[(unit =[int]=> string)[<coroutine at t.stag:37:12-41:19>]] * unit"))
+    (resume#1
+     ("ptr[(unit =[int]=> string)[<coroutine at t.stag:29:38-35:11>]] * unit"))
+    |}]
+;;
+
+let%expect_test "an erased frame is resumed through its first word" =
+  lower_resumes
+    ~mains:[ "main" ]
+    {|
+module type Gen = sig
+  type k : unsized
+  val co : ptr[(unit =[int]=> unit)[k]]
+end
+
+let pack (n : int) : (module Gen) =
+  (module struct
+    let co = Ptr.make (fun (_ : unit) => yield n; yield (Int.add n 1); ())
+  end : Gen)
+
+let main _ =
+  let module G = (val pack 5) in
+  let _ = G.co () in
+  resume G.co ()
+|};
+  [%expect
+    {|
+    (prelude.resume_frame (indirect))
+    (resume#0
+     ("ptr[(unit =[int]=> unit)[<coroutine at t.stag:9:22-74>]] * unit"))
+    |}]
+;;
+
+let%expect_test "a frame resuming a frame of its own literal" =
+  (* [a]'s literal resumes [child] at the modes of [a]'s result, which [a]'s
+     [let] generalises and its frame does not take: it is resumed through its
+     frame. [b]'s literal holds only what its frame takes. *)
+  lower_resumes
+    ~mains:[ "main" ]
+    {|
+let a (n : int) = fun (_ : unit) =>
+  let child = Box.make (a (Int.sub n 1)) in
+  match Int.equal n 0 with
+  | true -> 0
+  | false -> yield n; yield_from (Ptr.make child.*) ()
+
+let b (n : int) = fun (_ : unit) =>
+  let mut inner = fun (_ : unit) => yield n; n in
+  let _ = inner () in
+  yield_from (&inner) ()
+
+let main _ =
+  let mut c = a 2 in
+  let mut d = b 3 in
+  let _ = d () in
+  c ()
+|};
+  [%expect
+    {|
+    (resume#0 (indirect))
+    (resume#1 ((direct resume#2)))
+    (prelude.resume_frame ((direct resume#2)))
+    (prelude.resume_frame ((direct resume#1)))
+    (prelude.resume_frame (indirect))
+    (resume#0
+     ("ptr[(unit =[int]=> int)[<coroutine at t.stag:2:18-6:54>]] * unit"))
+    (resume#1
+     ("ptr[(unit =[int]=> int)[<coroutine at t.stag:8:18-11:24>]] * unit"))
+    (resume#2 ("ptr[(unit =[int]=> int)[<coroutine at t.stag:9:18-46>]] * unit"))
+    |}]
+;;
+
+let%expect_test "literals that do not resume by type" =
+  (* [make]'s literal captures a polymorphic local, instantiated where its frame
+     is made; [sized]'s code depends on ['a], which its frame does not take. *)
+  lower_resumes
+    ~mains:[ "main" ]
+    {|
+let make (v : 'a) (k : int) =
+  let tag (y : 'b) = (y, v, k) in
+  fun (_ : unit) =>
+    yield k;
+    match tag 0 with
+    | (_, w, k2) -> (w, k2)
+
+let sized (x : 'a) =
+  fun (_ : unit) => yield (Stag.Layout.size_of (type 'a : Stag.Type.t['a])); 0
+
+let main _ =
+  let mut a = make "first" 5 in
+  let mut i = sized 1 in
+  let mut s = sized "s" in
+  let _ = a () in
+  let _ = i () in
+  s ()
+|};
+  [%expect
+    {|
+    (prelude.resume_frame (indirect))
+    (prelude.resume_frame (indirect))
+    (resume#0
+     ("ptr[(unit =[int]=> string * int)[<coroutine at t.stag:4:2-7:27>]] * unit"))
+    (resume#1 ("ptr[(unit =[int]=> int)[<coroutine at t.stag:10:2-78>]] * unit"))
+    (resume#2 ("ptr[(unit =[int]=> int)[<coroutine at t.stag:10:2-78>]] * unit"))
+    |}]
+;;
+
+let%expect_test "a frame of a sized abstract type is resumed by a direct call" =
+  lower_resumes
+    ~mains:[ "main" ]
+    {|
+module M : sig
+  type k
+  val mk : unit -> (unit =[int]=> int)[k]
+end = struct
+  let mk (_ : unit) = fun (_ : unit) => yield 1; 2
+end
+
+let main _ =
+  let mut c = M.mk () in
+  let _ = c () in
+  c ()
+|};
+  [%expect
+    {|
+    (prelude.resume_frame ((direct resume#0)))
+    (resume#0 ("ptr[(unit =[int]=> int)[<coroutine at t.stag:6:22-50>]] * unit"))
     |}]
 ;;

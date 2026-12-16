@@ -2057,7 +2057,7 @@ let reachable_ids ~rank tys =
   ids
 ;;
 
-let general_modes ~rank tys =
+let named_modes ~reached tys =
   (* The modes of functions' sides and types' mode arguments: [curry] relates
      only how local a tail call's partial application may be. *)
   let visited = Int.Hash_set.create () in
@@ -2166,8 +2166,8 @@ let general_modes ~rank tys =
   in
   (* Those a signature's bounds name are as general as its types' sides. *)
   let in_bounds =
-    List.concat_map (reached_vars ~rank tys) ~f:(function
-      | Ty _ -> []
+    List.concat_map reached ~f:(function
+      | Reached.Ty _ -> []
       | Row var ->
         List.concat_map var.bounds ~f:(fun (bound : Type.bound) ->
           row_sides bound.row @ locks bound.locks)
@@ -2182,6 +2182,12 @@ let general_modes ~rank tys =
             @ sides assign.ty))
   in
   List.concat_map tys ~f:sides @ in_bounds
+;;
+
+let general_modes ~rank tys =
+  named_modes ~reached:(reached_vars ~rank tys) tys
   |> List.filter ~f:(fun var ->
     Option.exists (Mode.Var.rank var) ~f:(fun rank' -> rank' >= rank))
 ;;
+
+let modes tys = named_modes ~reached:(free_vars tys) tys
