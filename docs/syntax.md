@@ -73,6 +73,7 @@ int    list['a]    M.t    with_x[{..'a}]        (* args postfix in brackets *)
 <int>{x : immut int; ..'r}                       (* code not assigning x *)
 (int =[string]=> bool)['k]                       (* coroutine: arg, yield, return; frame 'k *)
 (int =[string]=> bool)[_]                        (* its frame left to inference *)
+(int =[string]=> bool)[_ : Copy]                 (* in a signature: sealed, and copyable *)
 int => string                                    (* (int =[string]=> never)[_]: an unboxed closure *)
 ptr[_]    list[_ * int]    _                     (* in an annotation only: a type to infer *)
 ```
@@ -87,6 +88,13 @@ variable, `_`, or (printed only) a literal frame `<coroutine at FILE:L:C>` or a
 sealed one. A frame variable declared `'k : unsized` admits frames behind
 pointers only (as `'a : unsized` does types). A coroutine's modes are written
 on its sides as an arrow's are (`(a @ local =[y]=> r @ local)['k]`).
+
+In a signature, a `_` frame a `val` gives out is sealed: users see one frame,
+not what it holds, so they can only resume it. `[_ : Copy]` (or `[_ : Free]`)
+also lets them copy and free it (or only free it): the implementation's frame
+must then have `Copy` (`Free`) whenever what it is over (the `val`'s type
+variables) does, and is copied as it. An inferred interface writes each frame
+with the most it allows. Only a frame the `val` gives out may say so.
 
 A type argument in brackets is a type, or a row `{...}` (record-style row,
 used for row parameters). A `{...}` argument always parses as a row; given to

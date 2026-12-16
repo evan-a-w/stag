@@ -759,6 +759,33 @@ let counter =
 (* val counter : int = 7 *)
 ```
 
+A signature's `val` giving out a coroutine whose frame it writes `_` seals the
+frame: users resume it, but can't copy or free it, as they don't see what it
+holds. `[_ : Copy]` (or `[_ : Free]`) says they can, and the implementation's
+frame must then allow it, whatever the `val`'s type variables are, so long as
+they do too:
+
+```stag
+module Gen : sig
+  val count : int -> (unit =[int]=> unit)[_ : Copy]
+end = struct
+  let count (n : int) = fun (_ : unit) =>
+    let loop (i : int) = match Int.lt i n with
+      | true -> yield i
+      | false -> ()
+    in
+    loop 0
+end
+
+let forked =
+  let mut c = Gen.count 2 in
+  let mut d = copy c in
+  match c (), d () with
+  | Yield a, Yield b -> Int.add a b
+  | _ -> 0
+(* val forked : int = 0 *)
+```
+
 Resuming a coroutine that has returned raises `Coroutine_done`, and resuming
 one from inside itself `Coroutine_running`; an exception escaping one leaves it
 done. Its frame is laid out like any other type, so `Stag.Layout.size_of` gives

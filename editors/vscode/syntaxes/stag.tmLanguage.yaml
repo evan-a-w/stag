@@ -248,6 +248,11 @@ repository:
           '1': { name: entity.name.type.parameter.stag }
           '2': { name: keyword.operator.colon.stag }
           '3': { name: storage.modifier.$3.stag }
+      - match: '(?<=\[)\s*(_)\s*(:)\s*(Copy|Free){{not_ident}}(?=\s*\])'
+        captures:
+          '1': { name: variable.language.wildcard.stag }
+          '2': { name: keyword.operator.colon.stag }
+          '3': { name: entity.name.type.module.stag }
       - match: '(?<=\.\.)(''[A-Za-z]{{ident_char}}*)\s*(:)\s*(\.)?((?:[A-Z]{{ident_char}}*\.)*)([A-Z]{{ident_char}}*){{not_ident}}'
         captures:
           '1': { name: entity.name.type.parameter.stag }

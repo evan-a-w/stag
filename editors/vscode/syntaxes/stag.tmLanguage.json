@@ -515,6 +515,20 @@
           }
         },
         {
+          "match": "(?<=\\[)\\s*(_)\\s*(:)\\s*(Copy|Free)(?![A-Za-z0-9_'])(?=\\s*\\])",
+          "captures": {
+            "1": {
+              "name": "variable.language.wildcard.stag"
+            },
+            "2": {
+              "name": "keyword.operator.colon.stag"
+            },
+            "3": {
+              "name": "entity.name.type.module.stag"
+            }
+          }
+        },
+        {
           "match": "(?<=\\.\\.)('[A-Za-z][A-Za-z0-9_']*)\\s*(:)\\s*(\\.)?((?:[A-Z][A-Za-z0-9_']*\\.)*)([A-Z][A-Za-z0-9_']*)(?![A-Za-z0-9_'])",
           "captures": {
             "1": {

@@ -1862,3 +1862,57 @@ let _ =
 |};
   [%expect {| 12 |}]
 ;;
+
+let%expect_test "a frame sealed [_ : Copy] copies through its implementation" =
+  diff_source
+    {|
+module Gen : sig
+  val count : int -> (unit =[int]=> int)[_ : Copy]
+  val wrap : 'a -> (unit =[int]=> 'a)[_ : Copy]
+end = struct
+  let count (n : int) = fun (_ : unit) =>
+    let loop (i : int) =
+      match Int.lt i n with
+      | true -> yield i; i
+      | false -> n
+    in
+    let a = loop 0 in
+    let b = loop 1 in
+    Int.add a b
+  let wrap (x : 'a) = fun (_ : unit) =>
+    yield 7;
+    x
+end
+
+let step (c : ptr[_] @ local) =
+  match resume c () with
+  | Yield y -> print_endline (Core.String.concat "" ["yield "; Int.to_string y])
+  | Return r -> print_endline (Core.String.concat "" ["return "; Int.to_string r])
+
+let body = fun (_ : unit) =>
+  let x = yield_from (Gen.count 3) () in
+  let y = yield_from (Gen.wrap "s") () in
+  Int.add x (Core.String.length y)
+
+let _ =
+  let mut a = body in
+  step (&a);
+  let mut b = copy a in
+  step (&a);
+  step (&a);
+  step (&a);
+  step (&b);
+  step (&b);
+  step (&b)
+|};
+  [%expect
+    {|
+    yield 0
+    yield 1
+    yield 7
+    return 2
+    yield 1
+    yield 7
+    return 2
+    |}]
+;;

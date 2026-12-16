@@ -1167,6 +1167,23 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   witness must be closed over its own parameters. What they share is relating
   the module's values to the signature's.
 
+### Copying frames: remaining gaps
+
+- A frame sealed `[_ : Copy]` (or `[_ : Free]`) is copied through its witness,
+  the implementation's frame, which the seal is matched for on demand
+  (`Program_env.match_seal_now`) when a use needs it before the end of the
+  check. A program checked against a dependency's interfaces only (stubs, never
+  run) checks the instance by the frame's arguments and builds a placeholder
+  (`Trivial`) for it. A sealed frame without a witness at all, as a functor
+  parameter's `val`, has no `Copy`: the principled design exports the frame's
+  instances with the signature (an implicit instance over the frame's
+  arguments' instances, which the implementation provides and a functor's
+  argument supplies), which would also remove the stub placeholder.
+- A partial application of a toplevel function held across a suspension makes
+  the frame uncopyable: it is held as a closure, since its arity and whether
+  it is a `let mut` are not known when the suspension plan is made. Partial
+  applications of primitives and intrinsics hold their arguments instead.
+
 ### Incremental checkpointing: copying is not replay safety
 
 `@@ portable` controls staging, not effects. A capture-free function can
