@@ -374,6 +374,8 @@ let table_round_trips table =
       | Con _
       | Arrow _
       | Tuple _
+      | Coroutine _
+      | Frame _
       | Code _
       | Record _
       | Variant _
@@ -518,7 +520,10 @@ let captures (body : Typed.Expr.t) =
     Typed.Expr.iter_children expr ~f:(fun _ child -> walk child)
   in
   walk body;
-  let types = Runtime_eval.Lower.runtime_types (Runtime_eval.Lower.create ()) in
+  let types =
+    Runtime_eval.Lower.runtime_types
+      (Runtime_eval.Lower.create ~stamps:(Stamp_counter.create ()) ())
+  in
   Queue.to_list found
   |> List.map ~f:(fun ident ->
     let ty = (ok_exn (Typed.Ident.info ident)).ty in
@@ -955,10 +960,15 @@ let c_pack_and_repack = .<
         | Seq (a, b)
         | Index (a, b)
         | Store (a, b)
-        | At_offset (a, b) ->
+        | At_offset (a, b)
+        | Yield_from (a, b) ->
           walk a;
           walk b
+        | Coroutine { arg; body; _ } ->
+          walk_pat arg;
+          walk body
         | Fun { body; _ }
+        | Yield body
         | Quote { body; _ }
         | In_viewpoint { expr = body; _ }
         | Annotated (body, _)

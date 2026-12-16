@@ -36,6 +36,7 @@ end
 
 let instantiate_with
   ?(captured = Typed.Ident.Map.empty)
+  ?(keep_unbound = false)
   ~(binders : Binders.t)
   (ctx : Ctx.t)
   (code : Typed.Expr.t)
@@ -62,7 +63,7 @@ let instantiate_with
     | Local ident ->
       (match Hashtbl.find renames ident with
        | Some ident -> Local ident
-       | None when persistent ->
+       | None when persistent || keep_unbound ->
          Local (Option.value (Map.find captured ident) ~default:ident)
        | None ->
          raise_s
@@ -86,6 +87,7 @@ let instantiate_with
     | None ->
       (match Map.find captured ident with
        | Some ident -> ident
+       | None when keep_unbound -> ident
        | None ->
          raise_s
            [%message
@@ -183,6 +185,12 @@ let instantiate_with
         | Fun fun_ ->
           let args = Nonempty_list.map fun_.args ~f:fresh in
           Fun { fun_ with args; annots = rename_annots fun_.annots }
+        | Coroutine coroutine ->
+          Coroutine
+            { coroutine with
+              arg = pattern ~depth coroutine.arg
+            ; reached = List.map coroutine.reached ~f:rename_local_ident
+            }
         | Match { scrutinee; cases; exception_cases } ->
           let rename = List.map ~f:(fun (p, body) -> pattern ~depth p, body) in
           Match
@@ -225,6 +233,18 @@ let instantiate_with
 ;;
 
 let instantiate ctx code = instantiate_with ~binders:Copied ctx code
+
+let refresh stamps expr =
+  instantiate_with
+    ~keep_unbound:true
+    ~binders:Copied
+    { stamps; budget = Budget.create Limits.unlimited }
+    expr
+    ~code_viewpoint:(Module_path.program [])
+    ~splice_viewpoint:(Module_path.program [])
+    ~entry:(fun _ -> None)
+  |> Or_error.ok_exn
+;;
 
 (* [code], spliced at [level] with [subs]. *)
 let splice_code
@@ -275,7 +295,12 @@ let splice_code
               ( Typed.Ident.fresh
                   ctx.stamps
                   name
-                  ~info:{ Typed.Ident_info.ty = sub.ty; level; mode = None }
+                  ~info:
+                    { Typed.Ident_info.ty = sub.ty
+                    ; level
+                    ; mode = None
+                    ; polymorphic = false
+                    }
               , sub ) ))
     in
     let entries =
@@ -311,6 +336,7 @@ let splice_code
             ; result_annot = None
             ; mode = None
             ; generalized = false
+            ; yielding = false
             ; body = sub
             ; in_
             }

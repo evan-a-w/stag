@@ -71,6 +71,24 @@ and ty =
       { param : implicit_sig
       ; body : ty
       }
+  | TCoroutine of
+      { arg : ty
+      ; yield : ty
+      ; ret : ty
+      ; frame : ty
+      ; modes : Coroutine_modes.t
+      }
+  (** [(arg =[yield]=> ret)[frame]], an unboxed coroutine: the value is its
+      frame. Sized iff [frame] is. [a => b] is [ret = never]. *)
+  | TFrame of
+      { id : Frame_id.t
+      ; args : ty list
+      }
+  (** A nominal frame type, distinct from every other [id]'s. [args] (invariant)
+      are its instantiation: of a literal, its argument, yield and return types,
+      its captures' types, then a tuple of the variables of what it holds that
+      those do not mention; of a sealed frame, the type variables of its [val]'s
+      type. *)
 
 and implicit_with_type =
   { module_path : string list
@@ -239,6 +257,7 @@ and type_mismatch_reason =
   | Structural_mismatch
   | Modes of Mode.Error.t
   | Unknown_variances of Canonical_name.t * Mode.Error.t
+  | Distinct_coroutine_frames of Frame_id.t * Frame_id.t
 
 and row_mismatch_reason =
   | Missing_label of string
@@ -371,6 +390,21 @@ val bool : ty
 val string : ty
 val char : ty
 val unit : ty
+
+(** The prelude's uninhabited [never]: what an unboxed closure [a => b] returns. *)
+val never : ty
+
+val is_never : ty -> bool
+
+(** [ty], a [TCoroutine] or [TFrame], with its types mapped by [f] (a
+    coroutine's modes by [modes], a frame's id by [frame_id]): [ty] itself
+    (physically) if none changes; any other [ty] unchanged. *)
+val map_coroutine_children
+  :  ?modes:(Coroutine_modes.t -> Coroutine_modes.t)
+  -> ?frame_id:(Frame_id.t -> Frame_id.t)
+  -> ty
+  -> f:(ty -> ty)
+  -> ty
 
 (** The extensible type of exceptions, declared by [exception]. *)
 val exn : ty
@@ -639,6 +673,16 @@ val rewrite_cons
         -> [ `Unchanged | `Replace of ty | `Expand of Canonical_name.t * ty ])
   -> ty
 
+(** As [rewrite_cons], replacing each frame [TFrame { id; args }] with
+    [needs_rewrite id] by [rewrite_frame id args'], [args'] its arguments
+    rewritten. *)
+val rewrite_frames
+  :  ty
+  -> id:(unit -> Id.t)
+  -> needs_rewrite:(Frame_id.t -> bool)
+  -> rewrite_frame:(Frame_id.t -> ty list -> ty)
+  -> ty
+
 (** Visits the variables that are not [Link]s, stopping at the first error.
     [guarded] is whether the occurrence is within a [TRecord] or [TVariant] of
     the type iterated over. An occurrence may be visited more than once, but
@@ -679,6 +723,9 @@ end
 
 val iter_ty : 'e Iter.t @ local -> ty -> (unit, 'e) Result.t
 val iter_row : 'e Iter.t @ local -> row -> (unit, 'e) Result.t
+
+(** The type variables of [ty], each once, in order of first occurrence. *)
+val ty_vars : ty -> (ty, Nothing.t) Var.t list
 
 (** Whether [ty] reaches an [Unbound] (weak) type, row or presence variable.
     Whether a context's entry is assigned is not a type: it is not looked at. *)

@@ -6,7 +6,9 @@ let%expect_test "only the check owning a binder gives it info and mode, once \
   let stamps = Stamp_counter.create () in
   let owner = Typed.Ident.Owner.create () in
   let other = Typed.Ident.Owner.create () in
-  let info : Typed.Ident_info.t = { ty = Type.int; level = 0; mode = None } in
+  let info : Typed.Ident_info.t =
+    { ty = Type.int; level = 0; mode = None; polymorphic = false }
+  in
   let mode = Mode.Var.create (Mode.Id_source.create ()) ~rank:0 in
   let try_ what f =
     print_s

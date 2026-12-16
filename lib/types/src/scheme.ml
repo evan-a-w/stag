@@ -393,10 +393,10 @@ module Reached = struct
     | Presence of Presence_var.t
 end
 
-let reached_vars ~rank tys =
+let collect_vars ~above tys =
   let vars = Queue.create () in
   iter_generalizable
-    ~rank:(rank - 1)
+    ~rank:above
     tys
     { ty = (fun var -> Queue.enqueue vars (Reached.Ty var))
     ; row = (fun var -> Queue.enqueue vars (Reached.Row var))
@@ -405,6 +405,9 @@ let reached_vars ~rank tys =
     };
   Queue.to_list vars
 ;;
+
+let reached_vars ~rank tys = collect_vars ~above:(rank - 1) tys
+let free_vars tys = collect_vars ~above:Int.min_value tys
 
 let fix_joins_into fresh ~rank tys errors =
   iter_generalizable
@@ -1043,6 +1046,19 @@ let iter_used_vars
        | Ok () -> ()
        | Error (_ : Nothing.t) -> .)
     | TTuple tys -> List.iter tys ~f:(iter_ty ~bound_ty ~bound_row ~bound_mode)
+    | TCoroutine { arg; yield; ret; frame; modes } ->
+      List.iter
+        [ arg; yield; ret; frame ]
+        ~f:(iter_ty ~bound_ty ~bound_row ~bound_mode);
+      (match
+         Coroutine_modes.iter_result modes ~f:(fun v ->
+           if not (Set.mem bound_mode (Mode.Var.id v)) then mode v;
+           Ok ())
+       with
+       | Ok () -> ()
+       | Error (_ : Nothing.t) -> .)
+    | TFrame { id = _; args } ->
+      List.iter args ~f:(iter_ty ~bound_ty ~bound_row ~bound_mode)
     | TCode { inner; context; mode = m } ->
       iter_ty ~bound_ty ~bound_row ~bound_mode inner;
       iter_row ~bound_ty ~bound_row ~bound_mode context;
@@ -1273,7 +1289,9 @@ let drop_trivial_equalities
     | TRecord _
     | TVariant _
     | TPackage _
-    | TImplicit _ -> None
+    | TImplicit _
+    | TCoroutine _
+    | TFrame _ -> None
   in
   let candidates : Type.presence_bound -> _ = function
     | If_present (ty1, ty2) -> List.filter_opt [ free ty1; free ty2 ]
@@ -1399,7 +1417,9 @@ let drop_witnessed_row_bounds
           | TRecord _
           | TVariant _
           | TPackage _
-          | TImplicit _ -> ()
+          | TImplicit _
+          | TCoroutine _
+          | TFrame _ -> ()
         in
         side ty1 ty2;
         side ty2 ty1
@@ -2063,6 +2083,12 @@ let general_modes ~rank tys =
         | AMode (Var var) -> [ var ]
         | AMode (Fixed _) -> [])
     | TTuple tys -> List.concat_map tys ~f:sides
+    | TCoroutine { arg; yield; ret; frame; modes } ->
+      List.filter_map
+        [ modes.arg; modes.yield; modes.ret ]
+        ~f:Arrow_modes.Side.var
+      @ List.concat_map [ arg; yield; ret; frame ] ~f:sides
+    | TFrame { id = _; args } -> List.concat_map args ~f:sides
     | TCode { inner; context; mode } ->
       Option.to_list (Arrow_modes.Side.var mode)
       @ sides inner

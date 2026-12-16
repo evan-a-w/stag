@@ -283,6 +283,8 @@ module Intrinsic_info : sig
     | Static_buf of Static_buf_site.t
     | Cell of Mono_type.Mono_ty.t
     (** Concrete element type for first-class [Ptr_make]/[Box_make]. *)
+    | Size_of of int
+    (** Folded byte size [Layout.bytes] for [Stag.Layout.size_of]. *)
   [@@deriving sexp_of, compare, equal, hash]
 end
 
@@ -616,6 +618,15 @@ module Expr : sig
             to zero immediately after exiting the region. *)
         }
     | Exclave of t
+    | Machine of
+        { entry : t
+        ; blocks : t array
+        }
+    (** A coroutine's resume: runs [entry], then each block a [Goto] names, in
+        turn, until one ends without a [Goto]: its value is the last one's. *)
+    | Goto of int
+    (** Only in tail position of [Machine]'s [entry] or a block, outside any
+        [Match]'s scrutinee: continues at that block. *)
     | Match of
         { scrutinee : t
         ; scrutinee_slot : Slot.t
@@ -777,6 +788,12 @@ module Expr : sig
     }
   [@@deriving sexp_of]
 end
+
+(** A [Machine], checked: each [Goto] is in tail position of [entry] or a block
+    (not in a [Region], an [Exclave], a [Match]'s scrutinee or a non-final part
+    of anything), and names one of [blocks]. A nested [Machine] is checked when
+    it is made. *)
+val machine : entry:Expr.t -> blocks:Expr.t array -> Expr.t Or_error.t
 
 module Match_case : sig
   type t = Expr.match_case =

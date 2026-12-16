@@ -44,6 +44,7 @@ let check callbacks fresh (scope : Scope.t) ~loc ~param ~arg_name resolved =
            let params, result =
              Implicit_resolve.instantiate_types
                fresh
+               ~type_env:scope.program.type_env
                ~rank:scope.rank
                entry.type_params
                entry.implicit_params

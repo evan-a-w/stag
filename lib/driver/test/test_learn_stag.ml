@@ -792,7 +792,63 @@ let%expect_test "learn_stag.md" =
     665 | let bad = copy p
                     ^^^^
     Error: No implicit `Copy` for ptr[int]: raw `ptr[...]` has no automatic `Copy` (use `Shared.t`, `Owned.t`, `{Ptr.Shallow.Copy}`, or `{Ptr.Deep.Copy}`)
-    === learn_stag.md:671
+    === learn_stag.md:679
+    module Doc : sig
+      val count : int -> (unit =[int]=> string)[<coroutine at doc.stag:680:25-686:8>]
+      val drain : ptr[(unit =[int]=> string)['a]] @ local -> int
+      val total : int
+    end
+    Doc.count = <fun>
+    Doc.drain = <fun>
+    Doc.total = 6
+    -- output
+    done
+    === learn_stag.md:708
+    module Doc : sig
+      val summer : (int =[int]=> int)[<coroutine at doc.stag:709:13-716:12>]
+      val fed : int
+    end
+    Doc.summer = <coroutine>
+    Doc.fed = 6
+    === learn_stag.md:735
+    module Doc : sig
+      val pair : (unit =[int]=> int)[<coroutine at doc.stag:736:11-48>]
+      val both : (unit =[int]=> int)[<coroutine at doc.stag:738:11-741:13>]
+      val firsts : int * int * int
+      val counter : int
+    end
+    Doc.pair = <coroutine>
+    Doc.both = <coroutine>
+    Doc.firsts = (1, 2, 2)
+    Doc.counter = 7
+    === learn_stag.md:770
+    module Doc : sig
+      type fuse['a, 'b] = { a : 'a; b : 'b; in_second : bool }
+      implicit module Fuse ['a, 'b] {A : Coroutine with type t = 'a} {B : Coroutine with type t = 'b with type arg = A.arg with type yield = A.yield} : Coroutine with type t = fuse['a, 'b] with type arg = A.arg with type yield = A.yield with type ret = B.ret
+      val one : (unit =[int]=> string)[<coroutine at doc.stag:798:10-42>]
+      val two : (unit =[int]=> string)[<coroutine at doc.stag:799:10-42>]
+      val fused : int * int * string
+    end
+    Doc.one = <coroutine>
+    Doc.two = <coroutine>
+    Doc.fused = (1, 2, "two")
+    === learn_stag.md:815
+    module Doc : sig
+      module type Dyn_co = sig
+        type k : unsized
+        val mut co : (unit =[int]=> int)[k]
+        val frame_bytes : int
+      end
+      val size_behind : ptr['a] @ local -> int
+      val dyn : int -> (module Dyn_co)
+      val run_dyn : (module Dyn_co) -> int
+      val dyn_total : int
+    end
+    Doc.size_behind = <fun>
+    Doc.dyn = <fun>
+    Doc.run_dyn = <fun>
+    Doc.dyn_total = 45
+    === learn_stag.md:844
     module Doc : sig
       val one : <int>{..'a}
       val plus_x : <int>{x : int; ..'a}
@@ -829,7 +885,7 @@ let%expect_test "learn_stag.md" =
     Doc.twenty_seven = 27
     -- output
     compiling
-    === learn_stag.md:719
+    === learn_stag.md:892
     module Doc : sig
       val n : int
       val uses_n : <int>{..'a}
@@ -854,22 +910,22 @@ let%expect_test "learn_stag.md" =
     Doc.incr = <code>
     Doc.twice_incr = <fun>
     Doc.two = 2
-    === learn_stag.md:751
-    File "doc.stag", line 752, characters 20-21:
-    752 | let argument x = .< x >.
+    === learn_stag.md:924
+    File "doc.stag", line 925, characters 20-21:
+    925 | let argument x = .< x >.
                               ^
     Error: The quote can't embed x, as it may not be portable. Bind it as (x @ portable) to embed it, or write [forget x in ...] to make x a free variable of the quote
-    === learn_stag.md:758
-    File "doc.stag", line 759, characters 52-53:
-    759 | let shadowed x = let y = 1 in forget y in Int.add x y
+    === learn_stag.md:931
+    File "doc.stag", line 932, characters 52-53:
+    932 | let shadowed x = let y = 1 in forget y in Int.add x y
                                                               ^
     Error: y is not in scope here: it was forgotten by [forget y in ...]
-    === learn_stag.md:766
-    File "doc.stag", line 768, characters 31-38:
-    768 | let at_compile_time = .~(match counter with 0 -> .< "zero" >. | _ -> .< "more" >.)
+    === learn_stag.md:939
+    File "doc.stag", line 941, characters 31-38:
+    941 | let at_compile_time = .~(match counter with 0 -> .< "zero" >. | _ -> .< "more" >.)
                                          ^^^^^^^
     Error: The mutable toplevel Doc.counter is used at compile time: mutable toplevels exist only at runtime
-    === learn_stag.md:778
+    === learn_stag.md:951
     module Doc : sig
       type color = Red | Green | Blue of int
       val t : Stag.Type.t[color]
@@ -898,7 +954,7 @@ let%expect_test "learn_stag.md" =
     Doc.make_answer = <fun>
     Doc.Answer.answer = 42
     Doc.answer = 42
-    === learn_stag.md:813
+    === learn_stag.md:986
     module Doc : sig
       type fruit = Apple | Pear
       implicit module Sexp_fruit : Core.Sexp.Sexp with type t = fruit
@@ -961,19 +1017,19 @@ let%expect_test "learn_stag.md" =
     Doc.add_opts = <fun>
     Doc.added = Some 5
     Doc.missing = None
-    === learn_stag.md:907
+    === learn_stag.md:1080
     module Doc : sig
       val sum_pair : ptr[int * int] @ local read_only -> int
       val ro_sum : int
     end
     Doc.sum_pair = <fun>
     Doc.ro_sum = 9
-    === learn_stag.md:914
-    File "doc.stag", line 915, characters 43-46:
-    915 | let try_write (p : ptr[int] @ read_only) = p.* <- 1
-                                                     ^^^
-    Error: This is read_only, because it is annotated read_only (at doc.stag:915:30-39), then p is passed to the function (at doc.stag:915:43-51), then p is used (at doc.stag:915:43-44), then it is read from a pointer's cell, which may hold it (at doc.stag:915:43-46), then it is dereferenced (at doc.stag:915:43-46), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at doc.stag:915:43-46)
-    === learn_stag.md:919
+    === learn_stag.md:1087
+    File "doc.stag", line 1088, characters 43-46:
+    1088 | let try_write (p : ptr[int] @ read_only) = p.* <- 1
+                                                      ^^^
+    Error: This is read_only, because it is annotated read_only (at doc.stag:1088:30-39), then p is passed to the function (at doc.stag:1088:43-51), then p is used (at doc.stag:1088:43-44), then it is read from a pointer's cell, which may hold it (at doc.stag:1088:43-46), then it is dereferenced (at doc.stag:1088:43-46), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at doc.stag:1088:43-46)
+    === learn_stag.md:1092
     module Doc : sig
       val sum3 : int -> int -> int -> int
       val s : int
@@ -994,22 +1050,22 @@ let%expect_test "learn_stag.md" =
     Doc.make_local = <fun>
     Doc.used = 5
     Doc.second = <fun>
-    === learn_stag.md:958
-    File "doc.stag", line 960, characters 13-32:
-    960 | let leak x = stack_ (Ptr.make x)
-                       ^^^^^^^^^^^^^^^^^^^
-    Error: This is local, because it is allocated by [stack_] (at doc.stag:960:13-32), then it is part of the value (at doc.stag:960:13-32), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at doc.stag:960:13-32)
-    === learn_stag.md:972
-    File "doc.stag", line 976, characters 8-12:
-    976 | let s = keep "s"
-                  ^^^^
-    Error: This type has pointers, because its type turned out to be string, which has pointers (at doc.stag:976:13-16), but must be pointer-free, because it is annotated 'a : pointer_free (at doc.stag:975:11-56)
-    === learn_stag.md:980
-    File "doc.stag", line 984, characters 41-44:
-    984 | let f x = let p = stack_ (Ptr.make x) in g p
-                                                   ^^^
-    Error: This is local, because it is allocated by [stack_] (at doc.stag:984:18-37), then it is part of the value (at doc.stag:984:18-37), then p is used (at doc.stag:984:43-44), but must be at most regional, because it is passed in a tail call, after the current region has ended (mark the call [@nontail]) (at doc.stag:984:43-44)
-    === learn_stag.md:988
+    === learn_stag.md:1131
+    File "doc.stag", line 1133, characters 13-32:
+    1133 | let leak x = stack_ (Ptr.make x)
+                        ^^^^^^^^^^^^^^^^^^^
+    Error: This is local, because it is allocated by [stack_] (at doc.stag:1133:13-32), then it is part of the value (at doc.stag:1133:13-32), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at doc.stag:1133:13-32)
+    === learn_stag.md:1145
+    File "doc.stag", line 1149, characters 8-12:
+    1149 | let s = keep "s"
+                   ^^^^
+    Error: This type has pointers, because its type turned out to be string, which has pointers (at doc.stag:1149:13-16), but must be pointer-free, because it is annotated 'a : pointer_free (at doc.stag:1148:11-56)
+    === learn_stag.md:1153
+    File "doc.stag", line 1157, characters 41-44:
+    1157 | let f x = let p = stack_ (Ptr.make x) in g p
+                                                    ^^^
+    Error: This is local, because it is allocated by [stack_] (at doc.stag:1157:18-37), then it is part of the value (at doc.stag:1157:18-37), then p is used (at doc.stag:1157:43-44), but must be at most regional, because it is passed in a tail call, after the current region has ended (mark the call [@nontail]) (at doc.stag:1157:43-44)
+    === learn_stag.md:1161
     module Doc : sig
       val g : ptr[int] @ local -> int
       val f : int -> int
@@ -1018,19 +1074,19 @@ let%expect_test "learn_stag.md" =
     Doc.g = <fun>
     Doc.f = <fun>
     Doc.seven = 7
-    === learn_stag.md:999
-    File "doc.stag", line 1001, characters 21-36:
-    1001 | let wrap (x : int) = Box.make (lb x)
+    === learn_stag.md:1172
+    File "doc.stag", line 1174, characters 21-36:
+    1174 | let wrap (x : int) = Box.make (lb x)
                                 ^^^^^^^^^^^^^^^
-    Error: This is local, because it is allocated by [stack_] (at doc.stag:1000:28-47), then it is part of the value (at doc.stag:1000:28-47), then the function returns it (at doc.stag:1000:19-47), then the function returns it (at doc.stag:1001:30-36), then it is passed to a function (at doc.stag:1001:21-36), then Box.make holds it, then the function returns it (at doc.stag:1001:21-36), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at doc.stag:1001:21-36)
-    === learn_stag.md:1006
+    Error: This is local, because it is allocated by [stack_] (at doc.stag:1173:28-47), then it is part of the value (at doc.stag:1173:28-47), then the function returns it (at doc.stag:1173:19-47), then the function returns it (at doc.stag:1174:30-36), then it is passed to a function (at doc.stag:1174:21-36), then Box.make holds it, then the function returns it (at doc.stag:1174:21-36), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at doc.stag:1174:21-36)
+    === learn_stag.md:1179
     module Doc : sig
       val lb : int -> box[int] @ local
       val wrap : int -> box[box[int]] @ local
     end
     Doc.lb = <fun>
     Doc.wrap = <fun>
-    === learn_stag.md:1020
+    === learn_stag.md:1193
     module Doc : sig
       val mk : int @ _ -> box[int] @ 'm0 with gc <= 'm0
       val unbox : box[int] @ _ -> int @ _
@@ -1041,7 +1097,7 @@ let%expect_test "learn_stag.md" =
     Doc.unbox = <fun>
     Doc.kept = Box.make 1
     Doc.temp = <fun>
-    === learn_stag.md:1032
+    === learn_stag.md:1205
     module Doc : sig
       val mk : int -> box[int]
       val unbox : box[int] -> int
@@ -1050,16 +1106,16 @@ let%expect_test "learn_stag.md" =
     Doc.mk = <fun>
     Doc.unbox = <fun>
     Doc.total = 3
-    === learn_stag.md:1039
-    File "doc.stag", line 1041, characters 23-58:
-    1041 | let leaks (u : unit) = region_ (let b @ local = mk 1 in b)
+    === learn_stag.md:1212
+    File "doc.stag", line 1214, characters 23-58:
+    1214 | let leaks (u : unit) = region_ (let b @ local = mk 1 in b)
                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: This is local, because it is annotated local (at doc.stag:1041:40-45), then b is used (at doc.stag:1041:56-57), then the [region_] returns it (at doc.stag:1041:31-58), then the [region_] gives it (at doc.stag:1041:23-58), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at doc.stag:1041:23-58)
-    File "doc.stag", line 1041, characters 31-58:
-    1041 | let leaks (u : unit) = region_ (let b @ local = mk 1 in b)
+    Error: This is local, because it is annotated local (at doc.stag:1214:40-45), then b is used (at doc.stag:1214:56-57), then the [region_] returns it (at doc.stag:1214:31-58), then the [region_] gives it (at doc.stag:1214:23-58), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at doc.stag:1214:23-58)
+    File "doc.stag", line 1214, characters 31-58:
+    1214 | let leaks (u : unit) = region_ (let b @ local = mk 1 in b)
                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: This is local, because it is annotated local (at doc.stag:1041:40-45), then b is used (at doc.stag:1041:56-57), but must be at most regional, because the [region_] returns it, ending its region (return it with [exclave_] instead) (at doc.stag:1041:31-58)
-    === learn_stag.md:1053
+    Error: This is local, because it is annotated local (at doc.stag:1214:40-45), then b is used (at doc.stag:1214:56-57), but must be at most regional, because the [region_] returns it, ending its region (return it with [exclave_] instead) (at doc.stag:1214:31-58)
+    === learn_stag.md:1226
     module Doc : sig
       val embed : 'a @ portable -> <'a>{..'b}
       val first : int * int @ local -> int
@@ -1078,34 +1134,34 @@ let%expect_test "learn_stag.md" =
     Doc.first_len = <fun>
     Doc.capped = <fun>
     Doc.ok = 1
-    === learn_stag.md:1083
-    File "doc.stag", line 1085, characters 22-42:
-    1085 | let use (x @ local) = apply (fun y -> 0) x
+    === learn_stag.md:1256
+    File "doc.stag", line 1258, characters 22-42:
+    1258 | let use (x @ local) = apply (fun y -> 0) x
                                  ^^^^^^^^^^^^^^^^^^^^
-    Error: This is regional, because it is annotated local (at doc.stag:1085:13-18), then x is passed to the function (at doc.stag:1085:22-42), then x is used (at doc.stag:1085:41-42), then its type turned out to be string, which has pointers, then it is passed to a function (at doc.stag:1085:22-42), but must be at most global, because its type is written without a mode (at doc.stag:1084:15-21), then it is passed to a function (at doc.stag:1084:34-37), then x is used (at doc.stag:1084:36-37), then x is passed to the function (at doc.stag:1084:34-37)
-    === learn_stag.md:1089
+    Error: This is regional, because it is annotated local (at doc.stag:1258:13-18), then x is passed to the function (at doc.stag:1258:22-42), then x is used (at doc.stag:1258:41-42), then its type turned out to be string, which has pointers, then it is passed to a function (at doc.stag:1258:22-42), but must be at most global, because its type is written without a mode (at doc.stag:1257:15-21), then it is passed to a function (at doc.stag:1257:34-37), then x is used (at doc.stag:1257:36-37), then x is passed to the function (at doc.stag:1257:34-37)
+    === learn_stag.md:1262
     module Doc : sig
       val apply : (string -> int) -> string -> int
       val use : string @ local -> int
     end
     Doc.apply = <fun>
     Doc.use = <fun>
-    === learn_stag.md:1094
-    File "doc.stag", line 1096, characters 10-34:
-    1096 | let bad = capped (Int.to_string 3)
+    === learn_stag.md:1267
+    File "doc.stag", line 1269, characters 10-34:
+    1269 | let bad = capped (Int.to_string 3)
                      ^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at doc.stag:1096:17-34), then it is passed to a function (at doc.stag:1096:10-34), but must be at most portable, because it is annotated 'n <= portable (at doc.stag:1095:37-51), then the function returns it (at doc.stag:1095:63-64), then x is used (at doc.stag:1095:63-64), then x is passed to the function (at doc.stag:1095:54-64)
-    === learn_stag.md:1100
-    File "doc.stag", line 1107, characters 20-25:
-    1107 | let bad = cell.* <- exact
+    Error: This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at doc.stag:1269:17-34), then it is passed to a function (at doc.stag:1269:10-34), but must be at most portable, because it is annotated 'n <= portable (at doc.stag:1268:37-51), then the function returns it (at doc.stag:1268:63-64), then x is used (at doc.stag:1268:63-64), then x is passed to the function (at doc.stag:1268:54-64)
+    === learn_stag.md:1273
+    File "doc.stag", line 1280, characters 20-25:
+    1280 | let bad = cell.* <- exact
                                ^^^^^
-    Error: This is external, because it is annotated external (at doc.stag:1104:12-20), then Doc.exact is used (at doc.stag:1107:20-25), then it is stored into a cell, which holds only what fits its modality (at doc.stag:1107:20-25), but must be at most gc, because Doc.cell is not generalized, so what its cells hold is fixed by its definition (nonportable gc by default)
-    === learn_stag.md:1111
-    File "doc.stag", line 1113, characters 34-60:
-    1113 | let store (p : ptr[ptr[int]]) x = p.* <- stack_ (Ptr.make x)
+    Error: This is external, because it is annotated external (at doc.stag:1277:12-20), then Doc.exact is used (at doc.stag:1280:20-25), then it is stored into a cell, which holds only what fits its modality (at doc.stag:1280:20-25), but must be at most gc, because Doc.cell is not generalized, so what its cells hold is fixed by its definition (nonportable gc by default)
+    === learn_stag.md:1284
+    File "doc.stag", line 1286, characters 34-60:
+    1286 | let store (p : ptr[ptr[int]]) x = p.* <- stack_ (Ptr.make x)
                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: This is local, because it is allocated by [stack_] (at doc.stag:1113:41-60), then it is part of the value (at doc.stag:1113:41-60), but must be at most global, because it is stored through a pointer, which may outlive any region (at doc.stag:1113:41-60)
-    === learn_stag.md:1124
+    Error: This is local, because it is allocated by [stack_] (at doc.stag:1286:41-60), then it is part of the value (at doc.stag:1286:41-60), but must be at most global, because it is stored through a pointer, which may outlive any region (at doc.stag:1286:41-60)
+    === learn_stag.md:1297
     module Doc : sig
       type boxed = { inner : ptr[int] @@ global; other : ptr[int] }
       val get_inner : boxed @ local -> ptr[int]
@@ -1115,12 +1171,12 @@ let%expect_test "learn_stag.md" =
     Doc.get_inner = <fun>
     Doc.cell = Ptr.make "s"
     Doc.put = <fun>
-    === learn_stag.md:1134
-    File "doc.stag", line 1136, characters 35-36:
-    1136 | let put (s @ external) = cell.* <- s
+    === learn_stag.md:1307
+    File "doc.stag", line 1309, characters 35-36:
+    1309 | let put (s @ external) = cell.* <- s
                                               ^
-    Error: This is external, because it is annotated external (at doc.stag:1136:13-21), then s is passed to the function (at doc.stag:1136:25-36), then s is used (at doc.stag:1136:35-36), then its type turned out to be string, which has pointers, then it is stored into a cell, which holds only what fits its modality (at doc.stag:1136:35-36), but must be at most gc, because Doc.cell is not generalized, so what its cells hold is fixed by its definition (nonportable gc by default)
-    === learn_stag.md:1143
+    Error: This is external, because it is annotated external (at doc.stag:1309:13-21), then s is passed to the function (at doc.stag:1309:25-36), then s is used (at doc.stag:1309:35-36), then its type turned out to be string, which has pointers, then it is stored into a cell, which holds only what fits its modality (at doc.stag:1309:35-36), but must be at most gc, because Doc.cell is not generalized, so what its cells hold is fixed by its definition (nonportable gc by default)
+    === learn_stag.md:1316
     module Doc : sig
       type cell['a, 'm0 : mode] = { value : 'a @@ 'm0 }
       val gc_cell : cell[string, gc]
@@ -1131,7 +1187,7 @@ let%expect_test "learn_stag.md" =
     Doc.gc_cell = {Doc.value = "x"}
     Doc.read_cell = <fun>
     Doc.by_length = {Doc.cmp = <fun>}
-    === learn_stag.md:1166
+    === learn_stag.md:1339
     module Doc : sig
       val apply : (string -> int) -> int
       val local_ok : int
@@ -1143,18 +1199,18 @@ let%expect_test "learn_stag.md" =
     Doc.local_ok = 1
     Doc.fs = Cons (Box.make (<fun>, Nil))
     Doc.widen = <fun>
-    === learn_stag.md:1175
-    File "doc.stag", line 1177, characters 45-51:
-    1177 | let bad = apply (fun (s : string) -> let g @ global = s in String.length g)
+    === learn_stag.md:1348
+    File "doc.stag", line 1350, characters 45-51:
+    1350 | let bad = apply (fun (s : string) -> let g @ global = s in String.length g)
                                                         ^^^^^^
-    Error: This is regional, because it is annotated local (at doc.stag:1176:24-29), then s is passed to the function (at doc.stag:1177:16-75), then s is used (at doc.stag:1177:54-55), then it is bound by an annotated let (at doc.stag:1177:45-51), but must be at most global, because it is annotated global (at doc.stag:1177:45-51)
-    === learn_stag.md:1181
-    File "doc.stag", line 1184, characters 16-17:
-    1184 | let bad = widen p
+    Error: This is regional, because it is annotated local (at doc.stag:1349:24-29), then s is passed to the function (at doc.stag:1350:16-75), then s is used (at doc.stag:1350:54-55), then it is bound by an annotated let (at doc.stag:1350:45-51), but must be at most global, because it is annotated global (at doc.stag:1350:45-51)
+    === learn_stag.md:1354
+    File "doc.stag", line 1357, characters 16-17:
+    1357 | let bad = widen p
                            ^
     Error: This expression has type ptr[string] but an expression was expected of type ptr[string @@ external]
     Their modes differ: The modes external and gc must be equal, because the types are unified
-    === learn_stag.md:1200
+    === learn_stag.md:1373
     module Doc : sig
       val id : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
       type r = { x : string @@ gc; y : string }
@@ -1170,7 +1226,7 @@ let%expect_test "learn_stag.md" =
     Doc.mk = <fun>
     Doc.same = <fun>
     Doc.static_if = <fun>
-    === learn_stag.md:1229
+    === learn_stag.md:1402
     module Doc : sig
       module Modes_sig : sig
         val map_global : ('a -> 'b) -> list['a] -> list['b]
@@ -1189,7 +1245,7 @@ let%expect_test "learn_stag.md" =
     Doc.mapped_s = "(2 3 4)"
     Doc.picked = 9
     Doc.chars = "aaa"
-    === learn_stag.md:1269
+    === learn_stag.md:1442
     module Doc : sig
       val m : Core.Map.t[int, string, portable]
       val wide : Core.Map.t[int, string, external]
@@ -1210,13 +1266,13 @@ let%expect_test "learn_stag.md" =
     Doc.static_keywords = Core.Map.Node (Box.make {Core.Map.left = Core.Map.Node (Box.make {Core.Map.left = Core.Map.Empty; key = "in"; value = 2; right = Core.Map.Empty; height = 1}); key = "let"; value = 1; right = Core.Map.Empty; height = 2})
     Doc.cache = {Core.Lru.capacity = 2; compare = <fun>; index = Ptr.make (Core.Map.Node (Box.make {Core.Map.left = Core.Map.Empty; key = 2; value = Ptr.make {Core.Lru.key = 2; value = "b"; prev = Core.Lru.Entry (Ptr.make {Core.Lru.key = 3; value = "c"; prev = Core.Lru.Nil; next = Core.Lru.Entry <cycle>}); next = C...
     Doc.used = None
-    === learn_stag.md:1292
-    File "doc.stag", line 1294, characters 54-59:
-    1294 | let as_external : Core.Lru.t[int, string, external] = cache
+    === learn_stag.md:1465
+    File "doc.stag", line 1467, characters 54-59:
+    1467 | let as_external : Core.Lru.t[int, string, external] = cache
                                                                  ^^^^^
     Error: This expression has type Core.Lru.t[int, string, gc] but an expression was expected of type Core.Lru.t[int, string, external]
     Their modes differ: The modes external and gc must be equal, because the types are unified
-    === learn_stag.md:1309
+    === learn_stag.md:1482
     module Doc : sig
       val args : list[string]
       val missing : string
@@ -1229,16 +1285,16 @@ let%expect_test "learn_stag.md" =
     Doc.echo_then_exit = <fun>
     Doc.copy = <fun>
     Doc.warn = <fun>
-    === learn_stag.md:1334
-    File "doc.stag", line 1335, characters 8-44:
-    1335 | let x = .~(write_file "out.txt" ""; .< 1 >.)
+    === learn_stag.md:1507
+    File "doc.stag", line 1508, characters 8-44:
+    1508 | let x = .~(write_file "out.txt" ""; .< 1 >.)
                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     Error: This toplevel splice failed at compile time: write_file can't be called at compile time
-    File "doc.stag", line 1335, characters 11-34:
-    1335 | let x = .~(write_file "out.txt" ""; .< 1 >.)
+    File "doc.stag", line 1508, characters 11-34:
+    1508 | let x = .~(write_file "out.txt" ""; .< 1 >.)
                       ^^^^^^^^^^^^^^^^^^^^^^^
     Note: The error was raised here
-    === learn_stag.md:1348
+    === learn_stag.md:1521
     module Doc : sig
       val labs : int -> int
       val a : int
@@ -1253,9 +1309,9 @@ let%expect_test "learn_stag.md" =
     Doc.n = 5
     Doc.toupper = <fun>
     Doc.upper = 'A'
-    === learn_stag.md:1359
-    File "doc.stag", line 1360, characters 18-34:
-    1360 | external getenv : string -> string = "getenv"
+    === learn_stag.md:1532
+    File "doc.stag", line 1533, characters 18-34:
+    1533 | external getenv : string -> string = "getenv"
                              ^^^^^^^^^^^^^^^^
     Error: The external getenv has no C signature: string would be returned by C as a pointer, which is not supported yet
     |}]

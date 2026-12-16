@@ -299,6 +299,7 @@ module Intrinsic_info = struct
         }
     | Static_buf of Static_buf_site.t
     | Cell of Mono_type.Mono_ty.t
+    | Size_of of int
   [@@deriving sexp_of, compare, equal, hash]
 end
 
@@ -619,6 +620,11 @@ module Expr = struct
         ; clear_words : int * int
         }
     | Exclave of t
+    | Machine of
+        { entry : t
+        ; blocks : t array
+        }
+    | Goto of int
     | Match of
         { scrutinee : t
         ; scrutinee_slot : Slot.t
@@ -779,6 +785,148 @@ module Expr = struct
     }
   [@@deriving sexp_of]
 end
+
+module Expr_children = struct
+  let iter (t : Expr.t) ~(f : tail:bool -> Expr.t -> unit) =
+    let sub e = f ~tail:false e in
+    let subs es = Array.iter es ~f:sub in
+    let placed items = Array.iter items ~f:(fun (_, e) -> sub e) in
+    let placed_slot items = Array.iter items ~f:(fun (_, _, e) -> sub e) in
+    let cases (cs : Expr.match_case array) =
+      Array.iter cs ~f:(fun (c : Expr.match_case) -> f ~tail:true c.body)
+    in
+    match t with
+    | Lit _
+    | Local _
+    | Capture _
+    | Self_closure
+    | Global _
+    | Free_var _
+    | Make_closure _
+    | Prim_val _
+    | Intrinsic_val _
+    | External_val _
+    | Goto _
+    | Type_val _
+    | Expect _
+    | Error _
+    | Fresh_exn _ -> ()
+    | Call_direct { args; _ }
+    | Prim_op { args; _ }
+    | Prim_call { args; _ }
+    | Prim_partial { args; _ }
+    | Intrinsic_call { args; _ }
+    | Intrinsic_partial { args; _ }
+    | External_call { args; _ } -> subs args
+    | Array { items; _ } -> subs items
+    | Call_indirect { fn; arg; _ } ->
+      sub fn;
+      sub arg
+    | Ptr_make { value; _ }
+    | Box_make { value; _ }
+    | Assign_local { value; _ }
+    | Assign_global { value; _ } -> sub value
+    | Tuple items | Record items -> placed items
+    | Array_index { arr; idx; _ } | Element_addr { arr; idx; _ } ->
+      sub arr;
+      sub idx
+    | Interior { base; _ } | Poly_restrict { base; _ } -> sub base
+    | Interior_at { base; offset; _ } ->
+      sub base;
+      sub offset
+    | Array_index_set { arr; idx; value; _ } ->
+      sub arr;
+      sub idx;
+      sub value
+    | Record_update { base; updates; _ } ->
+      sub base;
+      placed updates
+    | Poly_extend { added; base; _ } ->
+      placed_slot added;
+      sub base
+    | Field { expr; _ } -> sub expr
+    | Construct { args; _ }
+    | Construct_exn { args; _ }
+    | Dynamic_exn_construct { source = Static _; args; _ } -> placed_slot args
+    | Dynamic_exn_construct
+        { source = Tag_expr { expr = source; _ } | Pkg_slot { pkg = source; _ }
+        ; args
+        ; _
+        } ->
+      sub source;
+      placed_slot args
+    | Deref { ptr; _ } -> sub ptr
+    | Store { ptr; value; _ } ->
+      sub ptr;
+      sub value
+    | Let { body; in_; _ }
+    | Let_mut { body; in_; _ }
+    | Let_mut_cell { body; in_; _ } ->
+      sub body;
+      f ~tail:true in_
+    | Seq { first; second; _ } ->
+      sub first;
+      f ~tail:true second
+    | Region { body; _ } | Exclave body -> sub body
+    | Machine { entry; blocks } ->
+      sub entry;
+      subs blocks
+    | Match { scrutinee; cases = normal; exception_cases; _ } ->
+      sub scrutinee;
+      cases normal;
+      cases exception_cases
+    | Quote { splices; _ } -> Array.iter splices ~f:(fun (e, _, _) -> sub e)
+    | Pack { slots; _ } ->
+      Array.iter slots ~f:(fun (_, (slot : Expr.pack_slot)) ->
+        match slot with
+        | Val { expr; _ }
+        | Unsized_val_inline { expr; _ }
+        | Exn_tag_expr { expr; _ } -> sub expr
+        | Unsized_val_pkg_slot { pkg; _ }
+        | Mut_pkg_slot { pkg; _ }
+        | Exn_pkg_slot { pkg; _ } -> sub pkg
+        | Mut_local _
+        | Mut_local_inline _
+        | Mut_capture _
+        | Mut_global _
+        | Exn_static _ -> ())
+    | Package_get { pkg; _ }
+    | Package_get_mut { pkg; _ }
+    | Package_addr_inline { pkg; _ }
+    | Package_addr_ptr { pkg; _ } -> sub pkg
+    | Package_set_mut { pkg; value; _ } ->
+      sub pkg;
+      sub value
+  ;;
+end
+
+let machine ~entry ~blocks =
+  let errors = Queue.create () in
+  let rec check ~tail (e : Expr.t) =
+    match e with
+    | Goto block ->
+      if not tail
+      then
+        Queue.enqueue
+          errors
+          [%message "a Goto not in tail position" (block : int)]
+      else if block < 0 || block >= Array.length blocks
+      then Queue.enqueue errors [%message "a Goto to no block" (block : int)]
+    | Machine _ -> ()
+    | e ->
+      Expr_children.iter e ~f:(fun ~tail:child_tail child ->
+        check ~tail:(tail && child_tail) child)
+  in
+  check ~tail:true entry;
+  Array.iter blocks ~f:(check ~tail:true);
+  if Queue.is_empty errors
+  then Ok (Expr.Machine { entry; blocks })
+  else
+    Or_error.error_s
+      [%message
+        "Compiled.machine: an ill-formed machine"
+          ~_:(Queue.to_list errors : Sexp.t list)]
+;;
 
 module Match_case = struct
   type t = Expr.match_case =

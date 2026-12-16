@@ -23,6 +23,10 @@ val scope : _ t -> Scope.t
     (its slots may still be set): [declare] or [set] binding in it raise. *)
 val extend : 'value t -> 'value t
 
+(** An env extending [onto], an ancestor of [t], with the bindings of [t] and
+    its ancestors below [onto]: the same slots, without the chain. *)
+val flatten : 'value t -> onto:'value t -> 'value t
+
 val mem : _ t -> Typed.Ident.t -> bool
 
 (** Mark every binding currently in [t] (and its parent chain) as needing
@@ -51,6 +55,9 @@ val lookup
 (** Binds [ident] to an empty slot, to be [set] later, eg. for each member of a
     recursive binding before evaluating their bodies. *)
 val declare : _ t -> ident:Typed.Ident.t -> unit
+
+(** Binds [ident] to [slot], shared with whoever else holds it. *)
+val bind : 'value t -> ident:Typed.Ident.t -> 'value Slot.t -> unit
 
 (** Fills the slot of [ident], binding it first if needed. *)
 val set : 'value t -> ident:Typed.Ident.t -> value:'value -> unit

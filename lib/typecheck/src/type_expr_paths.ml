@@ -93,7 +93,26 @@ let rec map_type_paths_scoped
               ~bound_modules
               ~opaque_bindings
               mty
-              ~f))
+              ~f)
+       | Coroutine { arg; yield; ret; frame } ->
+         Coroutine
+           { arg = go arg
+           ; yield = go yield
+           ; ret = go ret
+           ; frame =
+               Option.map frame ~f:(function
+                 | Type_expr.Frame.Wildcard -> Type_expr.Frame.Wildcard
+                 | Type ty -> Type (go ty))
+           }
+       | Unboxed_arrow { arg; ret; frame } ->
+         Unboxed_arrow
+           { arg = go arg
+           ; ret = go ret
+           ; frame =
+               Option.map frame ~f:(function
+                 | Type_expr.Frame.Wildcard -> Type_expr.Frame.Wildcard
+                 | Type ty -> Type (go ty))
+           })
   }
 
 and map_mty_paths_scoped

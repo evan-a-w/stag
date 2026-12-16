@@ -120,6 +120,7 @@ function inputs() {
     "val f : 'a @ 'm[<= global, >= portable] -> 'b @ _[>= gc, >= stage('m)] with stage('m, 'n) <= stage('o)",
     "val%apply.Foo.bar x : int let%apply.(f 1) y = y in y default %apply.Stag.Sig.const_vals %%apply.Runtime_code",
     "include%apply.M (sig val x : int end) %apply .Foo %%apply .Bar %applyx %%applyx %foo",
+    "fun x => yield x fun (a, b) =>> yield_from (&c) a (a =[y]=> r)['k] (a => b)[_] yield.x yield_from.x =>.x =>>.x .< =>. .< =>>.",
   ];
   edgeCases.forEach((text, i) =>
     result.push({ name: `edge case ${i}: ${JSON.stringify(text)}`, text }),
@@ -137,9 +138,9 @@ function inputs() {
     ..."'\"\\(*){}|.<>~-_aA0`\n é%[]&?@",
     "(*", "*)", "{|", "|}", "{a|", "|a}", ".<", ">.", ".~", "\r\n", "\\\n",
     "let", "%expect", "%expect_test", "%%generated", "'a'", "'\\", "\\x4", "12",
-    "end", "%inline", "<-", "<=", ">=", "=>", ".*", ".@", ".[", "[|", "|]",
+    "end", "%inline", "<-", "<=", ">=", "=>", "=>>", ".*", ".@", ".[", "[|", "|]",
     "@@", "mut", "val", "sig", "functor", "nonrec", "external", "forget",
-    "stack_", "exclave_", "region_", "global_",
+    "stack_", "exclave_", "region_", "global_", "yield", "yield_from",
   ];
   for (let i = 0; i < randomCount; i++) {
     const length = 1 + Math.floor(random() * 16);

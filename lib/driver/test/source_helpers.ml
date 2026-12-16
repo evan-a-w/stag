@@ -212,8 +212,11 @@ let print_typed ?(idents = false) t =
              (List.map program.expect_tests ~f:(fun test -> test.body)
               @ List.map program.benches ~f:(fun bench -> bench.body))
            own
-         |> Map.map ~f:(fun { Typed.Ident_info.ty; level; mode = _ } ->
-           Type.to_string_hum ty, level)
+         |> Map.map
+              ~f:
+                (fun
+                  { Typed.Ident_info.ty; level; mode = _; polymorphic = _ } ->
+                Type.to_string_hum ty, level)
          : (string * int) Typed.Ident.Map.t)])
 ;;
 

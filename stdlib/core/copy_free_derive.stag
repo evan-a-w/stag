@@ -96,7 +96,7 @@ let derive instance ty =
    | Stag.Type_ref.Path.Prelude _ -> raise (failure (String.append name " is the prelude's")));
   let param p =
     match p with
-    | Stag.Type_decl.Param.Ty a ->
+    | Stag.Type_decl.Param.Ty a | Stag.Type_decl.Param.Unsized_ty a ->
       let binder = String.append "P_" a in
       ((binder, signature), Stag.Type_expr.Arg.Ty (Stag.Type_expr.con (String.append binder ".t") []))
     | Stag.Type_decl.Param.Row _ -> raise (failure "row parameters are not supported")

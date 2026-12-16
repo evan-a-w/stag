@@ -332,8 +332,33 @@ let resolve_cell_ty_and_layout ~state ~rt_types ~addr elem_ty
       | None -> orig_err)
 ;;
 
+(* The parts of a coroutine's frame at [src] in the state it is in: its resume
+   closure, then what that state holds ([Runtime_types.frame_parts]). *)
+let frame_parts rt_types ~ty ~layout ~src
+  : (Type.ty * Layout.Place.t) list Or_error.t
+  =
+  let%map parts =
+    Runtime_types.frame_parts rt_types ty
+    |> Result.map_error
+         ~f:
+           (Type_layout_util.error_of_runtime_type_error
+              ~where:"Persistent_lift: a frame's parts"
+              ~ty)
+  in
+  let union = Layout.place layout [ Field 1 ] in
+  let disc = Layout.discriminant union.layout |> Option.value_exn in
+  let case =
+    Layout_mem.read_discriminant disc ~src:(Addr.add src union.offset)
+  in
+  (parts.resume, Layout.place layout [ Field 0 ])
+  :: List.mapi (List.nth_exn parts.cases case) ~f:(fun i ty ->
+    ty, Layout.place layout [ Field 1; Case case; Field i ])
+;;
+
 (* Calls [f] on each pointer word of a value, with the type of the value it
    holds and that value's layout. *)
+(* A [TFrame] is the type of no value, only of a [TCoroutine]'s frame: given
+   one, [frame_parts] is an error ([Not_a_coroutine]). *)
 let iter_ptr_leaves rt_types ~ty ~layout ~src ~f : unit Or_error.t =
   let resolver = Runtime_types.resolver rt_types in
   let rec go ~ty ~layout ~src =
@@ -346,6 +371,11 @@ let iter_ptr_leaves rt_types ~ty ~layout ~src ~f : unit Or_error.t =
       in
       match ty with
       | TCode _ | TArrow _ | TPackage _ | TImplicit _ -> f ~ty ~layout src
+      | TCoroutine _ | TFrame _ ->
+        let%bind parts = frame_parts rt_types ~ty ~layout ~src in
+        List.fold parts ~init:(Ok ()) ~f:(fun acc (ty, place) ->
+          let%bind () = acc in
+          part ~ty ~place)
       | TTuple elem_tys ->
         List.foldi elem_tys ~init:(Ok ()) ~f:(fun i acc ty ->
           let%bind () = acc in
@@ -429,6 +459,12 @@ let ty_may_contain_exn_tag rt_types ty =
   let rec go ~active_cons ~active_nodes ty =
     match Type_layout_util.expand_ty rt_types ty with
     | TVar _ | TCode _ | TArrow _ | TPackage _ | TImplicit _ -> false
+    | TCoroutine _ as ty ->
+      (match Runtime_types.frame_parts rt_types ty with
+       | Ok { resume = _; cases } ->
+         List.exists cases ~f:(List.exists ~f:(go ~active_cons ~active_nodes))
+       | Error _ -> true)
+    | TFrame _ -> true
     | TTuple elem_tys -> List.exists elem_tys ~f:(go ~active_cons ~active_nodes)
     | TRecord { id; row } | TVariant { id; row } ->
       if Set.mem active_nodes id
@@ -500,6 +536,11 @@ let iter_exn_tag_leaves rt_types ~ty ~layout ~src ~f : unit Or_error.t =
       in
       match ty with
       | TVar _ | TCode _ | TArrow _ | TPackage _ | TImplicit _ -> Ok ()
+      | TCoroutine _ | TFrame _ ->
+        let%bind parts = frame_parts rt_types ~ty ~layout ~src in
+        List.fold parts ~init:(Ok ()) ~f:(fun acc (ty, place) ->
+          let%bind () = acc in
+          part ~ty ~place)
       | TTuple elem_tys ->
         List.foldi elem_tys ~init:(Ok ()) ~f:(fun i acc ty ->
           let%bind () = acc in
@@ -751,6 +792,11 @@ let collect_reachable_fns
         let ty = Type_layout_util.expand_ty rt_types ty in
         match ty with
         | TVar _ | TCode _ | TImplicit _ -> Ok ()
+        | TCoroutine _ | TFrame _ ->
+          let%bind parts = frame_parts rt_types ~ty ~layout ~src in
+          List.fold parts ~init:(Ok ()) ~f:(fun acc (ty, place) ->
+            let%bind () = acc in
+            walk_value ~ty ~layout:place.layout ~src:(Addr.add src place.offset))
         | TPackage psig ->
           let addr = Memory.load_addr src in
           if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
@@ -1120,6 +1166,12 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src =
       match ty with
       | TVar _ | TImplicit _ -> true
       | TCode _ -> false
+      | TCoroutine _ | TFrame _ ->
+        (match frame_parts rt_types ~ty ~layout ~src with
+         | Error _ -> false
+         | Ok parts ->
+           List.for_all parts ~f:(fun (ty, place) ->
+             go ~ty ~layout:place.layout ~src:(Addr.add src place.offset)))
       | TPackage psig ->
         let addr = Memory.load_addr src in
         if Addr.is_non_pointer addr
@@ -2090,6 +2142,16 @@ let lower_persistent_global
           in
           match ty with
           | TArrow _ | TPackage _ | TImplicit _ -> emit_static_leaf ()
+          | TCoroutine _ | TFrame _ ->
+            let%bind parts = frame_parts rt_types ~ty ~layout ~src in
+            List.fold parts ~init:(Ok ()) ~f:(fun acc (ty, place) ->
+              let%bind () = acc in
+              emit_static_inline
+                ~ty
+                ~layout:place.layout
+                ~src:(Addr.add src place.offset)
+                ~relocs
+                ~byte_off:(byte_off + place.offset))
           | TTuple elem_tys ->
             List.foldi elem_tys ~init:(Ok ()) ~f:(fun i acc elem_ty ->
               let%bind () = acc in

@@ -6,11 +6,20 @@ open! Import
     ([Prelude_name.Stag.Type.Kind.variant]). *)
 
 val cons : Canonical_name.t
+val coroutine_done : Canonical_name.t
+val coroutine_running : Canonical_name.t
 val division_by_zero : Canonical_name.t
+val never : Canonical_name.t
 val nil : Canonical_name.t
 val none : Canonical_name.t
+val return_ : Canonical_name.t
 val some : Canonical_name.t
+val step : Canonical_name.t
+val yield : Canonical_name.t
 val box : Canonical_name.t
+val call : Canonical_name.t
+val resume : Canonical_name.t
+val call_read_only : Canonical_name.t
 val copy : Canonical_name.t
 val free : Canonical_name.t
 val list : Canonical_name.t
@@ -42,6 +51,10 @@ module Stag : sig
 
   module Implicit_module_rhs : sig
     val t : Canonical_name.t
+  end
+
+  module Layout : sig
+    val size_of : Canonical_name.t
   end
 
   module Lit : sig
@@ -180,6 +193,10 @@ module Stag : sig
     end
 
     module Bound_lock : sig
+      val t : Canonical_name.t
+    end
+
+    module Frame : sig
       val t : Canonical_name.t
     end
 

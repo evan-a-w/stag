@@ -45,6 +45,17 @@ val declare
   -> Syntax.Type_decl.t
   -> unit
 
+(** An application of an implicit module [owner] with type parameters, whose
+    body is checked for it: the instance of each of its parameters, by the
+    parameter's own type ([TCon] of its canonical name) or mode variable. *)
+module Implicit_instance : sig
+  type t =
+    { owner : Module_path.t
+    ; tys : Type.ty Canonical_name.Map.t
+    ; modes : Mode.Var.t Int.Map.t (** By [Mode.Var.id]. *)
+    }
+end
+
 (** Local module resolution hooks active while elaborating types inside a
     lexical scope with [let module] bindings. *)
 module Local_lookup : sig
@@ -74,6 +85,7 @@ module Local_lookup : sig
     { find_type : Syntax.Decl_path.t -> Canonical_name.t Result.t
     ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t Result.t
     ; find_module : Syntax.Decl_path.t -> Module.t Result.t
+    ; implicit_instance : Implicit_instance.t option
     }
 
   val empty : t
@@ -438,12 +450,13 @@ val variant_constructors
   -> Canonical_name.t
   -> (Constructor.t list option, Typecheck_error.t) Result.t
 
-(** Whether the type of canonical name [name] is a variant with no constructors,
-    checking its declaration. *)
-val is_empty_variant
+(** The declaration of [name] as seen from [viewpoint], respecting module seals:
+    [None] if [name] is abstract/opaque from [viewpoint] or not declared. *)
+val viewed_type_decl
   :  t
+  -> viewpoint:Module_scope.t
   -> Canonical_name.t
-  -> (bool, Typecheck_error.t) Result.t
+  -> Signature.Type_decl.t option
 
 (** The type and row variables of the annotations of one toplevel definition:
     each name stands for the same variable throughout. *)
@@ -457,6 +470,7 @@ module Annotation_vars : sig
       a variable each use would instantiate. *)
   val create
     :  ?signature:bool
+    -> ?implicit_instance:Implicit_instance.t
     -> env
     -> module_:Module_scope.t
     -> rank:Type.Rank.t
@@ -492,6 +506,10 @@ module Annotation_vars : sig
       parameters before a constrained return annotation) do not receive the
       default sizedness watcher. *)
   val pre_register_unsized : t -> Syntax.Type_expr.t -> unit
+
+  (** The variables of the coroutine frames written [_] or not at all, in the
+      order elaborated. *)
+  val frame_wildcards : t -> (Type.ty, Nothing.t) Type.Var.t list
 
   (** Verifies that no variable explicitly marked [: unsized] has since acquired
       a sizedness watcher (e.g. from being used in a by-value parameter or

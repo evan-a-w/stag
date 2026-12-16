@@ -7,6 +7,7 @@ open! Import
 
 type t =
   | Type_expr (** [Stag.Type.t['a] -> Stag.Type_expr.t] *)
+  | Layout_size_of (** [Stag.Type.t['a] -> int] *)
   | Type_ref_name (** [Stag.Type_ref.t -> string] *)
   | Type_ref_path (** [Stag.Type_ref.t -> Stag.Type_ref.Path.t] *)
   | Constructor_ref_name (** [Stag.Constructor_ref.t -> string] *)
@@ -73,6 +74,9 @@ type t =
       Code [Stag.Code.run] compiles is no different: each distinct piece of code
       gets its own buffer, kept after the code is unloaded, and equal code
       shares it, reused through the JIT's cache or compiled again once unloaded. *)
+  | Coroutine_resume
+  (** [ptr[(a =[y]=> r)['k]] @ local -> a -> step[y, r]]: runs a coroutine frame
+      to its next suspension or its end. *)
 [@@deriving sexp, equal, compare, hash, enumerate]
 
 val arity : t -> int

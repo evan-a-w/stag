@@ -2,6 +2,7 @@ open! Import
 
 type t =
   | Type_expr
+  | Layout_size_of
   | Type_ref_name
   | Type_ref_path
   | Constructor_ref_name
@@ -54,10 +55,12 @@ type t =
   | Raw_ptr_memcpy
   | Raw_ptr_memzero
   | Raw_ptr_static_buf
+  | Coroutine_resume
 [@@deriving sexp, equal, compare, hash, enumerate]
 
 let arity = function
   | Type_expr
+  | Layout_size_of
   | Type_ref_name
   | Type_ref_path
   | Constructor_ref_name
@@ -102,7 +105,8 @@ let arity = function
   | Raw_ptr_load_u32
   | Raw_ptr_load_i64
   | Raw_ptr_load_ptr
-  | Raw_ptr_memzero -> 2
+  | Raw_ptr_memzero
+  | Coroutine_resume -> 2
   | Array_set
   | Raw_ptr_store_u8
   | Raw_ptr_store_u16
@@ -114,6 +118,7 @@ let arity = function
 
 let name = function
   | Type_expr -> "type_expr"
+  | Layout_size_of -> "layout_size_of"
   | Type_ref_name -> "type_ref_name"
   | Type_ref_path -> "type_ref_path"
   | Constructor_ref_name -> "constructor_ref_name"
@@ -166,6 +171,7 @@ let name = function
   | Raw_ptr_memcpy -> "raw_ptr_memcpy"
   | Raw_ptr_memzero -> "raw_ptr_memzero"
   | Raw_ptr_static_buf -> "raw_ptr_static_buf"
+  | Coroutine_resume -> "coroutine_resume"
 ;;
 
 let public_info =
@@ -173,6 +179,7 @@ let public_info =
   let internal modules name = false, (modules, name) in
   function
   | Type_expr -> internal [ "Stag"; "Type" ] "expr"
+  | Layout_size_of -> erasable [ "Stag"; "Layout" ] "size_of"
   | Type_ref_name -> internal [ "Stag"; "Type_ref" ] "name"
   | Type_ref_path -> internal [ "Stag"; "Type_ref" ] "path"
   | Constructor_ref_name -> internal [ "Stag"; "Constructor_ref" ] "name"
@@ -225,6 +232,7 @@ let public_info =
   | Raw_ptr_memcpy -> erasable [ "Unsafe"; "Raw_ptr" ] "memcpy"
   | Raw_ptr_memzero -> erasable [ "Unsafe"; "Raw_ptr" ] "memzero"
   | Raw_ptr_static_buf -> erasable [ "Unsafe"; "Raw_ptr" ] "static_buf"
+  | Coroutine_resume -> internal [ "Coroutine" ] "resume"
 ;;
 
 let public_name t =
@@ -252,6 +260,8 @@ let ty t ~var ~row ~mode =
     Type.arrow
       (prelude_type Stag_type ~args:[ ATy (var ()) ])
       (prelude [ "Stag"; "Type_expr" ] "t")
+  | Layout_size_of ->
+    Type.arrow (prelude_type Stag_type ~args:[ ATy (var ()) ]) Type.int
   | Type_ref_name -> name Type_ref
   | Type_ref_path ->
     Type.arrow
@@ -342,6 +352,15 @@ let ty t ~var ~row ~mode =
   | Int_lsl | Int_lsr | Int_asr | Int_udiv | Int_urem | Int_sdiv | Int_srem ->
     Type.arrow Type.int (Type.arrow Type.int Type.int)
   | Raw_ptr_of_int | Raw_ptr_static_buf -> Type.arrow Type.int Type.raw_ptr
+  | Coroutine_resume ->
+    let arg = var () in
+    let yield = var () in
+    let ret = var () in
+    Type.arrow
+      (Type.ptr
+         (TCoroutine
+            { arg; yield; ret; frame = var (); modes = Coroutine_modes.default }))
+      (Type.arrow arg (Type.TCon (Prelude_name.step, [ ATy yield; ATy ret ])))
   | Raw_ptr_to_int -> Type.arrow Type.raw_ptr Type.int
   | Raw_ptr_is_null -> Type.arrow Type.raw_ptr Type.bool
   | Raw_ptr_equal | Raw_ptr_lt | Raw_ptr_le ->

@@ -9,11 +9,20 @@ let name modules short =
 ;;
 
 let cons = name [] "Cons"
+let coroutine_done = name [] "Coroutine_done"
+let coroutine_running = name [] "Coroutine_running"
 let division_by_zero = name [] "Division_by_zero"
+let never = name [] "never"
 let nil = name [] "Nil"
 let none = name [] "None"
+let return_ = name [] "Return"
 let some = name [] "Some"
+let step = name [] "step"
+let yield = name [] "Yield"
 let box = name [] "box"
+let call = name [] "call"
+let resume = name [] "resume"
+let call_read_only = name [] "call_read_only"
 let copy = name [] "Copy"
 let free = name [] "Free"
 let list = name [] "list"
@@ -45,6 +54,10 @@ module Stag = struct
 
   module Implicit_module_rhs = struct
     let t = name [ "Stag"; "Implicit_module_rhs" ] "t"
+  end
+
+  module Layout = struct
+    let size_of = name [ "Stag"; "Layout" ] "size_of"
   end
 
   module Lit = struct
@@ -182,6 +195,10 @@ module Stag = struct
 
     module Bound_lock = struct
       let t = name [ "Stag"; "Type_expr"; "Bound_lock" ] "t"
+    end
+
+    module Frame = struct
+      let t = name [ "Stag"; "Type_expr"; "Frame" ] "t"
     end
 
     module Row = struct

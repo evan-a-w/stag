@@ -60,6 +60,13 @@ val fresh : Mode.Id_source.t -> rank:int -> t
 (** Unifies the modes of two arrows. *)
 val equate : t -> t -> (unit, Mode.Error.t) Result.t
 
+(** Unifies two sides' modes, for [reason]. *)
+val equate_side
+  :  Side.t
+  -> Side.t
+  -> reason:Mode.Reason.t
+  -> (unit, Mode.Error.t) Result.t
+
 (** Unifies the modes of two code types. *)
 val equate_code : Side.t -> Side.t -> (unit, Mode.Error.t) Result.t
 

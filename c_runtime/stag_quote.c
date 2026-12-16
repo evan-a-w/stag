@@ -529,13 +529,13 @@ struct stag_ast {
     struct {
       stag_ast_t *a;
       stag_ast_t *b;
-    } bin; /* APP, SEQ, INDEX, STORE, AT_OFFSET */
+    } bin; /* APP, SEQ, INDEX, STORE, AT_OFFSET, YIELD_FROM */
     struct {
       stag_ast_t *a;
       stag_ast_t *b;
       stag_ast_t *c;
     } tern; /* INDEX_SET */
-    stag_ast_t *unary; /* DEREF, ADDR */
+    stag_ast_t *unary; /* DEREF, ADDR, YIELD */
     struct {
       uint32_t vp_id;
       uint32_t ty_id;
@@ -568,6 +568,16 @@ struct stag_ast {
       uint32_t num_annots;
       stag_ast_t *body;
     } fun_;
+    struct {
+      /* The literal it is a copy of (its Coroutine_id), kept as written. */
+      int64_t literal_id;
+      struct code_loc *literal_loc;
+      stag_pat_t *arg;
+      stag_annot_t arg_annot;
+      void *ret_ty_ptr; /* NULL if None */
+      bool unboxed_closure;
+      stag_ast_t *body;
+    } coroutine;
     struct {
       stag_ast_t *inner;
       stag_annot_t annot;
@@ -673,7 +683,7 @@ struct stag_ast {
 };
 
 /* The source location of code (a [Loc.t]): shared, immutable. */
-typedef struct {
+typedef struct code_loc {
   uint32_t refcount;
   stag_str_t file;
   uint32_t start_line, start_col, start_offset;
@@ -1048,8 +1058,14 @@ static void stag_ast_unref(stag_ast_t *ast) {
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
     case STAG_EXPR_AT_OFFSET:
+    case STAG_EXPR_YIELD_FROM:
       stag_ast_unref(ast->u.bin.a);
       stag_ast_unref(ast->u.bin.b);
+      break;
+    case STAG_EXPR_COROUTINE:
+      code_loc_unref(ast->u.coroutine.literal_loc);
+      stag_pat_free(ast->u.coroutine.arg);
+      stag_ast_unref(ast->u.coroutine.body);
       break;
     case STAG_EXPR_INDEX_SET:
       stag_ast_unref(ast->u.tern.a);
@@ -1062,6 +1078,7 @@ static void stag_ast_unref(stag_ast_t *ast) {
       break;
     case STAG_EXPR_DEREF:
     case STAG_EXPR_ADDR:
+    case STAG_EXPR_YIELD:
       stag_ast_unref(ast->u.unary);
       break;
     case STAG_EXPR_LET:
@@ -2432,8 +2449,18 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
     case STAG_EXPR_AT_OFFSET:
+    case STAG_EXPR_YIELD_FROM:
       out->u.bin.a = inst_expr(ctx, depth, e->u.bin.a);
       out->u.bin.b = inst_expr(ctx, depth, e->u.bin.b);
+      break;
+    case STAG_EXPR_COROUTINE:
+      out->u.coroutine.literal_id = e->u.coroutine.literal_id;
+      out->u.coroutine.literal_loc = code_loc_ref(e->u.coroutine.literal_loc);
+      out->u.coroutine.arg = inst_pat(ctx, depth, e->u.coroutine.arg);
+      out->u.coroutine.arg_annot = e->u.coroutine.arg_annot;
+      out->u.coroutine.ret_ty_ptr = e->u.coroutine.ret_ty_ptr;
+      out->u.coroutine.unboxed_closure = e->u.coroutine.unboxed_closure;
+      out->u.coroutine.body = inst_expr(ctx, depth, e->u.coroutine.body);
       break;
     case STAG_EXPR_INDEX_SET:
       out->u.tern.a = inst_expr(ctx, depth, e->u.tern.a);
@@ -2442,6 +2469,7 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
       break;
     case STAG_EXPR_DEREF:
     case STAG_EXPR_ADDR:
+    case STAG_EXPR_YIELD:
       out->u.unary = inst_expr(ctx, depth, e->u.unary);
       break;
     case STAG_EXPR_QUOTE:
@@ -3252,9 +3280,31 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
     case STAG_EXPR_AT_OFFSET:
+    case STAG_EXPR_YIELD_FROM:
       node->u.bin.a = parse_expr(ctx, depth);
       node->u.bin.b = parse_expr(ctx, depth);
       break;
+    case STAG_EXPR_COROUTINE: {
+      node->u.coroutine.literal_id = bin_i64(&ctx->r, where);
+      node->u.coroutine.literal_loc = bin_code_loc(&ctx->r, where);
+      node->u.coroutine.arg = parse_pat(ctx, where);
+      node->u.coroutine.arg_annot = bin_annot(&ctx->r, where);
+      uint8_t has_ret = bin_u8(&ctx->r, where);
+      if (has_ret > 1U) {
+        stag_rt_fatal("%s: invalid coroutine has_ret %u", where,
+                      (unsigned)has_ret);
+      }
+      node->u.coroutine.ret_ty_ptr =
+          has_ret == 1U ? bin_static_ptr(&ctx->r, where) : NULL;
+      uint8_t unboxed = bin_u8(&ctx->r, where);
+      if (unboxed > 1U) {
+        stag_rt_fatal("%s: invalid coroutine unboxed_closure %u", where,
+                      (unsigned)unboxed);
+      }
+      node->u.coroutine.unboxed_closure = unboxed == 1U;
+      node->u.coroutine.body = parse_expr(ctx, depth);
+      break;
+    }
     case STAG_EXPR_INDEX_SET:
       node->u.tern.a = parse_expr(ctx, depth);
       node->u.tern.b = parse_expr(ctx, depth);
@@ -3262,6 +3312,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
       break;
     case STAG_EXPR_DEREF:
     case STAG_EXPR_ADDR:
+    case STAG_EXPR_YIELD:
       node->u.unary = parse_expr(ctx, depth);
       break;
     case STAG_EXPR_QUOTE:
@@ -4867,7 +4918,8 @@ static uses_t erase_analyze(erase_ctx_t *ctx, const stag_ast_t *e) {
     case STAG_EXPR_SEQ:
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
-    case STAG_EXPR_AT_OFFSET: {
+    case STAG_EXPR_AT_OFFSET:
+    case STAG_EXPR_YIELD_FROM: {
       uses_t ua = erase_analyze(ctx, e->u.bin.a);
       uses_union_into(&acc, &ua);
       uses_free(&ua);
@@ -4896,10 +4948,27 @@ static uses_t erase_analyze(erase_ctx_t *ctx, const stag_ast_t *e) {
       break;
     }
     case STAG_EXPR_DEREF:
-    case STAG_EXPR_ADDR: {
+    case STAG_EXPR_ADDR:
+    case STAG_EXPR_YIELD: {
       uses_t u = erase_analyze(ctx, e->u.unary);
       uses_union_into(&acc, &u);
       uses_free(&u);
+      break;
+    }
+    case STAG_EXPR_COROUTINE: {
+      ident_vec_t binds;
+      ident_vec_init(&binds);
+      pat_collect_idents(e->u.coroutine.arg, &binds);
+      for (size_t j = 0; j < binds.len; j++) {
+        str_set_add(&ctx->taken, binds.items[j].name);
+      }
+      uses_t ub = erase_analyze(ctx, e->u.coroutine.body);
+      for (size_t j = 0; j < binds.len; j++) {
+        scope_map_union(&ctx->scopes, &binds.items[j], &ub);
+      }
+      uses_union_into(&acc, &ub);
+      uses_free(&ub);
+      ident_vec_free(&binds);
       break;
     }
     case STAG_EXPR_LET: {
@@ -5975,6 +6044,63 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
         return NULL;
       }
       return lift_var1(STAG_LIFT_EXPR_DEREF, lift_ptr(inner));
+    }
+
+    case STAG_EXPR_YIELD: {
+      lift_node_t *inner = erase_expr(ctx, e->u.unary);
+      if (inner == NULL) {
+        return NULL;
+      }
+      return lift_var1(STAG_LIFT_EXPR_YIELD, lift_ptr(inner));
+    }
+
+    case STAG_EXPR_YIELD_FROM: {
+      lift_node_t *child = erase_expr(ctx, e->u.bin.a);
+      if (child == NULL) {
+        return NULL;
+      }
+      lift_node_t *arg = erase_expr(ctx, e->u.bin.b);
+      if (arg == NULL) {
+        lift_node_free(child);
+        return NULL;
+      }
+      return lift_var1(STAG_LIFT_EXPR_YIELD_FROM,
+                       lift_ptr(lift_prod2(child, arg)));
+    }
+
+    case STAG_EXPR_COROUTINE: {
+      ident_vec_t pids;
+      ident_vec_init(&pids);
+      pat_collect_idents(e->u.coroutine.arg, &pids);
+      size_t mark = erase_bind_idents(ctx, pids.items, pids.len);
+      ident_vec_free(&pids);
+      lift_node_t *body = erase_expr(ctx, e->u.coroutine.body);
+      if (body == NULL) {
+        erase_unbind(ctx, mark);
+        return NULL;
+      }
+      lift_node_t *arg = erase_pat(ctx, e->u.coroutine.arg);
+      erase_unbind(ctx, mark);
+      if (arg == NULL) {
+        lift_node_free(body);
+        return NULL;
+      }
+      lift_node_t *ret =
+          e->u.coroutine.ret_ty_ptr == NULL
+              ? lift_option_none()
+              : lift_option_some(lift_static_copy(e->u.coroutine.ret_ty_ptr));
+      /* {`arg; `arg_annot; `body; `ret_annot; `unboxed_closure}, sorted. */
+      lift_node_t *fields = lift_alloc(LIFT_NODE_PRODUCT);
+      fields->u.prod.count = 5U;
+      fields->u.prod.elems =
+          (lift_node_t **)xmalloc(5U * sizeof(lift_node_t *));
+      fields->u.prod.elems[0] = arg;
+      fields->u.prod.elems[1] =
+          erase_annot_node(ctx, e->u.coroutine.arg_annot);
+      fields->u.prod.elems[2] = body;
+      fields->u.prod.elems[3] = ret;
+      fields->u.prod.elems[4] = lift_bool(e->u.coroutine.unboxed_closure);
+      return lift_var1(STAG_LIFT_EXPR_COROUTINE, lift_ptr(fields));
     }
 
     case STAG_EXPR_ADDR: {
@@ -7258,12 +7384,25 @@ static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e) {
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
     case STAG_EXPR_AT_OFFSET:
+    case STAG_EXPR_YIELD_FROM:
       return ser_expr(ctx, e->u.bin.a) && ser_expr(ctx, e->u.bin.b);
+    case STAG_EXPR_COROUTINE:
+      ser_i64(ctx, e->u.coroutine.literal_id);
+      ser_code_loc(ctx, e->u.coroutine.literal_loc);
+      if (!ser_pat(ctx, e->u.coroutine.arg)) return false;
+      ser_annot(ctx, &e->u.coroutine.arg_annot);
+      ser_u8(ctx, e->u.coroutine.ret_ty_ptr == NULL ? 0U : 1U);
+      if (e->u.coroutine.ret_ty_ptr != NULL) {
+        ser_ptr(ctx, e->u.coroutine.ret_ty_ptr);
+      }
+      ser_u8(ctx, e->u.coroutine.unboxed_closure ? 1U : 0U);
+      return ser_expr(ctx, e->u.coroutine.body);
     case STAG_EXPR_INDEX_SET:
       return ser_expr(ctx, e->u.tern.a) && ser_expr(ctx, e->u.tern.b) &&
              ser_expr(ctx, e->u.tern.c);
     case STAG_EXPR_DEREF:
     case STAG_EXPR_ADDR:
+    case STAG_EXPR_YIELD:
       return ser_expr(ctx, e->u.unary);
     case STAG_EXPR_QUOTE:
       ser_u32(ctx, e->u.viewpoint.vp_id);

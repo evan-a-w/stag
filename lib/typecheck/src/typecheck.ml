@@ -300,6 +300,10 @@ let max_local_rank_of_typed (root : Typed.Expr.t) =
      | Fun { annots; _ } ->
        List.iter annots ~f:(fun (_, (a : Syntax.Annot.t)) ->
          Option.iter a.ty ~f:check_syntax_ty)
+     | Coroutine { arg; arg_annot; ret_annot; _ } ->
+       check_pattern arg;
+       Option.iter arg_annot.ty ~f:check_syntax_ty;
+       Option.iter ret_annot ~f:check_syntax_ty
      | Annotated (_, a) -> Option.iter a.ty ~f:check_syntax_ty
      | Quote { viewpoint; _ } -> check_path viewpoint
      | In_viewpoint { viewpoint; sealed_ty; _ } ->
@@ -340,6 +344,9 @@ let max_local_rank_of_typed (root : Typed.Expr.t) =
      | Poly_restrict _
      | Poly_update _
      | Poly_variant _
+     | Yield _
+     | Yield_from _
+     | Coroutine_frame _
      | Expect _
      | External _
      | Error _ -> ());
@@ -369,6 +376,8 @@ let max_local_rank_of_type_table (table : Type_table.t) =
     | Package psig -> check_psig psig
     | Arrow _
     | Tuple _
+    | Coroutine _
+    | Frame _
     | Code _
     | Record _
     | Variant _
@@ -1193,6 +1202,7 @@ and check_toplevel_in
           ; local_implicit_funs = String.Map.empty
           ; local_spec_memo = Scope.Local_spec_key.Table.create ()
           ; local_struct = None
+          ; implicit_instance = None
           ; quote = None
           ; module_ = toplevel.module_
           ; scc
@@ -1224,6 +1234,7 @@ and check_toplevel_in
           ; functor_body_site = None
           ; expansion = false
           ; warnings = Module_scope.warnings toplevel.module_
+          ; yield_target = Outside
           ; check_modes = true
           }
         in
@@ -1273,11 +1284,21 @@ and check_toplevel_in
               ~quoting:scc.quoting
               ~siblings:(Scc_frame.siblings scc)
               ~reopened:scc.reopened
-              ~implicit_mode_vars:scc.implicit_mode_vars;
+              ~implicit_mode_vars:scc.implicit_mode_vars
+              ~frame_checks:(Scc_frame.frame_checks scc);
             Scc_frame.clear scc;
             Scc_finish.settle t program members);
           scc
         | None ->
+          (* Before the implicit parameters' signatures, which may mention the
+             variables a [with 'a : unsized] of the result declares. *)
+          List.iter
+            (Option.to_list toplevel.annot
+             @ List.filter_map (Toplevel_binding.args toplevel) ~f:(fun arg ->
+               (snd (Source.Expr.binding arg) : Syntax.Annot.t).ty))
+            ~f:
+              (Type_env.Annotation_vars.pre_register_unsized
+                 base_scope.annotation_vars);
           let scope, implicit_sigs =
             match toplevel.implicit_params, toplevel.bound_implicits with
             | (_ :: _ as iparams), _ ->
@@ -1482,7 +1503,8 @@ and check_toplevel_in
                  ~quoting:scc.quoting
                  ~siblings:(Scc_frame.siblings scc)
                  ~reopened:scc.reopened
-                 ~implicit_mode_vars:scc.implicit_mode_vars;
+                 ~implicit_mode_vars:scc.implicit_mode_vars
+                 ~frame_checks:(Scc_frame.frame_checks scc);
                Scc_frame.clear scc;
                while Stack.length program.unfinished > unfinished do
                  Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)
@@ -1557,7 +1579,14 @@ and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
   let fn_params = Function_type.params fn in
   let scope =
     { (Scope.enter_closure t scope closure) with
-      params =
+      yield_target =
+        (* A [fun] in a function's body is one function with it, but a [->]
+           function for [yield] all the same. *)
+        (match fn.inner with
+         | [] -> scope.yield_target
+         | { loc; _ } :: _ ->
+           Scope.Yield_target.enter_function scope.yield_target ~loc)
+    ; params =
         List.map2_exn
           fn_params
           fn.arg_modes
@@ -1628,6 +1657,7 @@ and require_sized_expr t (scope : Scope.t) (typed : Typed.Expr.t) =
       | Let_mut _
       | Assign _
       | Fun _
+      | Coroutine _
       | Annotated _
       | Marked _
       | Settled_splice _
@@ -1667,6 +1697,9 @@ and require_sized_expr t (scope : Scope.t) (typed : Typed.Expr.t) =
       | Package_addr _
       | Package_addr_mut _
       | Dynamic_exn_construct _
+      | Yield _
+      | Yield_from _
+      | Coroutine_frame _
       | External _ -> true
     in
     if not needs_check
@@ -1692,6 +1725,14 @@ and expr_type ?expected ?hint ?applied ?alias t (scope : Scope.t) ~at ~expr =
     expr_type_of_view ?expected ?hint ?applied ?alias t scope ~at ~expr
   in
   let typed = require_sized_expr t scope typed in
+  let typed =
+    match scope.yield_target with
+    | Coroutine _ | Behind_region _ ->
+      { typed with
+        made = { typed.made with at = Some (Mode_rules.Expected.mode at) }
+      }
+    | Outside | Behind_function _ -> typed
+  in
   match Source.Expr.recorded expr ~rank:scope.rank with
   | None -> typed
   | Some recorded -> at_recorded t scope typed ~recorded
@@ -1780,6 +1821,20 @@ and expr_type_of_view
        fail (Typecheck_error.create ~loc (Malformed_struct_quote message)))
   | Apply_macro (macro, inner) ->
     apply_macro_type ?expected ~hint t scope ~at ~loc macro inner
+  | Coroutine { literal; arg; arg_annot; ret_annot; body; unboxed_closure } ->
+    coroutine_type
+      ?literal
+      t
+      scope
+      ~at
+      ~loc
+      ~arg
+      ~arg_annot
+      ~ret_annot
+      ~body
+      ~unboxed_closure
+  | Yield value -> yield_type t scope ~at ~loc value
+  | Yield_from (child, arg) -> yield_from_type t scope ~at ~loc child arg
   | Type ty ->
     (match
        Type_env.elaborate
@@ -1898,6 +1953,8 @@ and expr_type_of_view
           t
           { scope with
             locks = { Env.Lock.id = Fresh.id t; kind = Region } :: scope.locks
+          ; yield_target =
+              Scope.Yield_target.enter_region scope.yield_target Region ~loc
           }
           ~at
           ~expr:inner)
@@ -1912,6 +1969,8 @@ and expr_type_of_view
            t
            { scope with
              locks = { Env.Lock.id = Fresh.id t; kind = Exclave } :: scope.locks
+           ; yield_target =
+               Scope.Yield_target.enter_region scope.yield_target Exclave ~loc
            }
            ~at
            ~expr:inner)
@@ -2002,7 +2061,11 @@ and expr_type_of_view
      | Ok (ty, var_ref) ->
        let var = node (Var (var_ref, views)) ty in
        if applied then var else Prim_types.value_sites ~alias scope var)
-  | App (f, x) -> application_type ?expected ~hint ~applied t scope ~at ~loc f x
+  | App (f, x) ->
+    (match callable_application t scope ~loc f x with
+     | `Arrow -> application_type ?expected ~hint ~applied t scope ~at ~loc f x
+     | `Call call -> expr_type ?expected ~hint ~applied t scope ~at ~expr:call
+     | `Error error -> expr_fail scope ~loc error)
   | Let
       { binder
       ; nonrec_
@@ -2112,6 +2175,11 @@ and expr_type_of_view
        when Expectation.is_required hint && not (Unify.clash expected ty) ->
        ignore (Unify.sub_ty t ~lower:ty ~upper:expected : (unit, _) Result.t)
      | Some _ | None -> ());
+    let scope =
+      { scope with
+        yield_target = Scope.Yield_target.enter_function scope.yield_target ~loc
+      }
+    in
     let (body, partials), made =
       Mode_rules.Alloc.closure modes at ~loc (fun closure ->
         check_body t scope ~closure ~fn ~loc)
@@ -2909,6 +2977,187 @@ and expr_type_of_view
 and discarded t scope expr =
   expr_type t scope ~at:(Mode_rules.Expected.fresh (Scope.modes scope)) ~expr
 
+(* [f x] of a written [f] whose type is known not to be a function: a call of
+   the callable [f] is [call (&f) x] ([Fn_mut]) where [f] is mutable,
+   [call_read_only (&f) x] ([Fn]) where it is not, and [call f x] where [f] is a
+   pointer to one. Of a function or a type not known yet, it is an ordinary
+   application. *)
+and callable_application t (scope : Scope.t) ~loc f x =
+  match f, x with
+  | Source.Expr.Syntax f_syntax, Syntax x ->
+    let callee =
+      callee_place
+        t
+        scope
+        f_syntax
+        ~default:`Arrow
+        ~k:(fun (ty, mutable_, name) ->
+          match Type.canonical_ty ty with
+          | TArrow _ | TVar _ | TImplicit _ -> `Arrow
+          | ty when Type.is_error ty -> `Arrow
+          | TCon _ when Option.is_some (Type.of_ptr ty) -> `Call_pointer
+          | TCon (con, _)
+            when Option.is_some (Builtin_type.find_kind con)
+                 || Canonical_name.equal con Prelude_name.box -> `Not_callable
+          | TTuple _ | TRecord _ | TVariant _ | TCode _ -> `Not_callable
+          | TCoroutine _ when not mutable_ -> `Not_mutable name
+          | TCon _ | TCoroutine _ | TFrame _ | TPackage _ ->
+            `Call_place mutable_)
+    in
+    let call ?(nontail = false) name args =
+      let wrap e =
+        if nontail then Located.create ~loc (Syntax.Expr.Nontail e) else e
+      in
+      `Call
+        (Source.Expr.Syntax
+           (wrap
+            @@ List.fold
+                 args
+                 ~init:
+                   (Located.create
+                      ~loc
+                      (Syntax.Expr.Var
+                         ( Syntax.Decl_path.Resolved
+                             (Syntax.Decl_name.of_canonical name)
+                         , Syntax.Annot.none )))
+                 ~f:(fun acc arg ->
+                   Located.create ~loc (Syntax.Expr.App (acc, arg)))))
+    in
+    (* Of the error's type, as [f]'s own check finds it. *)
+    let error kind =
+      let checked = discarded t scope f in
+      `Error (Typecheck_error.create ~loc:f_syntax.loc (kind checked.ty))
+    in
+    (match callee with
+     | `Arrow -> `Arrow
+     | `Call_pointer -> call Prelude_name.call [ f_syntax; x ]
+     | `Not_callable -> error (fun ty -> Not_callable ty)
+     | `Not_mutable name -> error (fun ty -> Callable_not_mutable { name; ty })
+     | `Call_place mutable_ ->
+       let addr =
+         Located.create ~loc:f_syntax.loc (Syntax.Expr.Addr f_syntax)
+       in
+       call
+         ~nontail:true
+         (if mutable_ then Prelude_name.call else Prelude_name.call_read_only)
+         [ addr; x ])
+  | _ -> `Arrow
+
+(* What [f] names, without checking it, if it is a place whose type its parts
+   determine: a local, a value of a local module or a toplevel, a field of one,
+   a dereference, an address, or a literal. [k] is given its type, whether the
+   place is mutable, and its name; else the result is [default]. Its check, as
+   part of the call, has the last word: looking into a field unifies its record
+   with the place's type, so [k] runs in a probe that is rolled back, after what
+   the place's root names is found, which may check it. *)
+and callee_place
+  : 'r.
+  Fresh.t
+  -> Scope.t
+  -> Syntax.Expr.t
+  -> default:'r
+  -> k:(Type.ty * bool * string -> 'r)
+  -> 'r
+  =
+  fun t scope f ~default ~k ->
+  match f.txt with
+  | Lit lit -> k (Syntax.Lit.ty lit, false, "")
+  (* Its scheme is only looked at, not instantiated: instantiating would add its
+     bounds to the variables they mention. *)
+  | Var (path, _) ->
+    Option.value_map (callee_path_type t scope path ~loc:f.loc) ~default ~f:k
+  | Field (inner, field) ->
+    callee_place t scope inner ~default ~k:(fun (inner_ty, mutable_, _) ->
+      let probe () =
+        let record =
+          Option.map
+            (Members.Known.unqualified_field (Source.Field.Path field))
+            ~f:(fun _ -> inner_ty)
+        in
+        match
+          Members.field_type t scope (Path field) ~record ~loc:field.loc
+        with
+        | Error (_ : Typecheck_error.t) -> default
+        | Ok (_, record, field_ty) ->
+          (match Unify.unify_ty t ~ty1:record ~ty2:inner_ty with
+           | Ok () ->
+             k (field_ty, mutable_, Syntax.Decl_path.to_string field.txt)
+           | Error (_ : Unification_error.t) -> default)
+      in
+      match Unify.atomically (fun () -> Error (probe ())) with
+      | Ok (_ : Nothing.t) -> .
+      | Error result -> result)
+  | Deref inner ->
+    callee_place t scope inner ~default ~k:(fun (pointer_ty, _, name) ->
+      match Type.of_ptr pointer_ty with
+      | Some (pointee, _) -> k (pointee, true, name)
+      | None -> default)
+  | Addr inner ->
+    callee_place t scope inner ~default ~k:(fun (ty, _, name) ->
+      k (Type.ptr ty, false, name))
+  | _ -> default
+
+(* What [path] names, as an application's callee: its type (as
+   [var_or_implicit_app_type] finds it), whether it is mutable, and its name. *)
+and callee_path_type t (scope : Scope.t) (path : Syntax.Decl_path.t) ~loc =
+  let name = Syntax.Decl_path.to_string path in
+  let toplevel () =
+    match Module_scope.find_value scope.module_ path ~loc with
+    | Ok (Toplevel { name = cn; seals; views = _ })
+      when not (Module_scope.in_cut_instance scope.module_ cn) ->
+      seen_toplevel_entry
+        t
+        scope
+        (Program_env.toplevel scope.program cn)
+        ~seals
+        ~loc
+      |> Result.ok
+      |> Option.map ~f:(fun (entry : Env.Entry.t) ->
+        entry.scheme, Option.is_some entry.held, name)
+    | Ok (Toplevel _ | Prim _ | Intrinsic _ | Unbound)
+    | Error (_ : Typecheck_error.t) -> None
+  in
+  let local_imp_fun =
+    match path with
+    | Path [ Name name ] -> Scope.find_local_implicit_fun scope name
+    | _ -> None
+  in
+  match local_imp_fun with
+  | Some lif -> Some (lif.scheme, false, name)
+  | None ->
+    (match Pack_check.find_local_value scope path with
+     | Some (Ok binding) ->
+       let mut_ =
+         match binding with
+         | Local { mut_; _ } | Package_slot { mut_; _ } | Toplevel { mut_; _ }
+           -> mut_
+       in
+       Option.map (value_binding_scheme t scope binding ~loc) ~f:(fun scheme ->
+         scheme, mut_, name)
+     | Some (Error (_ : Typecheck_error.t)) -> None
+     | None ->
+       (match path with
+        | Path [ Name local ] ->
+          (match Env.lookup scope.locals local ~level:scope.level with
+           | Bound entry -> Some (entry.scheme, Option.is_some entry.held, name)
+           | Forgotten -> None
+           | Unbound -> toplevel ())
+        | Path _ | Root _ | Resolved _ | Resolved_module _ -> toplevel ()))
+
+(* The type of the value [binding] names, as its users see it: through the
+   signatures that seal it. *)
+and value_binding_scheme t scope (binding : Local_module.Value_binding.t) ~loc =
+  match binding with
+  | Local { entry; _ } -> Some entry.scheme
+  | Package_slot { ty; _ } -> Some ty
+  | Toplevel { toplevel; seals; sealed_ty; _ } ->
+    (match sealed_ty with
+     | Some ty -> Some ty
+     | None ->
+       seen_toplevel_entry t scope toplevel ~seals ~loc
+       |> Result.ok
+       |> Option.map ~f:(fun (e : Env.Entry.t) -> e.scheme))
+
 and application_type
   ?expected
   ~hint
@@ -3205,11 +3454,27 @@ and let_type_k
                 : Error_sink.Reported.t));
          decided
            (Var_layout.decide layouts ~rank:scope.rank ~finality:Provisional);
+         extend_frames t scope;
          Scheme.generalize t ~rank:scope.rank tys));
   if not generalized
   then (
     Unify.lower_ty ~rank:scope.rank ty;
-    decided (Var_layout.decide layouts ~rank:scope.rank ~finality:Provisional));
+    decided (Var_layout.decide layouts ~rank:scope.rank ~finality:Provisional))
+  else if Type.has_generic_variable ty
+  then (
+    Typed.Ident.map_info
+      ident
+      ~owner:(Program_env.owner scope.program)
+      ~f:(fun info -> { info with polymorphic = true });
+    Hashtbl.set
+      scope.program.polymorphic_reaches
+      ~key:ident
+      ~data:(Suspension_plan.definition_reaches ~ident ~args body));
+  (* Its scope is what [k] checks: past it, nothing refers to it. *)
+  let in_scope f =
+    Exn.protect ~f ~finally:(fun () ->
+      Hashtbl.remove scope.program.polymorphic_reaches ident)
+  in
   match
     ( k_row_implicit_fun
     , Source.Binder.binding_name binder
@@ -3242,7 +3507,7 @@ and let_type_k
       ; def_functor_body_sites = scope.functor_body_sites
       }
     in
-    k_lif lif
+    in_scope (fun () -> k_lif lif)
   | _ ->
     let entry_opt =
       Option.map (Source.Binder.binding_name binder) ~f:(fun name ->
@@ -3266,8 +3531,9 @@ and let_type_k
                    ~var:(Scope.mode_var scope)) ))
     in
     let in_ =
-      Env.with_bindings scope.locals (Option.to_list entry_opt) ~f:(fun () ->
-        k (Option.map entry_opt ~f:snd))
+      in_scope (fun () ->
+        Env.with_bindings scope.locals (Option.to_list entry_opt) ~f:(fun () ->
+          k (Option.map entry_opt ~f:snd)))
     in
     node
       ~made:
@@ -3286,6 +3552,7 @@ and let_type_k
          ; body
          ; in_
          ; generalized
+         ; yielding = false
          })
       in_.ty
 
@@ -3557,6 +3824,93 @@ and resolve_explicit_implicit_arg
        in
        `Resolved (Implicit_resolve.Resolved.Static mpath))
 
+(* Whether [resolved] is of the frame of a literal whose component is not
+   finished: its frame's type is not yet final, so it can't be a static
+   instance's, which its own component would generalise. *)
+and holds_unfinished_frame
+  (program : Program_env.t)
+  (resolved : Implicit_resolve.Resolved.t)
+  =
+  let unfinished =
+    Stack.fold program.checking ~init:Coroutine_id.Set.empty ~f:(fun acc scc ->
+      List.fold (Scc_frame.frame_checks scc) ~init:acc ~f:(fun acc pending ->
+        Set.add acc (Frame_recursion.Pending.coroutine_id pending)))
+  in
+  let rec go : Implicit_resolve.Resolved.t -> bool = function
+    | Static _ | Local _ -> false
+    | Apply_implicit { args; _ } -> List.exists args ~f:go
+    | Synthesized { plan; target_ty; _ } ->
+      (match plan, Type.canonical_ty target_ty with
+       | Coroutine_frame _, TCoroutine { frame; _ } ->
+         (match Type.canonical_ty frame with
+          | TFrame { id = Literal id; _ } -> Set.mem unfinished id
+          | _ -> false)
+       | _ -> false)
+      || List.exists (Implicit_resolve.Resolved.synth_sub_resolved plan) ~f:go
+  in
+  (not (Set.is_empty unfinished)) && go resolved
+
+(* An application of the implicit module [owner], of type and mode parameters
+   [params]: each instantiated afresh, as what its arguments are determines. *)
+and implicit_instance
+  t
+  (scope : Scope.t)
+  owner
+  (params : Type_env.Implicit_param.t list)
+  : Type_env.Implicit_instance.t
+  =
+  let args =
+    Local_module.fresh_type_args
+      t
+      ~type_env:scope.program.type_env
+      ~modes:scope.program.modes
+      ~rank:scope.rank
+      (List.map params ~f:(function
+        | Type_env.Implicit_param.Ty (_, _, ty) -> Type.ATy ty
+        | Mode (_, mv) -> AMode (Mode_arg.Var mv)))
+  in
+  List.fold2_exn
+    params
+    args
+    ~init:
+      { Type_env.Implicit_instance.owner
+      ; tys = Canonical_name.Map.empty
+      ; modes = Int.Map.empty
+      }
+    ~f:(fun acc param arg ->
+      match param, arg with
+      | Ty (_, cn, _), ATy ty ->
+        { acc with tys = Map.set acc.tys ~key:cn ~data:ty }
+      | Mode (_, mv), AMode (Var fresh) ->
+        { acc with modes = Map.set acc.modes ~key:(Mode.Var.id mv) ~data:fresh }
+      | (Ty _ | Mode _), _ ->
+        raise_s [%message "implicit_instance: an argument of another kind"])
+
+(* An implicit functor with type parameters, or applied to a module with them:
+   each use instantiates them afresh, so the application is not one static
+   instance. *)
+and applies_type_parameterised
+  t
+  (scope : Scope.t)
+  (resolved : Implicit_resolve.Resolved.t)
+  =
+  let has_type_params path =
+    match
+      Implicit_env.find_entry t scope.program ~viewpoint:scope.module_ path
+    with
+    | Some entry -> not (List.is_empty entry.type_params)
+    | None -> false
+  in
+  match resolved with
+  | Apply_implicit { functor_path; args } ->
+    has_type_params functor_path
+    || List.exists args ~f:(fun (arg : Implicit_resolve.Resolved.t) ->
+      match arg with
+      | Static path -> has_type_params path
+      | Apply_implicit _ -> applies_type_parameterised t scope arg
+      | Local _ | Synthesized _ -> false)
+  | Static _ | Local _ | Synthesized _ -> false
+
 and materialize_resolved_as_local
   ?(self_entries = Int.Table.create ())
   ?(self_mods = Int.Table.create ())
@@ -3603,6 +3957,7 @@ and materialize_resolved_as_local
     k scope lm source
   | Apply_implicit { functor_path; args } ->
     if (not (Implicit_resolve.Resolved.contains_local resolved))
+       && (not (applies_type_parameterised t scope resolved))
        && Hashtbl.is_empty self_entries
     then (
       match
@@ -3650,7 +4005,8 @@ and materialize_resolved_as_local
                (Module_scope.path functor_scope);
              (match Module_scope.implicit_module_info functor_scope with
               | Some
-                  { implicit_params
+                  { type_params
+                  ; implicit_params
                   ; rhs = Some (Implicit_struct body_items)
                   ; decl_scope
                   ; _
@@ -3660,13 +4016,28 @@ and materialize_resolved_as_local
                     ~viewer:cur_scope.module_
                     decl_scope
                 in
+                let implicit_instance =
+                  if List.is_empty type_params
+                  then None
+                  else
+                    Some
+                      (implicit_instance
+                         t
+                         cur_scope
+                         (Module_scope.path functor_scope)
+                         (Compiled_sig_elab.ensure_implicit_type_params
+                            cur_scope.program
+                            functor_scope))
+                in
                 let f_scope =
                   bind_specialised_implicits_into_scope
                     t
                     { cur_scope with
                       module_ = f_module
+                    ; implicit_instance
                     ; annotation_vars =
                         Type_env.Annotation_vars.create
+                          ?implicit_instance
                           cur_scope.program.type_env
                           ~module_:f_module
                           ~rank:cur_scope.rank
@@ -3731,6 +4102,7 @@ and materialize_resolved_as_local
     in
     if (not (Implicit_resolve.Resolved.contains_local resolved))
        && (not (Implicit_resolve.Resolved.contains_open_row resolved))
+       && (not (holds_unfinished_frame scope.program resolved))
        && Hashtbl.is_empty self_entries
     then (
       match
@@ -3866,6 +4238,7 @@ and materialize_resolved_as_local
                   { ty = synth.target_ty
                   ; level = cur_scope.level
                   ; mode = Some arg_mode_var
+                  ; polymorphic = false
                   }
                 cur_scope.program.stamps
                 "$x"
@@ -4164,6 +4537,7 @@ and materialize_resolved_as_local
                        ; result_annot = None
                        ; mode = None
                        ; generalized = false
+                       ; yielding = false
                        ; body = copy_body
                        ; in_ = in_expr
                        })
@@ -4180,6 +4554,7 @@ and materialize_resolved_as_local
                    ; result_annot = None
                    ; mode = None
                    ; generalized = false
+                   ; yielding = false
                    ; body = free_body
                    ; in_ = with_copy
                    })
@@ -4509,6 +4884,7 @@ and materialize_resolved_as_local
                        ; result_annot = None
                        ; mode = None
                        ; generalized = false
+                       ; yielding = false
                        ; body = copy_body
                        ; in_ = inner_after_wrappers
                        })
@@ -4526,6 +4902,7 @@ and materialize_resolved_as_local
                      ; result_annot = None
                      ; mode = None
                      ; generalized = false
+                     ; yielding = false
                      ; body = free_dispatch_body
                      ; in_ = with_copy_dispatch
                      })
@@ -4682,6 +5059,10 @@ and specialize_inline_expr
             let spec_base =
               { after_scope with
                 module_ = spec_module
+              ; yield_target =
+                  Scope.Yield_target.enter_function
+                    after_scope.yield_target
+                    ~loc:(Source.Expr.loc body)
               ; rank = spec_rank
               ; locals = def_locals
               ; local_modules = def_local_modules
@@ -4820,6 +5201,7 @@ and specialize_inline_expr
                        ; result_annot = fn.result_annot
                        ; mode = mode_annot
                        ; generalized = false
+                       ; yielding = false
                        ; body = checked_body
                        ; in_ = var_expr
                        })
@@ -5145,9 +5527,10 @@ and instantiate_and_defer_implicit
           in
           let has_local =
             row_uses_local
-            || List.exists
-                 resolved_args
-                 ~f:Implicit_resolve.Resolved.contains_local
+            || List.exists resolved_args ~f:(fun resolved ->
+              Implicit_resolve.Resolved.contains_local resolved
+              || applies_type_parameterised t scope resolved
+              || holds_unfinished_frame scope.program resolved)
           in
           let row_keys, bound_row_scheme =
             if List.is_empty closed_overrides
@@ -5458,6 +5841,7 @@ and instantiate_and_defer_implicit
         { min_unbound_rank =
             (fun () ->
               Implicit_resolve.min_unbound_rank (all_deferred_targets ()))
+        ; targets = (fun () -> List.map (all_deferred_targets ()) ~f:snd)
         ; settle
         };
       node (Settled_splice settled) call_ty))
@@ -5513,14 +5897,8 @@ and var_or_implicit_app_type
             | Some (Ok binding) ->
               let scheme_opt =
                 match binding with
-                | Local { entry; _ } -> Some entry.scheme
-                | Toplevel { toplevel; seals; sealed_ty; _ } ->
-                  (match sealed_ty with
-                   | Some ty -> Some ty
-                   | None ->
-                     seen_toplevel_entry t scope toplevel ~seals ~loc
-                     |> Result.ok
-                     |> Option.map ~f:(fun (e : Env.Entry.t) -> e.scheme))
+                | Local _ | Toplevel _ ->
+                  value_binding_scheme t scope binding ~loc
                 | Package_slot _ -> None
               in
               (match scheme_opt with
@@ -5702,6 +6080,7 @@ and check_local_implicit_let
     ; pending_splices = Pending_splices.create ()
     ; pending_implicits = Queue.create ()
     ; in_generic_implicit_body = true
+    ; yield_target = Scope.Yield_target.enter_function scope.yield_target ~loc
     }
   in
   let gen_scope, isigs =
@@ -5773,6 +6152,7 @@ and check_local_implicit_let
       b
   in
   Scope.settle_pending ~bubble_to:scope body_check_scope;
+  extend_frames t scope;
   Scheme.generalize t ~rank:scope.rank [ full_ty ];
   let in_scope =
     match lif_opt with
@@ -5845,6 +6225,7 @@ and check_anon_implicit_fun
       b
   in
   Scope.settle_pending ~bubble_to:scope gen_scope;
+  extend_frames t scope;
   Scheme.generalize t ~rank:scope.rank [ full_ty ];
   instantiate_and_defer_implicit
     t
@@ -6536,6 +6917,7 @@ and quote_type
       { scope with
         level = scope.level + 1
       ; quote = Some quote
+      ; yield_target = Outside
       ; locks = { id = Fresh.id t; kind = Quote quote.mode } :: scope.locks
       }
       ~at:quoted
@@ -6676,6 +7058,7 @@ and splice_type
     | Some quote ->
       ( { quote.outside with
           rank = scope.rank
+        ; yield_target = Outside
         ; locks = { id = Fresh.id t; kind = Splice } :: scope.locks
         ; pending_splices = scope.pending_splices
         ; pending_implicits = scope.pending_implicits
@@ -6685,6 +7068,7 @@ and splice_type
       (* Run once checked, so of a binding group of its own. *)
       ( { scope with
           level = scope.level - 1
+        ; yield_target = Outside
         ; annotation_vars =
             Type_env.Annotation_vars.create
               scope.program.type_env
@@ -7042,24 +7426,56 @@ and record_update_type
        in
        if unified then update else node (Error [ update ]) Type.error)
 
-(* Matches in generated code were checked where they were written, in quotes. *)
-and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
-  let variant_constructors type_name =
-    match Type_env.variant_constructors scope.program.type_env type_name with
-    | Ok constructors ->
-      Option.map
-        constructors
-        ~f:
-          (List.map ~f:(fun (constructor : Type_env.Constructor.t) ->
-             ( { Typed.Constructor_ref.type_name
-               ; name = constructor.name
-               ; index = constructor.index
-               ; views = []
-               }
-             , List.length constructor.args )))
-    | Error (_ : Typecheck_error.t) -> None
+(* What exhaustiveness checking knows of the types of [scope], and how it names
+   their declarations: relative to the innermost enclosing module that has them. *)
+and coverage_info t (scope : Scope.t) =
+  let subst_decl ~params ~args ty =
+    if Compiled_sig.same_param_kinds params args
+    then Compiled_sig.substitute_params t ~params ~args ty
+    else ty
   in
-  (* Relative to the innermost enclosing module that has it. *)
+  let type_decl type_name =
+    Type_env.viewed_type_decl
+      scope.program.type_env
+      ~viewpoint:scope.module_
+      type_name
+  in
+  let type_info : Exhaustiveness.Type_info.t =
+    { variant_constructors =
+        (fun type_name args ->
+          match type_decl type_name with
+          | Some { params; kind = Variant constructors; _ } ->
+            Some
+              (List.mapi
+                 constructors
+                 ~f:(fun index (ctor : Signature.Constructor.t) ->
+                   ( { Typed.Constructor_ref.type_name
+                     ; name = Canonical_name.create type_name.module_ ctor.name
+                     ; index
+                     ; views = []
+                     }
+                   , List.map ctor.args ~f:(subst_decl ~params ~args) )))
+          | Some { kind = Record _ | Alias _ | Abstract | Abstract_unsized; _ }
+          | None -> None)
+    ; record_fields =
+        (fun type_name args ->
+          match type_decl type_name with
+          | Some { params; kind = Record fields; _ } ->
+            Some
+              (List.map fields ~f:(fun (field : Signature.Field.t) ->
+                 subst_decl ~params ~args field.ty))
+          | Some { kind = Variant _ | Alias _ | Abstract | Abstract_unsized; _ }
+          | None -> None)
+    ; expand_alias =
+        (fun type_name args ->
+          match type_decl type_name with
+          | Some { params; kind = Alias body; _ } ->
+            Some (subst_decl ~params ~args body)
+          | Some
+              { kind = Variant _ | Record _ | Abstract | Abstract_unsized; _ }
+          | None -> None)
+    }
+  in
   let name (decl : Canonical_name.t) =
     match decl.module_.root with
     | Prelude | Self _ | Local _ -> Canonical_name.to_string_hum decl
@@ -7075,8 +7491,13 @@ and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
       Canonical_name.to_string_hum
         { decl with module_ = Module_path.program rest }
   in
+  type_info, name
+
+(* Matches in generated code were checked where they were written, in quotes. *)
+and report_coverage t (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
+  let type_info, name = coverage_info t scope in
   let { Exhaustiveness.Result.missing; unused } =
-    Exhaustiveness.check_match ~variant_constructors ~name ~scrutinee cases
+    Exhaustiveness.check_match ~type_info ~name ~scrutinee cases
   in
   Option.iter missing ~f:(fun missing ->
     Scope.warning
@@ -7097,7 +7518,7 @@ and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
   unused_cases
     Unused_exception_arm
     exception_cases
-    (Exhaustiveness.check_exception_arms ~variant_constructors exception_cases)
+    (Exhaustiveness.check_exception_arms ~type_info exception_cases)
 
 and match_type
   ?expected
@@ -7263,6 +7684,7 @@ and match_type
                   ~f:(fun ((pattern : Typed.Pattern.t), _) ->
                     Type.contains_error pattern.ty)) ->
      report_coverage
+       t
        scope
        ~loc
        ~scrutinee:scrutinee.ty
@@ -7271,6 +7693,562 @@ and match_type
    | Syntax _ | Generated _ | Decoded _ | Within_viewpoint _ -> ());
   let match_ = node (Match { scrutinee; cases; exception_cases }) result in
   if !patterns_failed then node (Error [ match_ ]) result else match_
+
+(* [fun p => body] ([fun p =>> body] if [unboxed_closure]): an unboxed value,
+   its frame holding what [body] captures, of a frame type of its own. *)
+and coroutine_type
+  ?literal
+  t
+  (scope : Scope.t)
+  ~(at : Mode_rules.Expected.t)
+  ~loc
+  ~(arg : Source.Pattern.t)
+  ~(arg_annot : Syntax.Annot.t)
+  ~ret_annot
+  ~body
+  ~unboxed_closure
+  =
+  let modes = Scope.modes scope in
+  let mark = Program_env.mark scope.program in
+  let id =
+    match literal with
+    | Some id -> id
+    | None -> Fresh.coroutine_id t ~loc
+  in
+  Option.iter
+    arg_annot.ty
+    ~f:(Type_env.Annotation_vars.pre_register_unsized scope.annotation_vars);
+  Option.iter
+    ret_annot
+    ~f:(Type_env.Annotation_vars.pre_register_unsized scope.annotation_vars);
+  let annotated = function
+    | None -> Scope.fresh_ty t scope, None
+    | Some annot ->
+      (match Scope.elaborate_resolved scope annot with
+       | Ok (ty, resolved) -> ty, Some resolved
+       | Error error ->
+         ignore (Scope.report scope error : Error_sink.Reported.t);
+         Scope.fresh_ty t scope, None)
+  in
+  let arg_ty, arg_annot_ty = annotated arg_annot.ty in
+  let body_ty, ret_annot = annotated ret_annot in
+  (match Type_env.Annotation_vars.verify_unsized scope.annotation_vars with
+   | Ok () -> ()
+   | Error err -> ignore (Scope.report scope err : Error_sink.Reported.t));
+  let arg_mode =
+    Mode_rules.annotated modes arg_annot.mode ~var:(Scope.mode_var scope)
+  in
+  Program_env.add_parameter_mode scope.program arg_mode;
+  let yield_mode = Scope.arrow_mode scope in
+  let ret_mode = Scope.arrow_mode scope in
+  let yield_ty, ret_ty =
+    if unboxed_closure
+    then body_ty, Type.never
+    else Scope.fresh_ty t scope, body_ty
+  in
+  let ctx : Scope.Coroutine_ctx.t =
+    { id
+    ; arg_ty
+    ; arg_mode
+    ; yield_ty
+    ; yield_mode
+    ; ret_ty
+    ; ret_mode
+    ; unboxed_closure
+    }
+  in
+  let pattern, body =
+    Mode_rules.Coroutine.frame modes at ~loc (fun frame ->
+      let inner =
+        { (Scope.enter_closure t scope frame) with
+          yield_target = Coroutine ctx
+        ; params = { Scope.Param.ty = arg_ty; mode = arg_mode } :: scope.params
+        }
+      in
+      let modes = Scope.modes inner in
+      let pattern, bindings =
+        Variant_match.pattern_type
+          t
+          inner
+          ~at
+          Variant_match.empty
+          ~pattern:arg
+          ~scrutinee:arg_ty
+      in
+      let mark = Program_env.mark scope.program in
+      Duplicates.report
+        scope
+        (List.map bindings ~f:(fun (var : Pattern_var.t) ->
+           { Located.txt = Typed.Ident.to_string var.ident; loc = var.loc }))
+        ~error:(fun name -> Duplicate_pattern_variable name);
+      let pattern =
+        if Scope.unifies t scope ~ty1:arg_ty ~ty2:pattern.ty ~loc:pattern.loc
+           && Option.is_none
+                (Program_env.reported_since scope.program ~since:mark)
+        then (
+          (match
+             Variant_match.close
+               t
+               scope
+               ~scrutinee:arg_ty
+               ~loc:pattern.loc
+               [ pattern ]
+           with
+           | Error error ->
+             ignore (Scope.report scope error : Error_sink.Reported.t)
+           | Ok () ->
+             if not (Type.contains_error arg_ty)
+             then (
+               let type_info, name = coverage_info t scope in
+               let { Exhaustiveness.Result.missing; unused = _ } =
+                 Exhaustiveness.check_match
+                   ~type_info
+                   ~name
+                   ~scrutinee:arg_ty
+                   [ pattern ]
+               in
+               Option.iter missing ~f:(fun missing ->
+                 ignore
+                   (Scope.report
+                      scope
+                      (Typecheck_error.create
+                         ~loc:pattern.loc
+                         (Coroutine_parameter_not_exhaustive
+                            (Exhaustiveness.Counterexample.to_string missing)))
+                    : Error_sink.Reported.t))));
+          pattern)
+        else Typed.Pattern.error [ pattern ] ~loc:pattern.loc
+      in
+      let param_mode =
+        Mode_shape.opaque (Mode_rules.Coroutine.param modes ~arg_mode ~loc)
+      in
+      let body_mode = if unboxed_closure then yield_mode else ret_mode in
+      let body =
+        Mode_rules.Coroutine.body
+          modes
+          ~res_mode:body_mode
+          ~ty:body_ty
+          (fun at ->
+             Env.with_bindings
+               inner.locals
+               (List.map bindings ~f:(fun (var : Pattern_var.t) ->
+                  let mode, shape =
+                    Mode_rules.Binding.component
+                      modes
+                      param_mode
+                      var.paths
+                      ~loc:var.loc
+                  in
+                  ( Typed.Ident.to_string var.ident
+                  , Scope.entry
+                      inner
+                      ~ident:var.ident
+                      ~scheme:var.ty
+                      ?shape
+                      ~mode )))
+               ~f:(fun () -> check_expr t inner ~at ~expr:body ~ty:body_ty))
+      in
+      ( pattern
+      , Yielding_lets.check body ~report:(fun error ->
+          ignore (Scope.report scope error : Error_sink.Reported.t)) ))
+  in
+  let body_captures =
+    Captures.run_time_free_locals
+      ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents pattern))
+      ~in_scope:(fun _ -> true)
+      body
+  in
+  let reached =
+    Suspension_plan.reached
+      ~captures:body_captures
+      ~reaches:(Hashtbl.find scope.program.polymorphic_reaches)
+  in
+  let plan =
+    if Option.is_none (Program_env.reported_since scope.program ~since:mark)
+    then
+      Some
+        (Suspension_plan.create
+           ~id
+           ~arg:pattern
+           ~body
+           ~reached
+           ~unboxed_closure
+           ~stamps:scope.program.stamps
+           ~level:scope.level)
+    else None
+  in
+  (* A generalized local's generic variables are its own, instantiated where it
+     is used, not the frame's. *)
+  let frame_ty ident =
+    if Suspension_plan.is_polymorphic ident
+    then None
+    else Option.map (Typed.Ident.find_info ident) ~f:(fun info -> info.ty)
+  in
+  let captured =
+    match plan with
+    | Some plan -> Suspension_plan.captures plan
+    | None -> body_captures @ reached
+  in
+  let base_args =
+    [ arg_ty; yield_ty; ret_ty ] @ List.filter_map captured ~f:frame_ty
+  in
+  let side mode = Arrow_modes.Side.Var mode in
+  let coroutine_modes : Coroutine_modes.t =
+    if unboxed_closure
+    then
+      Coroutine_modes.unboxed_closure
+        ~arg:(side arg_mode)
+        ~yield:(side yield_mode)
+    else { arg = side arg_mode; yield = side yield_mode; ret = side ret_mode }
+  in
+  let extension = Scope.fresh_ty t scope in
+  let frame_args = base_args @ [ extension ] in
+  let ty =
+    Type.TCoroutine
+      { arg = arg_ty
+      ; yield = yield_ty
+      ; ret = ret_ty
+      ; frame = TFrame { id = Literal id; args = frame_args }
+      ; modes = coroutine_modes
+      }
+  in
+  let node =
+    expr_node
+      ~loc
+      (Coroutine
+         { id
+         ; arg = pattern
+         ; arg_annot = { arg_annot with ty = arg_annot_ty }
+         ; ret_annot
+         ; unboxed_closure
+         ; body
+         ; reached
+         })
+      ty
+  in
+  Option.iter plan ~f:(fun plan ->
+    check_suspensions scope plan;
+    record_frame_info scope plan ~frame_args ~copy:(Option.is_some literal) ~loc;
+    Scc_frame.add_frame_check
+      scope.scc
+      (Frame_recursion.Pending.create plan ~loc ~args:base_args ~extension));
+  node
+
+and extend_frames t (scope : Scope.t) =
+  Frame_recursion.extend t (Scc_frame.frame_checks scope.scc) ~rank:scope.rank
+
+and record_frame_info (scope : Scope.t) plan ~frame_args ~copy ~loc =
+  (* What a resume of the frame gives, which engines lay out with it. *)
+  ignore
+    (Type_env.check_decl_if_safe scope.program.type_env Prelude_name.step
+     : Signature.Type_decl.t option);
+  let captures = Suspension_plan.captures plan in
+  let captured_cell ident =
+    match
+      Env.find_binder
+        scope.locals
+        (Local ident)
+        ~name:(Typed.Ident.to_string ident)
+    with
+    | Some entry -> Option.is_some entry.held
+    | None -> false
+  in
+  let index = Typed.Ident.Table.create () in
+  let held = Queue.create () in
+  let slot ~captured ident =
+    Hashtbl.find_or_add index ident ~default:(fun () ->
+      let ty =
+        match Typed.Ident.find_info ident with
+        | Some info -> info.ty
+        | None ->
+          raise_s
+            [%message
+              "record_frame_info: a held local without an info"
+                (ident : Typed.Ident.t)]
+      in
+      let storage : Frame_decl.Held.Storage.t =
+        if Suspension_plan.is_polymorphic ident
+        then Static
+        else if (captured && captured_cell ident)
+                || Suspension_plan.is_shared_cell plan ident
+        then Cell
+        else Value
+      in
+      Queue.enqueue held { Frame_decl.Held.ty; storage };
+      Queue.length held - 1)
+  in
+  let layout =
+    { Frame_decl.Layout.captures = List.map captures ~f:(slot ~captured:true)
+    ; live =
+        List.map (Suspension_plan.suspensions plan) ~f:(fun s ->
+          List.map s.live ~f:(slot ~captured:false))
+    }
+  in
+  let id = Suspension_plan.coroutine_id plan in
+  let decl =
+    { Frame_decl.args = frame_args; held = Queue.to_list held; layout }
+  in
+  if not copy
+  then Frames.record_literal scope.program.frames id decl
+  else (
+    match Frames.record_copy scope.program.frames id decl with
+    | Ok () -> ()
+    | Error mismatch ->
+      let recorded =
+        match mismatch with
+        | Other_literal { recorded } -> Some recorded
+        | Other_shape -> None
+      in
+      ignore
+        (Scope.report
+           scope
+           (Typecheck_error.create
+              ~loc
+              (Coroutine_copy_mismatch { literal_loc = id.loc; recorded }))
+         : Error_sink.Reported.t))
+
+(* What is live across a suspension is kept in the frame, between two resumes:
+   it may not be local to either. *)
+and check_suspensions (scope : Scope.t) plan =
+  let modes = Scope.modes scope in
+  List.iter (Suspension_plan.suspensions plan) ~f:(fun suspension ->
+    List.iter suspension.live ~f:(fun ident ->
+      match Typed.Ident.find_info ident with
+      | Some { mode = Some mode; ty; _ } ->
+        Mode_rules.Coroutine.live_across
+          modes
+          ~mode
+          ~ty
+          ~name:(Typed.Ident.to_string ident)
+          ~suspension:suspension.loc
+      | Some { mode = None; _ } | None ->
+        raise_s
+          [%message
+            "check_suspensions: a live local without a mode"
+              (ident : Typed.Ident.t)]))
+
+(* Where a [yield] or [yield_from] at [loc] goes, if anywhere. *)
+and yield_ctx (scope : Scope.t) ~loc (what : Typecheck_error.Yield_kind.t) =
+  let error kind = Error (Typecheck_error.create ~loc kind) in
+  match scope.yield_target with
+  | Outside -> error (Yield_outside_coroutine what)
+  | Behind_function function_loc ->
+    error (Yield_across_function { what; function_loc })
+  | Behind_region (region, region_loc) ->
+    error (Yield_in_region { what; region; region_loc })
+  | Coroutine { unboxed_closure = true; _ } ->
+    error (Yield_in_unboxed_closure what)
+  | Coroutine ctx -> Ok ctx
+
+and yield_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc value =
+  match yield_ctx scope ~loc Yield with
+  | Error error ->
+    expr_fail scope ~loc ~children:[ discarded t scope value ] error
+  | Ok ctx ->
+    let modes = Scope.modes scope in
+    let value =
+      Mode_rules.Coroutine.yielded
+        modes
+        at
+        ~yield_mode:ctx.yield_mode
+        ~ty:ctx.yield_ty
+        ~loc
+        (fun at -> check_expr t scope ~at ~expr:value ~ty:ctx.yield_ty)
+    in
+    Mode_rules.Coroutine.resumed
+      modes
+      at
+      ~arg_mode:ctx.arg_mode
+      ~ty:ctx.arg_ty
+      ~loc;
+    expr_node ~loc (Yield value) ctx.arg_ty
+
+(* [yield_from child arg]: [child] is a coroutine, or a pointer to one, that
+   takes what the enclosing one is resumed with and yields what it yields. *)
+and yield_from_type
+  t
+  (scope : Scope.t)
+  ~(at : Mode_rules.Expected.t)
+  ~loc
+  child
+  arg
+  =
+  match yield_ctx scope ~loc Yield_from with
+  | Error error ->
+    expr_fail
+      scope
+      ~loc
+      ~children:[ discarded t scope child; discarded t scope arg ]
+      error
+  | Ok ctx ->
+    let modes = Scope.modes scope in
+    let child, child_mode =
+      Mode_rules.Coroutine.child modes at ~loc (fun at ->
+        expr_type t scope ~at ~expr:child)
+    in
+    let content, child_is_ptr =
+      match Type.of_ptr child.ty with
+      | Some (content, _) -> content, true
+      | None -> child.ty, false
+    in
+    let is_coroutine =
+      match Type.canonical_ty content with
+      | TCoroutine _ | TVar _ -> true
+      | ty -> Type.is_error ty
+    in
+    let is_user_coroutine =
+      match Type.canonical_ty content with
+      | TCon (con, _) ->
+        Option.is_none (Builtin_type.find_kind con)
+        && not (Canonical_name.equal con Prelude_name.box)
+      | TPackage _ -> true
+      | _ -> false
+    in
+    if (not is_coroutine) && is_user_coroutine
+    then (
+      (* Any [{C : Coroutine}]: resumed through the prelude's [resume], whose
+         implicit argument is resolved from the child's type. *)
+      if child_is_ptr
+      then Mode_rules.Coroutine.through_pointer modes child_mode ~loc:child.loc;
+      let ret_ty = Scope.fresh_ty t scope in
+      (* As a built-in child's, of the modes [resume] takes its argument and
+         gives its step at: the step holds both what is yielded and what is
+         returned. *)
+      let child_arg = Scope.arrow_mode scope in
+      let child_step = Scope.arrow_mode scope in
+      let arrow
+        ?(arg_mode = Scope.arrow_mode scope)
+        ?(res_mode = Scope.arrow_mode scope)
+        arg
+        res
+        : Type.ty
+        =
+        TArrow
+          ( arg
+          , res
+          , { arg = Var arg_mode
+            ; res = Var res_mode
+            ; curry = Var (Scope.arrow_mode scope)
+            } )
+      in
+      let resume_ty =
+        arrow
+          (Type.ptr content)
+          (arrow
+             ~arg_mode:child_arg
+             ~res_mode:child_step
+             ctx.arg_ty
+             (Type.TCon (Prelude_name.step, [ ATy ctx.yield_ty; ATy ret_ty ])))
+      in
+      Mode_rules.Coroutine.forwards
+        modes
+        ~child_arg
+        ~child_yield:child_step
+        ~arg_mode:ctx.arg_mode
+        ~yield_mode:ctx.yield_mode
+        ~loc;
+      let arg =
+        Mode_rules.Coroutine.child_arg
+          modes
+          at
+          ~arg_mode:child_arg
+          ~ty:ctx.arg_ty
+          ~loc
+          (fun at -> check_expr t scope ~at ~expr:arg ~ty:ctx.arg_ty)
+      in
+      Mode_rules.Coroutine.returned
+        modes
+        at
+        ~ret_mode:child_step
+        ~ty:ret_ty
+        ~loc;
+      let resume =
+        check_expr
+          t
+          scope
+          ~at:(Mode_rules.Expected.fresh modes)
+          ~expr:
+            (Source.Expr.Syntax
+               (Located.create
+                  ~loc
+                  (Syntax.Expr.Var
+                     ( Syntax.Decl_path.Resolved
+                         (Syntax.Decl_name.of_canonical Prelude_name.resume)
+                     , Syntax.Annot.none ))))
+          ~ty:resume_ty
+      in
+      expr_node
+        ~loc
+        (Yield_from
+           { child; child_is_ptr; arg; resume; yield_ty = ctx.yield_ty })
+        ret_ty)
+    else if not is_coroutine
+    then
+      expr_fail
+        scope
+        ~loc:child.loc
+        ~children:[ child; discarded t scope arg ]
+        (Typecheck_error.create
+           ~loc:child.loc
+           (Yield_from_not_coroutine child.ty))
+    else (
+      if child_is_ptr
+      then Mode_rules.Coroutine.through_pointer modes child_mode ~loc:child.loc;
+      let child_arg = Scope.arrow_mode scope in
+      let child_yield = Scope.arrow_mode scope in
+      let child_ret = Scope.arrow_mode scope in
+      let ret_ty = Scope.fresh_ty t scope in
+      let expected : Type.ty =
+        TCoroutine
+          { arg = ctx.arg_ty
+          ; yield = ctx.yield_ty
+          ; ret = ret_ty
+          ; frame = Scope.fresh_ty t scope
+          ; modes =
+              { arg = Var child_arg
+              ; yield = Var child_yield
+              ; ret = Var child_ret
+              }
+          }
+      in
+      let matches =
+        Scope.subtypes t scope ~lower:content ~upper:expected ~loc:child.loc
+      in
+      Mode_rules.Coroutine.forwards
+        modes
+        ~child_arg
+        ~child_yield
+        ~arg_mode:ctx.arg_mode
+        ~yield_mode:ctx.yield_mode
+        ~loc;
+      let arg =
+        Mode_rules.Coroutine.child_arg
+          modes
+          at
+          ~arg_mode:child_arg
+          ~ty:ctx.arg_ty
+          ~loc
+          (fun at -> check_expr t scope ~at ~expr:arg ~ty:ctx.arg_ty)
+      in
+      Mode_rules.Coroutine.returned modes at ~ret_mode:child_ret ~ty:ret_ty ~loc;
+      let resume =
+        expr_node
+          ~loc
+          (Var (Intrinsic Coroutine_resume, []))
+          (Type.arrow
+             (Type.ptr content)
+             (Type.arrow
+                ctx.arg_ty
+                (Type.TCon (Prelude_name.step, [ ATy ctx.yield_ty; ATy ret_ty ]))))
+      in
+      let node =
+        expr_node
+          ~loc
+          (Yield_from
+             { child; child_is_ptr; arg; resume; yield_ty = ctx.yield_ty })
+          ret_ty
+      in
+      if matches then node else expr_node ~loc (Error [ node ]) Type.error)
 
 (* [var] was checked at its mode, by [Mode_rules.annotated_use], and
    [elaborated] is [annot]'s type elaborated. *)
@@ -7445,6 +8423,7 @@ and apply_macro_type
           let outside =
             { scope with
               level = scope.level - 1
+            ; yield_target = Outside
             ; annotation_vars =
                 Type_env.Annotation_vars.create
                   program.type_env
@@ -7512,6 +8491,7 @@ and apply_macro_type
                 ~expr:(Source.Expr.Syntax macro_expr)
                 ~ty:macro_ty)
           in
+          Scc_finish.finish_code_frames t outside.program outside.scc;
           Scc_frame.hand_over outside.scc;
           checked, outside.level)
     in
@@ -7816,6 +8796,7 @@ and expand
           ; result_annot = None
           ; mode = None
           ; generalized = false
+          ; yielding = false
           ; body
           ; in_
           }

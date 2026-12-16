@@ -41,6 +41,13 @@ type t =
   | Arrow of t * t
   | Tuple of t list
   | Code of t * row
+  | Coroutine of
+      { arg : t
+      ; yield : t
+      ; ret : t
+      ; frame : t
+      }
+  | Frame of Frame_id.t * t list
   | Record of row
   | Variant of row
   | Package of package_sig
@@ -128,6 +135,7 @@ module Unification_error_key : sig
       | Structural_mismatch
       | Modes of Mode.Error.t
       | Unknown_variances of Canonical_name.t * Mode.Error.t
+      | Distinct_coroutine_frames of Frame_id.t * Frame_id.t
     [@@deriving compare, equal, hash, sexp_of]
   end
 

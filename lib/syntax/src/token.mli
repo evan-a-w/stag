@@ -26,6 +26,8 @@ type t =
   | Match
   | With
   | Fun
+  | Yield
+  | Yield_from
   | Exception
   | External
   | Type
@@ -57,6 +59,8 @@ type t =
   | Equal
   | Bar
   | Arrow
+  | Fat_arrow (** [=>] *)
+  | Fat_arrow_gt (** [=>>] *)
   | Larrow
   | Star
   | Amp

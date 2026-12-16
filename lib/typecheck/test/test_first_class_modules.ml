@@ -31,6 +31,7 @@ module Noop_interpreter : Interpreter_intf.S = struct
   let set_check_code () _ = ()
   let set_viewpoint_seal () _ = ()
   let set_fresh_type_id () _ = ()
+  let set_frames () _ = ()
   let add_type_decl () ~name:_ ~decl:_ = ()
   let add_scc () _ ~allocations:_ = ()
 

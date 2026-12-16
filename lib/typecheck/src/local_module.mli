@@ -97,6 +97,16 @@ val of_package_sig
     [let module M = StaticMod]). *)
 val of_static_module : viewpoint:Module_scope.t -> Module_scope.t -> t
 
+(** Fresh arguments for a declaration's type parameters [params]: a sized
+    parameter's is sized. *)
+val fresh_type_args
+  :  Fresh.t
+  -> type_env:Type_env.t
+  -> modes:Mode.Id_source.t
+  -> rank:Type.Rank.t
+  -> Type.arg list
+  -> Type.arg list
+
 (** Wraps a type-parameterised static [implicit module M ['a, ...] : S] as a
     local module, instantiating its [['a, ...]] type parameters to fresh
     [Unbound] variables at [rank] so [M.t] resolves polymorphically without

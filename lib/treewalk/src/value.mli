@@ -102,6 +102,28 @@ type t =
   | Sealed_expr of Syntax.Sealed_expr.t
   (** A [Stag.Sealed_expr.t], opaque to user code. *)
   | Package of package_slot_value array
+  | Coroutine of coroutine
+
+(** A coroutine frame, immutable: resuming one in a place replaces it there. *)
+and coroutine =
+  { plan : Suspension_plan.t
+  ; env : t Env.t (** Its captures. *)
+  ; level : int
+  ; type_subst : Type_subst.t
+  ; viewpoint : Module_path.t option
+  ; state : coroutine_state
+  }
+
+and coroutine_state =
+  | Start
+  | Suspended of
+      { resume : Suspension_plan.Block_id.t
+      ; live : (Typed.Ident.t * t Env.Slot.t) list
+      (** The slots of what is live there, kept so pointers into them stay
+          valid; a copy of the frame copies them. *)
+      }
+  | Done
+  | Running
 
 and package_slot_value =
   | Val of t

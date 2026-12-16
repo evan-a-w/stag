@@ -313,6 +313,19 @@ module Expr : sig
           ; expr : t
           }
       | Apply_macro of Syntax.Macro.t * Syntax.Expr.t
+      | Coroutine of
+          { literal : Coroutine_id.t option
+          (** Of generated or decoded code, a copy of a checked literal: the
+              literal itself, which the types of what the copy refers to (as the
+              instances of implicits made for it) name its frame by. *)
+          ; arg : Pattern.t
+          ; arg_annot : Syntax.Annot.t
+          ; ret_annot : Syntax.Type_expr.t option
+          ; body : t
+          ; unboxed_closure : bool
+          }
+      | Yield of t
+      | Yield_from of t * t
       | Error
   end
 

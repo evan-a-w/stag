@@ -215,6 +215,10 @@ module Expr : sig
     | Fresh_exn (** [ref] *)
     | Dynamic_exn_construct
     (** [exn_source, u32 n_modalities, member_modality*, u32 n_args, expr*] *)
+    | Coroutine
+    (** [i64 literal, loc literal (its [Coroutine_id]), pattern arg, annot arg, u8 has_ret, ref ret?, u8 unboxed_closure, expr body] *)
+    | Yield (** [expr] *)
+    | Yield_from (** [expr child, expr arg] *)
 
   include Enum with type t := t
 end
@@ -230,6 +234,9 @@ end
     - [Row_extend]:
       [string label, u32 presence, u32 assigned, u8 has_modes, (mode_side read, mode_side write)?, u32 ty, u32 rest]
     - [Row_empty], [Present], [Absent]: nothing.
+    - [Coroutine]: [u32 arg, u32 yield, u32 ret, u32 frame], mode_side (arg,
+      yield, ret)
+    - [Frame]: [i64 id, loc, u32 n, u32*]
 
     A canonical name is [module path, string]; a module path is
     [u8 root (prelude 0, program 1), u32 n, path_segment*]. A mode constant is a
@@ -250,6 +257,8 @@ module Ty_entry : sig
     | Absent
     | Presence_var
     | Package
+    | Coroutine
+    | Frame
 
   include Enum with type t := t
 end

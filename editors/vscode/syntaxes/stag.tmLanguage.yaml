@@ -7,7 +7,7 @@ fileTypes: [stag, stagi]
 variables:
   ident_char: '[A-Za-z0-9_'']'
   not_ident: '(?![A-Za-z0-9_''])'
-  keywords: '(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)'
+  keywords: '(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)'
   escape: '\\(?:[ntrb \\"'']|x[0-9A-Fa-f]{2}|25[0-5]|2[0-4][0-9]|[01][0-9]{2})'
 
 patterns:
@@ -167,7 +167,7 @@ repository:
   quote:
     name: meta.quote.stag
     begin: '\.<'
-    end: '>\.'
+    end: '(?<!=)(?<!=>)>\.'
     beginCaptures:
       '0': { name: keyword.control.quote.begin.stag }
     endCaptures:
@@ -322,7 +322,7 @@ repository:
           '1': { name: storage.type.module.stag }
           '2': { name: storage.type.type.stag }
           '3': { name: entity.name.type.module.stag }
-      - match: '\b(type)\s+(?:(nonrec)\s+)?(?!{{keywords}}{{not_ident}})([a-z_]{{ident_char}}*)(\[[^\]]*\])\s*(:)\s*(unsized){{not_ident}}'
+      - match: '\b(type)\s+(?:(nonrec)\s+)?(yield{{not_ident}}(?!\.)|(?!{{keywords}}{{not_ident}})[a-z_]{{ident_char}}*)(\[[^\]]*\])\s*(:)\s*(unsized){{not_ident}}'
         captures:
           '1': { name: storage.type.type.stag }
           '2': { name: keyword.other.nonrec.stag }
@@ -332,7 +332,7 @@ repository:
               - include: '$self'
           '5': { name: keyword.operator.colon.stag }
           '6': { name: storage.modifier.unsized.stag }
-      - match: '\b(type)\s+(?:(nonrec)\s+)?(?!{{keywords}}{{not_ident}})([a-z_]{{ident_char}}*)(?:\s*(:)\s*(unsized){{not_ident}})?'
+      - match: '\b(type)\s+(?:(nonrec)\s+)?(yield{{not_ident}}(?!\.)|(?!{{keywords}}{{not_ident}})[a-z_]{{ident_char}}*)(?:\s*(:)\s*(unsized){{not_ident}})?'
         captures:
           '1': { name: storage.type.type.stag }
           '2': { name: keyword.other.nonrec.stag }
@@ -383,7 +383,7 @@ repository:
 
   keyword:
     patterns:
-      - match: '\b(match|with){{not_ident}}(?:(\.)(?=[A-Za-z_]))?'
+      - match: '\b(match|with|yield|yield_from){{not_ident}}(?:(\.)(?=[A-Za-z_]))?'
         captures:
           '1': { name: keyword.control.$1.stag }
           '2': { name: punctuation.accessor.root.stag }
@@ -401,7 +401,7 @@ repository:
   code-type:
     name: meta.type.code.stag
     begin: '<(?![-=])'
-    end: '>(?![.=])|(?=>\.)'
+    end: '(?<!=)(?<!=>)>(?![.=])|(?<!=)(?<!=>)(?=>\.)'
     beginCaptures:
       '0': { name: punctuation.definition.code-type.begin.stag }
     endCaptures:
@@ -412,7 +412,7 @@ repository:
   # The context of a code type, directly after it, as in <int>{x : int}.
   code-type-context:
     name: meta.type.code.context.stag
-    begin: '(?<=[^-=]>)\s*(\{)(?![a-z_]*\|)'
+    begin: '(?<=[^-=]>)(?<!=>>)\s*(\{)(?![a-z_]*\|)'
     end: '\}'
     beginCaptures:
       '1': { name: punctuation.section.braces.begin.stag }
@@ -477,8 +477,10 @@ repository:
         match: '<-'
       - name: keyword.operator.comparison.stag
         match: '<=|>='
+      - name: keyword.operator.unboxed-closure.stag
+        match: '=>>'
       - name: keyword.operator.implies.stag
-        match: '=>(?!\.)'
+        match: '=>'
       - name: keyword.control.quote.end.stag
         match: '>\.'
       - name: punctuation.section.substitutions.begin.stag

@@ -2,6 +2,8 @@ open! Import
 
 type t =
   | Lower
+  | Type_name
+  | Frame_name
   | Binder
   | Upper
   | Label
@@ -10,6 +12,8 @@ type t =
 
 let describe = function
   | Lower -> "a lowercase identifier"
+  | Type_name -> "a type name"
+  | Frame_name -> "a frame name"
   | Binder -> "a lowercase identifier or _"
   | Upper -> "a capitalized identifier"
   | Label -> "a label"
@@ -18,7 +22,9 @@ let describe = function
 
 let token_name (t : t) (token : Token.t) =
   match t, token with
-  | (Lower | Binder), Lident name -> Some name
+  | (Lower | Type_name | Frame_name | Binder), Lident name -> Some name
+  | (Type_name | Frame_name), Yield -> Some "yield"
+  | Frame_name, Uident name -> Some name
   | Binder, Underscore -> Some "_"
   | Upper, Uident name -> Some name
   | Label, Label name -> Some name
@@ -29,7 +35,7 @@ let token_name (t : t) (token : Token.t) =
 let accepts t text =
   let prefix =
     match t with
-    | Lower | Binder | Upper -> ""
+    | Lower | Type_name | Frame_name | Binder | Upper -> ""
     | Label -> "`"
     | Tyvar -> "'"
   in
@@ -47,17 +53,23 @@ module Decl_path_kind = struct
 
   type t =
     | Lower
+    | Type
+    | Frame
     | Upper
     | Module
   [@@deriving sexp_of]
 
   let to_ident_kind : t -> outer = function
     | Lower -> Lower
+    | Type -> Type_name
+    | Frame -> Frame_name
     | Upper | Module -> Upper
   ;;
 
   let describe = function
     | Lower -> describe Lower
+    | Type -> describe Type_name
+    | Frame -> describe Frame_name
     | Upper -> describe Upper
     | Module -> "a module name or functor application"
   ;;
@@ -140,7 +152,7 @@ let parse_decl_path (kind : Decl_path_kind.t) text =
     else (
       match last, segment with
       | None, _ | Some Module, Apply _ -> List.rev (segment :: acc), pos
-      | Some (Lower | Upper | Module), _ -> raise Malformed)
+      | Some (Lower | Type | Frame | Upper | Module), _ -> raise Malformed)
   in
   match decl_path 0 ~last:(Some kind) with
   | path, pos when pos = length -> Some path

@@ -556,6 +556,23 @@ module Ty_wire = struct
     | Tuple tys ->
       tag Tuple;
       indices tys
+    | Coroutine { arg; yield; ret; frame; arg_mode; yield_mode; ret_mode } ->
+      tag Coroutine;
+      List.iter [ arg; yield; ret; frame ] ~f:(Out.u32 out);
+      List.iter [ arg_mode; yield_mode; ret_mode ] ~f:(write_side out)
+    | Frame (frame_id, args) ->
+      tag Frame;
+      (match frame_id with
+       | Literal { id; loc } ->
+         Out.bool out false;
+         Out.i64 out (Int64.of_int id);
+         Out.loc out loc
+       | Sealed { value; index } ->
+         Out.bool out true;
+         write_path out value.module_;
+         Out.string out value.name;
+         Out.u32 out index);
+      indices args
     | Code { inner; context; mode } ->
       tag Code;
       Out.u32 out inner;
@@ -612,6 +629,29 @@ module Ty_wire = struct
       let curry = read_side r in
       Arrow { arg; res; arg_mode; res_mode; curry }
     | Tuple -> Tuple (In.list r (fun () -> In.u32 r))
+    | Coroutine ->
+      let arg = In.u32 r in
+      let yield = In.u32 r in
+      let ret = In.u32 r in
+      let frame = In.u32 r in
+      let arg_mode = read_side r in
+      let yield_mode = read_side r in
+      let ret_mode = read_side r in
+      Coroutine { arg; yield; ret; frame; arg_mode; yield_mode; ret_mode }
+    | Frame ->
+      let frame_id : Frame_id.t =
+        if In.bool r
+        then (
+          let module_ = read_path r in
+          let name = In.string r in
+          let index = In.u32 r in
+          Sealed { value = Canonical_name.create module_ name; index })
+        else (
+          let id = Int64.to_int_exn (In.i64 r) in
+          let loc = In.loc r in
+          Literal { id; loc })
+      in
+      Frame (frame_id, In.list r (fun () -> In.u32 r))
     | Code ->
       let inner = In.u32 r in
       let context = In.u32 r in
@@ -1263,6 +1303,31 @@ module Writer = struct
         tag Type;
         Out.u32 w (statics.type_expr ty_expr);
         Ok ()
+      | Coroutine
+          { id; arg; arg_annot; ret_annot; unboxed_closure; body; reached = _ }
+        ->
+        tag Coroutine;
+        Out.i64 w (Int64.of_int id.id);
+        Out.loc w id.loc;
+        let%bind () = pat arg in
+        annot arg_annot;
+        Out.bool w (Option.is_some ret_annot);
+        Option.iter ret_annot ~f:(fun ty -> Out.u32 w (statics.type_expr ty));
+        Out.bool w unboxed_closure;
+        expr ~depth body
+      | Yield value ->
+        tag Yield;
+        expr ~depth value
+      | Yield_from { child; child_is_ptr = _; arg; resume = _; yield_ty = _ } ->
+        tag Yield_from;
+        let%bind () = expr ~depth child in
+        expr ~depth arg
+      | Coroutine_frame { op; _ } ->
+        Or_error.error_s
+          [%message
+            "Code_wire: a frame's synthesised operation is not code"
+              (op : Typed.Frame_op.t)
+              (e.loc : Loc.t)]
       | Error es ->
         tag Error;
         each_expr ~depth es
@@ -1807,6 +1872,26 @@ module Reader = struct
             let modalities = list (fun () -> Ty_wire.read_modality r) in
             let args = list expr in
             Dynamic_exn_construct { source; modalities; args }
+          | Coroutine ->
+            let literal : Coroutine_id.t =
+              let id = Int64.to_int_exn (In.i64 r) in
+              { id; loc = In.loc r }
+            in
+            let arg = pat () in
+            let arg_annot = annot () in
+            let ret_annot =
+              if In.bool r
+              then Some (static "type expression" statics.type_expr)
+              else None
+            in
+            let unboxed_closure = In.bool r in
+            let body = expr () in
+            Coroutine
+              { literal; arg; arg_annot; ret_annot; unboxed_closure; body }
+          | Yield -> Yield (expr ())
+          | Yield_from ->
+            let child = expr () in
+            Yield_from (child, expr ())
         in
         { desc; ty }
       in

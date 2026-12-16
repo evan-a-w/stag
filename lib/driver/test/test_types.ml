@@ -111,8 +111,7 @@ let bad = M.id_int 1
     ((Unification_error
       (Type_mismatch (TCon t ()) (TCon int ()) (Base_types_not_equal t int)))
      @ t.stag:4:15-16)
-    (Unification_error
-     (Type_mismatch (TVariant REmpty) (TCon t ()) Structural_mismatch))
+    (Non_exhaustive_match _)
     ((Unbound_constructor T) @ t.stag:3:10-11)
     ((Unification_error
       (Type_mismatch (TCon M.int ()) (TCon int ())

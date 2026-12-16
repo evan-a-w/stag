@@ -103,6 +103,8 @@ let mark_in_record row =
     Type.Var.mark_in_record var)
 ;;
 
+let coroutine_id t ~loc = { Coroutine_id.id = id t; loc }
+
 let record t row =
   mark_in_record row;
   Type.TRecord { id = id t; row }

@@ -17,6 +17,7 @@ type t =
   ; mutable siblings : Quoted_use.t list
   ; mutable reopened : Local_uses.Generalized.t list
   ; mutable implicit_mode_vars : (string * Mode.Var.t) list
+  ; mutable frame_checks : Frame_recursion.Pending.t list
   }
 
 let create id kind =
@@ -30,6 +31,7 @@ let create id kind =
   ; siblings = []
   ; reopened = []
   ; implicit_mode_vars = []
+  ; frame_checks = []
   }
 ;;
 
@@ -47,6 +49,15 @@ let add_reopened t generalized = t.reopened <- generalized :: t.reopened
 
 let add_implicit_mode_vars t vars =
   t.implicit_mode_vars <- vars @ t.implicit_mode_vars
+;;
+
+let add_frame_check t pending = t.frame_checks <- pending :: t.frame_checks
+let frame_checks t = t.frame_checks
+
+let take_frame_checks t =
+  let checks = t.frame_checks in
+  t.frame_checks <- [];
+  checks
 ;;
 
 let sibling_use t (sibling : Toplevel_binding.t) ~create =
@@ -69,7 +80,8 @@ let clear t =
   t.own_siblings <- [];
   t.siblings <- [];
   t.reopened <- [];
-  t.implicit_mode_vars <- []
+  t.implicit_mode_vars <- [];
+  t.frame_checks <- []
 ;;
 
 let depends_on t ~lowlink = t.lowlink <- Int.min t.lowlink lowlink
@@ -84,6 +96,7 @@ let absorb t ~child =
     t.siblings <- siblings child @ t.siblings;
     t.reopened <- child.reopened @ t.reopened;
     t.implicit_mode_vars <- child.implicit_mode_vars @ t.implicit_mode_vars;
+    t.frame_checks <- child.frame_checks @ t.frame_checks;
     clear child)
 ;;
 
@@ -91,7 +104,9 @@ let hand_over t =
   match t.kind with
   | Code { within = Some within } -> absorb within ~child:t
   | Code { within = None }
-    when List.is_empty t.pending && List.is_empty t.quoting -> ()
+    when List.is_empty t.pending
+         && List.is_empty t.quoting
+         && List.is_empty t.frame_checks -> ()
   | Code { within = None } | Toplevel _ ->
     raise_s [%message "Scc_frame.hand_over" (t.id : int)]
 ;;

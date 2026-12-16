@@ -10,6 +10,7 @@ module Type_mismatch_reason = struct
     | Unknown_variances of Canonical_name.t * Mode.Error.t
     (** The arguments of a type whose definition is not known yet, so are
         equated, have different modes. *)
+    | Distinct_coroutine_frames of Frame_id.t * Frame_id.t
   [@@deriving sexp_of]
 end
 

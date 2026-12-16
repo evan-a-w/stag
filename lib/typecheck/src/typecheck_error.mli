@@ -31,6 +31,42 @@ module Splice_kind : sig
   [@@deriving compare, equal, hash, sexp_of]
 end
 
+module Yield_kind : sig
+  type t =
+    | Yield
+    | Yield_from
+  [@@deriving compare, equal, hash, sexp_of]
+
+  val keyword : t -> string
+end
+
+(** A [region_] or [exclave_], which a suspension may not be within. *)
+module Region_kind : sig
+  type t =
+    | Region
+    | Exclave
+  [@@deriving compare, equal, hash, sexp_of]
+
+  val keyword : t -> string
+end
+
+(** How a yielding local function is used other than by a direct call. *)
+module Yielding_misuse : sig
+  type t =
+    | Not_called (** As a value. *)
+    | Partially_applied of
+        { arity : int
+        ; given : int
+        }
+    | Across_boundary
+    (** Within a [->] function, a coroutine or a quote nested in the coroutine
+        it yields to. *)
+    | Recursive_not_tail
+    | Recursive_in_handler
+    (** Within the scrutinee of a [match] with [exception] cases. *)
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
 module Kind : sig
   (** Names of toplevels, types, constructors and fields are canonical, except
       for paths ([Syntax.Decl_path.t]), which are as written. *)
@@ -279,6 +315,10 @@ module Kind : sig
         { type_name : string
         ; param : string
         }
+    | Unsized_type_parameter of
+        { type_name : string
+        ; param : string
+        }
     | Duplicate_constructor of Canonical_name.t
     | Duplicate_field of Canonical_name.t
     | Repeated_field of string (** In a record expression or pattern. *)
@@ -394,6 +434,20 @@ module Kind : sig
     | Misplaced_modality
     (** [t @@ m] other than as a field's or constructor argument's type or
         [ptr]'s argument. *)
+    | Frame_wildcard_in_declaration
+    (** A coroutine type in a declaration with its frame [_] or unwritten. *)
+    | Sealed_frame_not_determined of
+        { name : string
+        ; index : int
+        }
+    (** A signature's [val name] seals the frame of its [index]th coroutine type
+        written [_] (from 0), and its implementation gives no one frame there. *)
+    | Abstract_type_not_inferred of
+        { type_name : string
+        ; value : string
+        }
+    (** An abstract type of a signature its implementation does not define, and
+        the signature's first [val value] mentioning it does not infer. *)
     | Locality_in_mode_argument
     (** A locality in a mode argument, as in [ptr[t @@ local]] or
         [cell[t, local]]: mode arguments are on stage and provenance only. *)
@@ -519,6 +573,46 @@ module Kind : sig
     | Alias_unresolvable of Module_path.t
     (** [Already_reported], for a path through the alias module of this
         canonical name, which failed to resolve. *)
+    | Yield_outside_coroutine of Yield_kind.t
+    | Yield_across_function of
+        { what : Yield_kind.t
+        ; function_loc : Loc.t
+        } (** Within a [->] function within a coroutine. *)
+    | Yield_in_region of
+        { what : Yield_kind.t
+        ; region : Region_kind.t
+        ; region_loc : Loc.t
+        }
+    | Yield_in_unboxed_closure of Yield_kind.t
+    | Yield_from_not_coroutine of Type.ty
+    | Coroutine_parameter_not_exhaustive of string
+    | Recursive_frame of
+        { name : string
+        ; ty : Type.ty
+        }
+    (** A coroutine's frame keeps [name], of type [ty], which holds that frame
+        itself by value. *)
+    | Coroutine_copy_mismatch of
+        { literal_loc : Loc.t
+        ; recorded : Loc.t option
+        }
+    (** A copy in code of the coroutine literal at [literal_loc] holds other
+        values than the literal ([Frames.Copy_mismatch.Other_shape]), or the
+        literal's identity is that of the one at [recorded], of another program
+        ([Other_literal]). *)
+    | Yielding_function_misuse of
+        { name : string
+        ; misuse : Yielding_misuse.t
+        }
+    | Not_callable of Type.ty
+    (** [f x] of an [f] whose type is neither a function nor callable. *)
+    | Callable_not_mutable of
+        { name : string
+        ; ty : Type.ty
+        }
+    (** [f x] of an immutable [f] that changes as it is called: a coroutine. *)
+    | Unsupported of string
+    (** A parsed language construct not yet implemented in the typechecker. *)
     | Internal_error of Error.t
     (** A bug in the checker, rather than in the program. *)
   [@@deriving sexp_of]

@@ -2,6 +2,9 @@ include Core
 module Arrow_modes = Stag_types.Arrow_modes
 module Builtin_type = Stag_types.Builtin_type
 module Canonical_name = Stag_types.Canonical_name
+module Coroutine_id = Stag_types.Coroutine_id
+module Frame_id = Stag_types.Frame_id
+module Coroutine_modes = Stag_types.Coroutine_modes
 module Value_name = Stag_types.Value_name
 module Fresh = Stag_types.Fresh
 module Id_pair = Stag_types.Id_pair

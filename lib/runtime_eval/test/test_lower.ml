@@ -15,7 +15,7 @@ module Lowering_interpreter = struct
   ;;
 
   let create ~stamps () =
-    { inner = Treewalk.create ~stamps (); lower = Lower.create () }
+    { inner = Treewalk.create ~stamps (); lower = Lower.create ~stamps () }
   ;;
 
   let set_output t output = Treewalk.set_output t.inner output
@@ -30,6 +30,7 @@ module Lowering_interpreter = struct
   ;;
 
   let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
+  let set_frames t = Treewalk.set_frames t.inner
 
   let add_type_decl t ~name ~decl =
     Lower.add_type_decl t.lower ~name ~decl;
@@ -569,6 +570,13 @@ module Pretty = struct
     | Region { body; clear_words } ->
       [%sexp Region { clear_words : int * int; body : Sexp.t = expr body }]
     | Exclave e -> List [ Atom "Exclave"; expr e ]
+    | Machine { entry; blocks } ->
+      [%sexp
+        Machine
+          { entry : Sexp.t = expr entry
+          ; blocks : Sexp.t array = Array.map blocks ~f:expr
+          }]
+    | Goto block -> [%sexp Goto (block : int)]
     | Match
         { scrutinee
         ; scrutinee_slot

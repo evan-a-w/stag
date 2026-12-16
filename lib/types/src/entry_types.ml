@@ -112,6 +112,9 @@ let simplify ~is_generalized ~tys ~presences ~rows ~kept =
       walk_ty ty1;
       walk_ty ty2
     | TTuple tys -> List.iter tys ~f:walk_ty
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      List.iter [ arg; yield; ret; frame ] ~f:walk_ty
+    | TFrame { id = _; args } -> List.iter args ~f:walk_ty
     | TCode { inner; context } ->
       walk_ty inner;
       walk_row context

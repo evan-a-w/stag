@@ -250,3 +250,94 @@ let check_zero_clang_warnings ~opt_level program =
             (res : Run_result.t)]
     else Ok ())
 ;;
+
+let diff_jit_lib = "../../jit/runner/stag_jit_runner.so"
+
+let diff_source ?(runtime_codegen = false) ?(test_o2 = true) source =
+  let tw_out, tw_err = run_treewalk_source source in
+  (match tw_err with
+   | None -> ()
+   | Some err -> raise_s [%message "Treewalk failed" (err : Error.t)]);
+  let re_out, re_err = run_runtime_eval_source source in
+  (match re_err with
+   | None -> ()
+   | Some err -> raise_s [%message "Runtime_eval failed" (err : Error.t)]);
+  if not (String.equal tw_out re_out)
+  then
+    raise_s
+      [%message
+        "Treewalk vs Runtime_eval stdout mismatch"
+          (tw_out : string)
+          (re_out : string)];
+  let prog =
+    if not runtime_codegen
+    then lower_source_exn source
+    else (
+      let source_file = { Source_file.path = "test.stag"; contents = source } in
+      let prog_src =
+        Stag_jit.Program_source.create ~expect_tests:true [ source_file ]
+      in
+      let rt_driver =
+        match
+          Driver.check_files
+            ~interpreter:Runtime_eval.interpreter
+            [ source_file ]
+        with
+        | Ok d -> d
+        | Error errors ->
+          raise_s [%message "Check_files error" (errors : Driver.Error.t list)]
+      in
+      let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+      let prog =
+        Exn.protect
+          ~finally:(fun () -> Runtime_eval.destroy rt)
+          ~f:(fun () ->
+            let toplevels = Driver.eval_order rt_driver in
+            let extra_exprs =
+              Stag_jit.Program_source.extra_exprs prog_src rt_driver
+            in
+            Core_ir.Lower.of_lower
+              (Runtime_eval.lower rt)
+              ~state:(Runtime_eval.runtime_state rt)
+              ~toplevels
+              ~extra_exprs
+              ~runtime_codegen:
+                { Core_ir.Runtime_codegen.program =
+                    Stag_jit.Program_source.to_string prog_src
+                ; lib = Filename_unix.realpath diff_jit_lib
+                }
+              ()
+            |> Or_error.ok_exn)
+      in
+      Or_error.ok_exn (Core_ir.Verify.check_program prog);
+      prog)
+  in
+  let opt_levels =
+    if test_o2 then [ Llvm.Opt_level.O0; Llvm.Opt_level.O2 ] else [ O0 ]
+  in
+  List.iter opt_levels ~f:(fun opt_level ->
+    let c_res = compile_and_run_program ~opt_level ~runtime_codegen prog in
+    let stag_res =
+      compile_and_run_program
+        ~opt_level
+        ~runtime_codegen
+        ~rt_archive:Stag_runtime_archive.content
+        prog
+    in
+    List.iter
+      [ "C runtime", c_res; "Stag runtime", stag_res ]
+      ~f:(fun (rt_name, res) ->
+        if not
+             (Run_result.equal
+                res
+                { exit_code = 0; stdout = tw_out; stderr = "" })
+        then
+          raise_s
+            [%message
+              "Differential mismatch"
+                (rt_name : string)
+                (opt_level : Llvm.Opt_level.t)
+                (tw_out : string)
+                (res : Run_result.t)]));
+  print_string tw_out
+;;

@@ -100,6 +100,7 @@ module Key = struct
     type t =
       | Field of string
       | Weak_tail
+      | Generic_tail
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -135,6 +136,13 @@ module Key = struct
         | Con of Canonical_name.t * arg list
         | Arrow of int * int
         | Tuple of int list
+        | Coroutine of
+            { arg : int
+            ; yield : int
+            ; ret : int
+            ; frame : int
+            }
+        | Frame of Frame_id.t * int list
         | Code of
             { inner : int
             ; context : int
@@ -147,6 +155,8 @@ module Key = struct
             }
         | Weak of int
         | Weak_pres of int * int
+        | Generic of int
+        | Generic_pres of int * int
         | Row of (Label.t * int) list
       [@@deriving compare, equal, hash, sexp_of]
     end
@@ -175,6 +185,13 @@ module Key = struct
       | Con of Canonical_name.t * arg list
       | Arrow of t * t
       | Tuple of t list
+      | Coroutine of
+          { arg : t
+          ; yield : t
+          ; ret : t
+          ; frame : t
+          }
+      | Frame of Frame_id.t * t list
       | Code of
           { inner : t
           ; context : (Label.t * t) list
@@ -189,6 +206,8 @@ module Key = struct
           }
       | Weak of int
       | Weak_pres of int * t
+      | Generic of int
+      | Generic_pres of int * t
       | Cyclic of Graph_node.t Iarray.t
     [@@deriving compare, equal, hash, sexp_of]
 
@@ -459,6 +478,13 @@ module Subst = struct
       let r = state r in
       Arrow (a, r)
     | Tuple ts -> Tuple (List.map ts ~f:state)
+    | Coroutine { arg; yield; ret; frame } ->
+      let arg = state arg in
+      let yield = state yield in
+      let ret = state ret in
+      let frame = state frame in
+      Coroutine { arg; yield; ret; frame }
+    | Frame (id, args) -> Frame (id, List.map args ~f:state)
     | Code { inner; context } ->
       let inner = state inner in
       let context = state context in
@@ -500,6 +526,11 @@ module Subst = struct
       let id = weak id in
       let inner = state inner in
       Weak_pres (id, inner)
+    | Generic id -> Generic (weak id)
+    | Generic_pres (id, inner) ->
+      let id = weak id in
+      let inner = state inner in
+      Generic_pres (id, inner)
     | Row entries -> Row (List.map entries ~f:(fun (l, s) -> l, state s))
   ;;
 
@@ -677,7 +708,7 @@ module Subst = struct
     slots, types
   ;;
 
-  let key_of_cyclic_ty ~preserve_weak ty =
+  let key_of_cyclic_ty ~preserve_weak ~preserve_generic ty =
     let var_id (v : (_, _) Type.Var.t) = v.id in
     let nodes = Queue.create () in
     let records = Int.Table.create () in
@@ -749,7 +780,9 @@ module Subst = struct
       | TTuple _
       | TCode _
       | TPackage _
-      | TImplicit _ ->
+      | TImplicit _
+      | TCoroutine _
+      | TFrame _ ->
         (match chain with
          | [] -> add (build_ty_struct ty)
          | _ :: _ ->
@@ -761,6 +794,8 @@ module Subst = struct
       match ty with
       | TVar ({ state = Unbound _; _ } as var) when preserve_weak ->
         Weak (weak_num weak_tys var)
+      | TVar ({ state = Generic; _ } as var) when preserve_generic ->
+        Generic (weak_num weak_tys var)
       | TVar _ -> unit_graph_node
       | TCon (name, args) ->
         let args =
@@ -775,6 +810,13 @@ module Subst = struct
         let r = build_ty r in
         Arrow (a, r)
       | TTuple tys -> Tuple (List.map tys ~f:build_ty)
+      | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+        let arg = build_ty arg in
+        let yield = build_ty yield in
+        let ret = build_ty ret in
+        let frame = build_ty frame in
+        Coroutine { arg; yield; ret; frame }
+      | TFrame { id; args } -> Frame (id, List.map args ~f:build_ty)
       | TCode { inner; context; mode = _ } ->
         let inner = build_ty inner in
         let context = build_row context in
@@ -853,6 +895,9 @@ module Subst = struct
           else go seen (var :: spine) acc target
         | RVar ({ state = Unbound _; _ } as var) when preserve_weak ->
           (Key.Label.Weak_tail, add (Weak (weak_num weak_rows var))) :: acc
+        | RVar ({ state = Generic; _ } as var) when preserve_generic ->
+          (Key.Label.Generic_tail, add (Generic (weak_num weak_rows var)))
+          :: acc
         | RVar _ -> acc
         | RExtend (label, pres, _assigned, _mode, ty, rest) ->
           if Set.mem seen label
@@ -865,6 +910,10 @@ module Subst = struct
             | PVar ({ state = Unbound _; _ } as pvar) when preserve_weak ->
               let w = weak_num weak_pres pvar in
               let entry = add (Weak_pres (w, build_ty ty)) in
+              go seen spine ((Key.Label.Field label, entry) :: acc) rest
+            | PVar ({ state = Generic; _ } as pvar) when preserve_generic ->
+              let w = weak_num weak_pres pvar in
+              let entry = add (Generic_pres (w, build_ty ty)) in
               go seen spine ((Key.Label.Field label, entry) :: acc) rest
             | Absent | PVar _ -> go seen spine acc rest)
       in
@@ -891,7 +940,7 @@ module Subst = struct
     Map.add_multi map ~key:var.id ~data:var
   ;;
 
-  let key_of_ty_with ~preserve_weak ty =
+  let key_of_ty_with ~preserve_weak ~preserve_generic ty =
     let var_id (v : (_, _) Type.Var.t) = v.id in
     let weak_tys = By_identity.create ~id:var_id in
     let weak_rows = By_identity.create ~id:var_id in
@@ -917,6 +966,8 @@ module Subst = struct
           go_ty ~ty_links:(ancestor_add ty_links var) ~row_links ~nodes target
       | TVar ({ state = Unbound _; _ } as var) when preserve_weak ->
         Key.Weak (canon_weak weak_tys var)
+      | TVar ({ state = Generic; _ } as var) when preserve_generic ->
+        Key.Generic (canon_weak weak_tys var)
       | TVar _ -> unit_key
       | TCon (name, args) ->
         let args =
@@ -932,6 +983,15 @@ module Subst = struct
         Key.Arrow (a, r)
       | TTuple tys ->
         Key.Tuple (List.map tys ~f:(go_ty ~ty_links ~row_links ~nodes))
+      | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+        let go = go_ty ~ty_links ~row_links ~nodes in
+        let arg = go arg in
+        let yield = go yield in
+        let ret = go ret in
+        let frame = go frame in
+        Key.Coroutine { arg; yield; ret; frame }
+      | TFrame { id; args } ->
+        Key.Frame (id, List.map args ~f:(go_ty ~ty_links ~row_links ~nodes))
       | TCode { inner; context; mode = _ } ->
         let inner = go_ty ~ty_links ~row_links ~nodes inner in
         let context = go_row ~ty_links ~row_links ~nodes context in
@@ -1005,6 +1065,8 @@ module Subst = struct
               target
         | RVar ({ state = Unbound _; _ } as var) when preserve_weak ->
           (Key.Label.Weak_tail, `Weak_tail var) :: acc
+        | RVar ({ state = Generic; _ } as var) when preserve_generic ->
+          (Key.Label.Generic_tail, `Generic_tail var) :: acc
         | RVar _ -> acc
         | RExtend (label, pres, _assigned, _mode, ty, rest) ->
           if Set.mem seen label
@@ -1027,6 +1089,15 @@ module Subst = struct
                 ((Key.Label.Field label, `Weak_pres (field_row_links, pvar, ty))
                  :: acc)
                 rest
+            | PVar ({ state = Generic; _ } as pvar) when preserve_generic ->
+              collect
+                seen
+                ~spine
+                ~field_row_links
+                (( Key.Label.Field label
+                 , `Generic_pres (field_row_links, pvar, ty) )
+                 :: acc)
+                rest
             | Absent | PVar _ -> collect seen ~spine ~field_row_links acc rest)
       in
       collect
@@ -1040,10 +1111,14 @@ module Subst = struct
         let k =
           match entry with
           | `Weak_tail var -> Key.Weak (canon_weak weak_rows var)
+          | `Generic_tail var -> Key.Generic (canon_weak weak_rows var)
           | `Present (row_links, ty) -> go_ty ~ty_links ~row_links ~nodes ty
           | `Weak_pres (row_links, pvar, ty) ->
             let cid = canon_weak weak_pres pvar in
             Key.Weak_pres (cid, go_ty ~ty_links ~row_links ~nodes ty)
+          | `Generic_pres (row_links, pvar, ty) ->
+            let cid = canon_weak weak_pres pvar in
+            Key.Generic_pres (cid, go_ty ~ty_links ~row_links ~nodes ty)
         in
         label, k)
     in
@@ -1054,17 +1129,37 @@ module Subst = struct
         ~nodes:Int.Set.empty
         ty
     with
-    | Cyclic -> key_of_cyclic_ty ~preserve_weak ty
+    | Cyclic -> key_of_cyclic_ty ~preserve_weak ~preserve_generic ty
   ;;
 
-  let key_of_concrete_ty ty = key_of_ty_with ~preserve_weak:false ty
+  let key_of_concrete_ty ty =
+    key_of_ty_with ~preserve_weak:false ~preserve_generic:false ty
+  ;;
+
   let key_of_ty t ~fresh_id ty = key_of_concrete_ty (concretize t ~fresh_id ty)
 
-  let weak_key t ~fresh_id ty =
+  let has_unresolved_var ~preserve_generic ty =
+    let unresolved (var : _ Type.Var.t) =
+      match var.state with
+      | Unbound _ -> Error ()
+      | Generic when preserve_generic -> Error ()
+      | Generic | Link _ -> Ok ()
+    in
+    Type.iter_ty
+      { ty = (fun ~guarded:_ var -> unresolved var)
+      ; row = (fun ~guarded:_ var -> unresolved var)
+      ; presence = (fun ~guarded:_ var -> unresolved var)
+      ; mode = (fun _ -> Ok ())
+      }
+      ty
+    |> Result.is_error
+  ;;
+
+  let weak_key ?(preserve_generic = false) t ~fresh_id ty =
     let ty = instantiate t ~fresh_id ty in
-    if not (Type.has_weak_variable ty)
+    if not (has_unresolved_var ~preserve_generic ty)
     then None
-    else Some (key_of_ty_with ~preserve_weak:true ty)
+    else Some (key_of_ty_with ~preserve_weak:true ~preserve_generic ty)
   ;;
 
   let expand_aliases = expand_aliases

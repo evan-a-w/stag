@@ -14,7 +14,7 @@ module Test_interpreter = struct
   ;;
 
   let create ~stamps () =
-    { inner = Treewalk.create ~stamps (); lower = Lower.create () }
+    { inner = Treewalk.create ~stamps (); lower = Lower.create ~stamps () }
   ;;
 
   let set_output t output = Treewalk.set_output t.inner output
@@ -29,6 +29,7 @@ module Test_interpreter = struct
   ;;
 
   let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
+  let set_frames t = Treewalk.set_frames t.inner
 
   let add_type_decl t ~name ~decl =
     Lower.add_type_decl t.lower ~name ~decl;

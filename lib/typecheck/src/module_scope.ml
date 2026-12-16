@@ -818,7 +818,7 @@ let filter_written ~path ~is_taken ~report (written : Toplevel.t)
       (match
          Option.first_some
            (Type_decl_check.abstract_unsized ~type_name decl)
-           (Type_decl_check.duplicate_param ~type_name decl)
+           (Type_decl_check.param_error ~type_name decl)
        with
        | Some err ->
          report err;

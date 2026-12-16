@@ -276,6 +276,25 @@ type t =
   | Ref of Decl_ref.t
   | Sealed_expr of Syntax.Sealed_expr.t
   | Package of package_slot_value array
+  | Coroutine of coroutine
+
+and coroutine =
+  { plan : Suspension_plan.t
+  ; env : t Env.t (** Its captures. *)
+  ; level : int
+  ; type_subst : Type_subst.t
+  ; viewpoint : Module_path.t option
+  ; state : coroutine_state
+  }
+
+and coroutine_state =
+  | Start
+  | Suspended of
+      { resume : Suspension_plan.Block_id.t
+      ; live : (Typed.Ident.t * t Env.Slot.t) list
+      }
+  | Done
+  | Running
 
 and package_slot_value =
   | Val of t
@@ -347,8 +366,14 @@ let rec same a b ~same_name =
         && phys_equal a'.env b'.env
         && List.equal Typed.Ident.equal a'.args b'.args
         && Type_subst.same a'.type_subst b'.type_subst)
-  | (Function _ | Code _ | Prim _ | External _ | Intrinsic _ | Package _), _ ->
-    phys_equal a b
+  | ( ( Function _
+      | Code _
+      | Prim _
+      | External _
+      | Intrinsic _
+      | Package _
+      | Coroutine _ )
+    , _ ) -> phys_equal a b
   | ( ( Int _
       | Bool _
       | String _
@@ -407,7 +432,8 @@ let to_prim : t -> Prim.Value.t or_null = function
   | Type _
   | Ref _
   | Sealed_expr _
-  | Package _ -> Null
+  | Package _
+  | Coroutine _ -> Null
 ;;
 
 let of_lit : Syntax.Lit.t -> t = function
@@ -571,6 +597,7 @@ let sexp_of_t value =
       | Poly_variant (tag, arg) -> List [ Atom ("`" ^ tag); sexp_of_t arg ]
       | Function _ | Prim _ | External _ | Intrinsic _ -> Atom "<fun>"
       | Package _ -> Atom "<module>"
+      | Coroutine _ -> Atom "<coroutine>"
       | Type ty -> List [ Atom "Type"; Syntax.Type_expr.sexp_of_t ty ]
       | Ref ref_ -> List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
       | Sealed_expr sealed ->
@@ -717,6 +744,7 @@ let to_string_hum ?max_length value =
       argument value
     | Function _ | Prim _ | External _ | Intrinsic _ -> add "<fun>"
     | Package _ -> add "<module>"
+    | Coroutine _ -> add "<coroutine>"
     | Code _ -> add "<code>"
     | Type _ -> add "<type>"
     | Ref ref_ -> add (Decl_ref.to_string_hum ref_)

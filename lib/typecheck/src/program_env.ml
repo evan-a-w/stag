@@ -97,6 +97,7 @@ module Synth_key = struct
       | Tuple of t option list
       | Record of (string * t option) list
       | Variant of (string * t option) list
+      | Coroutine_frame of t option list
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -230,6 +231,8 @@ type t =
   ; late_splice_entries : Splice_seal.Late.t
   ; mutable next_self_id : int
   ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
+  ; frames : Frames.t
+  ; polymorphic_reaches : Typed.Ident.t list Typed.Ident.Table.t
   ; compiling_module_types : Canonical_name.Hash_set.t
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
   ; compiling_seals : Typecheck_error.t Queue.t Module_path.Table.t
@@ -667,7 +670,10 @@ let toplevel_of_ident t (ident : Typed.Toplevel_ident.t) =
 ;;
 
 let add_info t ident ~ty ~level =
-  Typed.Ident.set_info ident ~owner:(owner t) { ty; level; mode = None };
+  Typed.Ident.set_info
+    ident
+    ~owner:(owner t)
+    { ty; level; mode = None; polymorphic = false };
   match t.run_checks with
   | check :: _ -> Hash_set.add check.added ident
   | [] -> ()
@@ -778,6 +784,8 @@ let create
   ~compile_time_c_calls
   interpreter
   =
+  let frames = Frames.create () in
+  Interpreter.set_frames interpreter frames;
   let rec t =
     lazy
       { type_env = type_env t
@@ -819,6 +827,8 @@ let create
       ; late_splice_entries = Splice_seal.Late.create ()
       ; next_self_id = 0
       ; compiled_module_types = Canonical_name.Table.create ()
+      ; frames
+      ; polymorphic_reaches = Typed.Ident.Table.create ()
       ; compiling_module_types = Canonical_name.Hash_set.create ()
       ; compiled_seals = Module_path.Table.create ()
       ; compiling_seals = Module_path.Table.create ()

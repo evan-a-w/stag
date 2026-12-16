@@ -458,6 +458,10 @@ and token_or_skip (t : State.t) : Located.t =
        | ',', _ -> simple 1 Comma
        | ';', _ -> simple 1 Semi
        | ':', _ -> simple 1 Colon
+       | '=', Some '>' ->
+         (match State.peek_at t 2 with
+          | Some '>' -> simple 3 Fat_arrow_gt
+          | _ -> simple 2 Fat_arrow)
        | '=', _ -> simple 1 Equal
        | '|', Some ']' -> simple 2 Bar_rbracket
        | '|', _ -> simple 1 Bar

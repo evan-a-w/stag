@@ -73,10 +73,7 @@ let bad = 1 2
       (Type_mismatch (TCon int ()) (TCon bool ())
        (Base_types_not_equal int bool)))
      @ t.stag:2:14-18)
-    ((Unification_error
-      (Type_mismatch (TArrow (TVar (Unbound 24 1)) (TVar (Unbound 25 1)))
-       (TCon int ()) Structural_mismatch))
-     @ t.stag:2:10-11)
+    ((Not_callable (TCon int ())) @ t.stag:2:10-11)
     |}]
 ;;
 

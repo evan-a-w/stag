@@ -26,6 +26,15 @@ implicit module Array_copy ['a] {E : Copy with type t = 'a} : Copy with type t =
   let copy a = a
 end
 
+implicit module Frame_copy ['a, 'k : unsized] : Copy with type t = ptr[('a => 'a)['k]] = struct
+(*                          ^^ entity.name.type.parameter.stag
+(*                              ^^ entity.name.type.parameter.stag
+(*                                 ^ keyword.operator.colon.stag
+(*                                   ^^^^^^^ storage.modifier.unsized.stag
+  type t = ptr[('a => 'a)['k]]
+  let copy p = p
+end
+
 implicit module Shallow_ptr = Ptr.Shallow_copy
 (* <-------- keyword.other.implicit.stag
 (*       ^^^^^^ storage.type.module.stag

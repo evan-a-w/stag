@@ -84,8 +84,8 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
     at client list "let length" ~offset:4 ~f:Client.print_declaration;
     [%expect
       {|
-      55:12 55:12-55:27 ```stag raise : exn -> 'a ```
-      55:22 55:12-55:27 ```stag raise : exn -> 'a ```
+      61:12 61:12-61:27 ```stag raise : exn -> 'a ```
+      61:22 61:12-61:27 ```stag raise : exn -> 'a ```
       15:36 15:32-15:40 ```stag Core.Int.succ : int -> int ```
       15:36 -> stag/stdlib/core/int.stag 22:4-22:8
       15:36 -> stag/stdlib/core/int.stagi 21:4-21:8
@@ -137,7 +137,7 @@ let%expect_test "errors in the prelude's sources are located in them" =
         49:28-49:36 error: Unbound value Int.succ
         50:33-50:41 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp_derive.stag:
-        393:55-393:63 error: Unbound value Int.succ
+        395:55-395:63 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp_parser.stag:
         46:31-46:39 error: Unbound value Int.succ
         85:18-85:26 error: Unbound value Int.succ

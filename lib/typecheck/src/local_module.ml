@@ -104,6 +104,25 @@ let of_static_module ~viewpoint (mod_scope : Module_scope.t) =
   }
 ;;
 
+let fresh_type_args fresh ~type_env ~modes ~rank params =
+  List.map params ~f:(function
+    | Type.ATy param ->
+      let var = Fresh.var fresh ~rank in
+      let sized =
+        match Type.canonical_ty param with
+        | TVar param -> Type.Var.is_sized_ty param
+        | TCon (name, []) ->
+          (match Type_env.checked_decl type_env name with
+           | Some { kind = Abstract_unsized; _ } -> false
+           | Some _ | None -> true)
+        | _ -> false
+      in
+      if sized then Package_sig.attach_sized_ty var;
+      Type.ATy (Type.TVar var)
+    | Type.ARow _ -> Type.ARow (Type.RVar (Fresh.var fresh ~rank))
+    | Type.AMode _ -> Type.AMode (Mode_arg.Var (Mode.Var.create modes ~rank)))
+;;
+
 let of_static_with_type_params
   fresh
   (program : Program_env.t)
@@ -118,11 +137,12 @@ let of_static_with_type_params
   else (
     let params = List.map entry.type_params ~f:snd in
     let fresh_args =
-      List.map params ~f:(function
-        | Type.ATy _ -> Type.ATy (Type.TVar (Fresh.var fresh ~rank))
-        | Type.ARow _ -> Type.ARow (Type.RVar (Fresh.var fresh ~rank))
-        | Type.AMode _ ->
-          Type.AMode (Mode_arg.Var (Mode.Var.create program.modes ~rank)))
+      fresh_type_args
+        fresh
+        ~type_env:program.type_env
+        ~modes:program.modes
+        ~rank
+        params
     in
     let inst_ty ty =
       Compiled_sig.substitute_params fresh ~params ~args:fresh_args ty
@@ -704,11 +724,20 @@ module Match_callbacks = struct
     }
 end
 
+(* What a signature's type stands for in the module matched against it. *)
+module Sig_type = struct
+  type t =
+    | Defined of Canonical_name.t (** A type the module defines. *)
+    | Inferred of Type.ty
+    (** A package's existential type its module does not define, found as its
+        first value mentioning it is matched. *)
+end
+
 let expand_with_type_map
   fresh
   (program : Program_env.t)
   ~viewpoint
-  ~(type_map : Canonical_name.t Canonical_name.Map.t)
+  ~(type_map : Sig_type.t Canonical_name.Map.t)
   (ty : Type.ty)
   =
   let ty =
@@ -720,8 +749,9 @@ let expand_with_type_map
         ~needs_rewrite:(Map.mem type_map)
         ~rewrite_con:(fun cn args ->
           match Map.find type_map cn with
-          | Some target_cn ->
+          | Some (Sig_type.Defined target_cn) ->
             `Replace (Type_env.con program.type_env ~viewpoint target_cn args)
+          | Some (Inferred ty) -> `Replace ty
           | None -> `Unchanged)
         ty
   in
@@ -739,7 +769,7 @@ let check_type_item
   ~(source : t)
   ~(sig_self : Module_path.t)
   (decl : Signature.Type_decl.t)
-  : Canonical_name.t Canonical_name.Map.t
+  : Sig_type.t Canonical_name.Map.t
   =
   let sig_cn = Canonical_name.create sig_self decl.name in
   match find_type source [ decl.name ] with
@@ -750,7 +780,9 @@ let check_type_item
          (Signature_missing { kind = "type"; name = decl.name }));
     type_map
   | Some src_cn ->
-    let type_map = Map.set type_map ~key:sig_cn ~data:src_cn in
+    let type_map =
+      Map.set type_map ~key:sig_cn ~data:(Sig_type.Defined src_cn)
+    in
     (match Type_env.check program.type_env src_cn with
      | Error _ -> type_map
      | Ok defined ->
@@ -1021,7 +1053,7 @@ let match_and_pack
     ~self_subst
     ~(src : t)
     (psig : Type.package_sig)
-    : Canonical_name.t Canonical_name.Map.t
+    : Sig_type.t Canonical_name.Map.t
     =
     let self_modules, self_subst =
       match psig.self with
@@ -1036,8 +1068,25 @@ let match_and_pack
         if is_static
         then (
           match find_type src [ name ] with
-          | Some src_cn -> Map.set type_map ~key:sig_cn ~data:src_cn
+          | Some src_cn ->
+            Map.set type_map ~key:sig_cn ~data:(Sig_type.Defined src_cn)
           | None -> type_map)
+        else if List.is_empty params && Option.is_none (find_type src [ name ])
+        then (
+          (* A package's type is existential: one its module does not define is
+             whatever its values give it. *)
+          match kind with
+          | PAbstract ->
+            Map.set
+              type_map
+              ~key:sig_cn
+              ~data:(Inferred (TVar (Fresh.var fresh ~rank)))
+          | PAlias _ | PVariant _ | PRecord _ ->
+            cb.report
+              (Typecheck_error.create
+                 ~loc
+                 (Signature_missing { kind = "type"; name }));
+            type_map)
         else (
           let sig_kind = Signature.Type_decl.Kind.of_package_kind kind in
           check_type_item
@@ -1220,7 +1269,7 @@ let match_and_pack
        ~self_subst:[]
        ~src:source
        target_psig
-     : Canonical_name.t Canonical_name.Map.t);
+     : Sig_type.t Canonical_name.Map.t);
   Queue.to_list slots, Queue.to_list slot_kinds
 ;;
 
@@ -1260,7 +1309,7 @@ let seal
     ~cur_target
     ~(src : t)
     (sig_ : Compiled_sig.t)
-    : t * Canonical_name.t Canonical_name.Map.t
+    : t * Sig_type.t Canonical_name.Map.t
     =
     match sig_ with
     | Functor _ ->
@@ -1326,7 +1375,8 @@ let seal
               if is_static
               then (
                 match find_type src [ decl.name ] with
-                | Some src_cn -> Map.set type_map ~key:sig_cn ~data:src_cn
+                | Some src_cn ->
+                  Map.set type_map ~key:sig_cn ~data:(Sig_type.Defined src_cn)
                 | None -> type_map)
               else
                 check_type_item

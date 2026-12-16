@@ -80,6 +80,10 @@ module type S = sig
       across prelude units and the program. *)
   val set_fresh_type_id : t -> (unit -> Type.Id.t) -> unit
 
+  (** The program's frame types ([Frames.t]), which the checker records as it
+      checks coroutine literals and seals, for laying frames out. *)
+  val set_frames : t -> Frames.t -> unit
+
   (** Registers the checked type declaration [decl] under its canonical [name]
       ([decl.name] is the short name). Builtin types ([int], [bool], [string],
       [char], [unit], [exn], [ptr], [<error>]) are not pushed. Each canonical

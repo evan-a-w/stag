@@ -23,28 +23,6 @@ let outermost_sig_val t program ~viewpoint seals =
     seal, v)
 ;;
 
-(* The type variables of [ty], each once, in order of appearance. *)
-let ty_vars (ty : Type.ty) =
-  let seen = Int.Hash_set.create () in
-  let vars = Queue.create () in
-  let (_ : (unit, Nothing.t) Result.t) =
-    Type.iter_ty
-      { ty =
-          (fun ~guarded:_ (var : (Type.ty, Nothing.t) Type.Var.t) ->
-            if not (Hash_set.mem seen var.id)
-            then (
-              Hash_set.add seen var.id;
-              Queue.enqueue vars var);
-            Ok ())
-      ; row = (fun ~guarded:_ _ -> Ok ())
-      ; presence = (fun ~guarded:_ _ -> Ok ())
-      ; mode = (fun _ -> Ok ())
-      }
-      ty
-  in
-  Queue.to_list vars
-;;
-
 let with_modes ty =
   let printer =
     Type.Printer.create ~modes:true ~signature:true ~unsized:true ()
@@ -287,7 +265,7 @@ let sub_value t (scope : Scope.t) ~exact ~(got : Type.ty) ~(expected : Type.ty) 
     |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
   else (
     let%bind.Result () = spine ~lower:got ~upper:expected in
-    List.fold_result (ty_vars expected) ~init:() ~f:(fun () var ->
+    List.fold_result (Type.ty_vars expected) ~init:() ~f:(fun () var ->
       Unify.fix_join t var
       |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())))
 ;;
@@ -334,12 +312,15 @@ let modality_suggestion ~stage ~provenance ~access =
 let check_value_type
   ~report
   ?(equiv_sig = fun _ _ -> false)
+  ?(abstract_types = Frame_seal.Abstract_types.create ())
+  ?(on_inferred = fun _ _ -> ())
   t
   (program : Program_env.t)
   ~viewpoint
   ~known
   ~(scope : Scope.t)
   ~display
+  ~sig_self
   ~(compiled_val : Compiled_sig.Val.t)
   ~got
   ~got_scheme
@@ -417,6 +398,16 @@ let check_value_type
       ~rank:scope.rank
   in
   let layouts_general = Layout_generality.take [ expected ] in
+  (* What the implementation gives for the frames the signature seals is found
+     as any other type is: they are not variables the signature quantifies. *)
+  let opened =
+    Frame_seal.open_
+      t
+      ~rank:scope.rank
+      ~value:(Canonical_name.create sig_self name)
+      ~abstract_types
+      expected
+  in
   match
     compiled_val.mut_
     || (Curry_bounds.relate ~got ~expected
@@ -438,14 +429,42 @@ let check_value_type
          (Signature_value_returns_function { name; suggested; defined_at }))
   | true ->
     let types_general =
-      Result.is_ok (sub_value t scope ~exact:compiled_val.mut_ ~got ~expected)
+      Result.is_ok
+        (sub_value
+           t
+           scope
+           ~exact:compiled_val.mut_
+           ~got
+           ~expected:(Frame_seal.Opened.ty opened))
       && Seal_bounds.implied bounds ~implementation:[ got ]
     in
     let modes_result =
       if types_general then Mode.Var.Generality.check modes_general else Ok ()
     in
-    if not (types_general && Result.is_ok modes_result && layouts_general ())
+    if types_general && Result.is_ok modes_result && layouts_general ()
     then (
+      match Frame_seal.witnesses t opened with
+      | Ok { frames; abstract_types = inferred } ->
+        List.iter frames ~f:(fun (id, witness) ->
+          Frames.record_sealed program.frames id witness);
+        List.iter inferred ~f:(fun (type_name, witness) ->
+          Frame_seal.Abstract_types.infer abstract_types type_name witness;
+          on_inferred type_name witness)
+      | Error (Frame index) ->
+        report
+          program
+          (Typecheck_error.create
+             ~loc
+             (Sealed_frame_not_determined { name; index }))
+      | Error (Abstract_type type_name) ->
+        Frame_seal.Abstract_types.reported abstract_types type_name;
+        report
+          program
+          (Typecheck_error.create
+             ~loc
+             (Abstract_type_not_inferred
+                { type_name = type_name.name; value = name })))
+    else (
       let outer_reasons =
         match modes_result with
         | Error lost -> Mode.Var.Generality.outer_reasons modes_general lost
@@ -484,6 +503,8 @@ let check_value_type
    [compiled_val]. *)
 let match_value
   ?(shown = [])
+  ?abstract_types
+  ?on_inferred
   ?(known = Compiled_modules.empty)
   ?(equiv_sig = fun _ _ -> false)
   ?(report =
@@ -493,6 +514,7 @@ let match_value
   t
   (program : Program_env.t)
   ~viewpoint
+  ~sig_self
   ~(compiled_val : Compiled_sig.Val.t)
   ~(toplevel : Toplevel_binding.t)
   ~seals
@@ -650,6 +672,9 @@ let match_value
     ~known
     ~scope
     ~display:(Shown.ty t shown)
+    ~sig_self
+    ?abstract_types
+    ?on_inferred
     ~compiled_val
     ~got
     ~got_scheme
@@ -1147,6 +1172,7 @@ let match_compiled_value
   ~viewpoint
   ~shown
   ~got_path
+  ~sig_self
   ~(got_val : Compiled_sig.Val.t)
   ~(compiled_val : Compiled_sig.Val.t)
   =
@@ -1202,6 +1228,7 @@ let match_compiled_value
       ~known
       ~scope
       ~display:(Shown.ty t shown)
+      ~sig_self
       ~compiled_val
       ~got
       ~got_scheme:(Some got_val.scheme)
@@ -1617,6 +1644,7 @@ and match_compiled_sigs
                ~viewpoint
                ~shown
                ~got_path
+               ~sig_self:expected_self
                ~got_val:{ got_val with scheme = unexpand_ty got_val.scheme }
                ~compiled_val:
                  { compiled_val with scheme = unexpand_ty compiled_val.scheme })
@@ -2202,13 +2230,55 @@ and match_sig_with_mismatched
       report program (Typecheck_error.create ~loc kind)
     in
     let rank () = (callbacks.toplevel_scope t program viewpoint).rank in
+    (* An abstract type the implementation does not define is inferred from the
+       first value mentioning it, then declared in the implementation. *)
+    let abstract_types = Frame_seal.Abstract_types.create () in
+    let inferable = Canonical_name.Table.create () in
+    let on_inferred name witness =
+      let decl, loc, _ = Hashtbl.find_exn inferable name in
+      let params =
+        List.map decl.Signature.Type_decl.params ~f:(function
+          | Type.ATy ty -> ty
+          | ARow _ | AMode _ ->
+            raise_s [%message "Sig_match: an inferred type has type parameters"])
+      in
+      let defined =
+        { decl with
+          kind =
+            Alias
+              (Frame_witness.instantiate
+                 witness
+                 ~id:(fun () -> Fresh.id t)
+                 params)
+        }
+      in
+      Type_env.declare_compiled_type program.type_env target ~loc defined;
+      match decl.kind with
+      | Abstract
+        when not
+               (Package_sig.is_type_decl_sized
+                  t
+                  program.type_env
+                  ~name:(Module_scope.canonical_name target decl.name)
+                  defined) ->
+        mismatch
+          ~loc
+          (Signature_type_mismatch { name = decl.name; defined_at = loc })
+      | Abstract | Abstract_unsized | Alias _ | Variant _ | Record _ -> ()
+    in
     (* Check [Type] items first so any mismatched type equations can be
        un-expanded before matching [Val]/[Exception] items that mention them. *)
     List.iter items ~f:(function
       | Compiled_sig.Item.Type { decl; reflected = _; loc; name_loc } ->
         (match Seen.type_ t program view decl.name with
          | `Missing ->
-           missing ~namespace:Type ~kind:"type" ~loc:name_loc decl.name
+           (match decl.kind with
+            | Abstract | Abstract_unsized ->
+              let name = Canonical_name.create sig_self decl.name in
+              Frame_seal.Abstract_types.add abstract_types name;
+              Hashtbl.set inferable ~key:name ~data:(decl, loc, name_loc)
+            | Alias _ | Variant _ | Record _ ->
+              missing ~namespace:Type ~kind:"type" ~loc:name_loc decl.name)
          | `Failed -> ()
          | `Found (defined, defined_at) ->
            let target_cn = Module_scope.canonical_name target decl.name in
@@ -2325,6 +2395,9 @@ and match_sig_with_mismatched
                t
                program
                ~viewpoint
+               ~sig_self
+               ~abstract_types
+               ~on_inferred
                ~compiled_val
                ~toplevel
                ~seals
@@ -2639,7 +2712,14 @@ and match_sig_with_mismatched
                 (Signature_module_alias_mismatch
                    { name = alias_name
                    ; expected = Resolved_module (Shown.path shown expected_path)
-                   }))))
+                   }))));
+    List.iter
+      (Frame_seal.Abstract_types.undetermined abstract_types)
+      ~f:(fun name ->
+        let (_ : Signature.Type_decl.t), _, name_loc =
+          Hashtbl.find_exn inferable name
+        in
+        missing ~namespace:Type ~kind:"type" ~loc:name_loc name.name)
 ;;
 
 let match_implicits

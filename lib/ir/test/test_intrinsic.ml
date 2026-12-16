@@ -26,6 +26,7 @@ let%expect_test "every erasable intrinsic has a valid prelude public name" =
     {|
     (invalid ())
     Type_expr -> internal (Stag.Type.expr)
+    Layout_size_of -> erasable Stag.Layout.size_of
     Type_ref_name -> internal (Stag.Type_ref.name)
     Type_ref_path -> internal (Stag.Type_ref.path)
     Constructor_ref_name -> internal (Stag.Constructor_ref.name)
@@ -78,6 +79,7 @@ let%expect_test "every erasable intrinsic has a valid prelude public name" =
     Raw_ptr_memcpy -> erasable Unsafe.Raw_ptr.memcpy
     Raw_ptr_memzero -> erasable Unsafe.Raw_ptr.memzero
     Raw_ptr_static_buf -> erasable Unsafe.Raw_ptr.static_buf
+    Coroutine_resume -> internal (Coroutine.resume)
     |}]
 ;;
 

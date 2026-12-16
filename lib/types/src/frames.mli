@@ -1,0 +1,60 @@
+open! Import
+
+(** What each frame type ([Type.TFrame]) of a program stands for, as its check
+    finds it: one store, shared by the typechecker and the engines that lay
+    frames out, so that they agree. *)
+type t
+
+val create : unit -> t
+
+(** Records the frame of the literal [id]. A literal is checked once, but a
+    check that is undone and redone records it anew, so a later one replaces an
+    earlier. *)
+val record_literal : t -> Coroutine_id.t -> Frame_decl.t -> unit
+
+module Copy_mismatch : sig
+  type t =
+    | Other_literal of { recorded : Loc.t }
+    (** [id] is recorded as the literal at [recorded]: the copy is of a literal
+        of another program. *)
+    | Other_shape
+    (** The copy holds other values than the literal ([Frame_decl.same_shape]),
+        as its splices refer to locals of the code they are in. *)
+end
+
+(** Of a copy in code of the literal [id] ([Source.Expr.Coroutine.literal]),
+    checked as it: records [decl] if [id] has none, as of a run of code from
+    elsewhere, and otherwise keeps the one recorded, which frames of [id] are
+    laid out by. *)
+val record_copy
+  :  t
+  -> Coroutine_id.t
+  -> Frame_decl.t
+  -> (unit, Copy_mismatch.t) Result.t
+
+val find_literal : t -> Coroutine_id.t -> Frame_decl.t option
+
+(** Records a sealed frame's witness, keeping an earlier one: an implementation
+    is checked against its signature once, so a second is of the same
+    definition. *)
+val record_sealed : t -> Frame_id.t -> Frame_witness.t -> unit
+
+val find_sealed : t -> Frame_id.t -> Frame_witness.t option
+
+(** The type [TFrame { id; args }] stands for, if [id] is sealed and has a
+    witness. *)
+val expand_sealed
+  :  t
+  -> id:(unit -> Type.Id.t)
+  -> Frame_id.t
+  -> Type.ty list
+  -> Type.ty option
+
+(** [ty], canonical, or if it is a sealed frame with a witness, what that stands
+    for, through any number of sealings: a sealed frame without one is kept. *)
+val resolve : t -> id:(unit -> Type.Id.t) -> Type.ty -> Type.ty
+
+(** [ty] with every sealed frame in it that has a witness replaced by what it
+    stands for, through any number of sealings: two types that are the same
+    frame once seen through are then equal. *)
+val resolve_deep : t -> id:(unit -> Type.Id.t) -> Type.ty -> Type.ty

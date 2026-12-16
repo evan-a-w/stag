@@ -54,6 +54,12 @@ let iter ~con start ~f =
       ty (Variance.compose ~outer:variance Contravariant) arg;
       ty variance res
     | TTuple tys -> List.iter tys ~f:(ty variance)
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      ty (Variance.compose ~outer:variance Contravariant) arg;
+      ty variance yield;
+      ty variance ret;
+      ty Invariant frame
+    | TFrame { id = _; args } -> List.iter args ~f:(ty Invariant)
     | TCode { inner; context } ->
       ty variance inner;
       row context

@@ -10,6 +10,7 @@ end
 module Pending_implicit = struct
   type t =
     { min_unbound_rank : unit -> Type.Rank.t option
+    ; targets : unit -> Type.ty list
     ; settle : escaping_ids:Int.Hash_set.t option -> unit
     }
 end
@@ -38,6 +39,40 @@ module Local_implicit_fun = struct
     ; def_functor_body_binding : string
     ; def_functor_body_sites : (Syntax.Expr.t -> int list option) option
     }
+end
+
+module Coroutine_ctx = struct
+  type t =
+    { id : Coroutine_id.t
+    ; arg_ty : Type.ty
+    ; arg_mode : Mode.Var.t
+    ; yield_ty : Type.ty
+    ; yield_mode : Mode.Var.t
+    ; ret_ty : Type.ty
+    ; ret_mode : Mode.Var.t
+    ; unboxed_closure : bool
+    }
+end
+
+module Yield_target = struct
+  type t =
+    | Outside
+    | Coroutine of Coroutine_ctx.t
+    | Behind_function of Loc.t
+    | Behind_region of Typecheck_error.Region_kind.t * Loc.t
+
+  let enter_function t ~loc =
+    match t with
+    | Outside -> Outside
+    | Coroutine _ | Behind_region _ -> Behind_function loc
+    | Behind_function _ -> t
+  ;;
+
+  let enter_region t region ~loc =
+    match t with
+    | Coroutine _ -> Behind_region (region, loc)
+    | Outside | Behind_function _ | Behind_region _ -> t
+  ;;
 end
 
 module Local_spec_key = struct
@@ -69,6 +104,7 @@ type t =
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
   ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
   ; local_struct : Local_module.t option
+  ; implicit_instance : Type_env.Implicit_instance.t option
   ; quote : quote option
   ; module_ : Module_scope.t
   ; scc : Scc_frame.t
@@ -91,6 +127,7 @@ type t =
   ; functor_body_site : int list option
   ; expansion : bool
   ; warnings : Warning.Settings.t
+  ; yield_target : Yield_target.t
   ; check_modes : bool
   }
 
@@ -164,6 +201,10 @@ let settle_pending ?bubble_to ?escaping_tys t =
     | Some p ->
       (match bubble_to, p.min_unbound_rank () with
        | Some outer, Some r when r <= outer.rank ->
+         (* Settled outside the [let], it may still determine its targets' inner
+            variables (as [Fn_mut]'s [ret] from its [t]): they are not
+            generalized at the [let], which has no constraint to quantify. *)
+         List.iter (p.targets ()) ~f:(Unify.lower_ty ~rank:outer.rank);
          Queue.enqueue outer.pending_implicits p
        | _ -> p.settle ~escaping_ids);
       loop ()
@@ -215,6 +256,7 @@ let local_lookup t : Type_env.Local_lookup.t =
   if Map.is_empty t.local_modules
      && Map.is_empty t.local_modules_by_path
      && Option.is_none t.local_struct
+     && Option.is_none t.implicit_instance
   then Type_env.Local_lookup.empty
   else
     { find_type =
@@ -294,6 +336,7 @@ let local_lookup t : Type_env.Local_lookup.t =
                 | None -> Shadowed)
              | None -> Not_found)
           | _ -> Not_found)
+    ; implicit_instance = t.implicit_instance
     }
 ;;
 

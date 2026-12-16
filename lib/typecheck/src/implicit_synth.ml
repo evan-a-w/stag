@@ -153,7 +153,7 @@ let create_fallback
   let active = Active_key.Table.create () in
   fun ~depth
     ~resolve
-    _fresh
+    fresh
     (program : Program_env.t)
     ~viewpoint
     ob
@@ -244,6 +244,40 @@ let create_fallback
              mk_synth ~shape ~children kind target_ty (build ops)
          in
          (match canon with
+          | TCoroutine { frame; _ } ->
+            (* A sealed frame is abstract to its users, as in another file,
+               where its implementation is not seen. *)
+            (match Type.canonical_ty frame with
+             | TFrame { id = Literal id; args } ->
+               (match Frames.find_literal program.frames id with
+                | None -> `Refused "the coroutine's frame is not known yet"
+                | Some info ->
+                  (match kind, Coroutine_frame_info.captures_cell info with
+                   | Copy, true ->
+                     `Refused
+                       "the coroutine captures a `let mut` from outside, whose \
+                        cell a copy would share"
+                   | _ ->
+                     (match Coroutine_frame_info.held_at info fresh ~args with
+                      | None -> `Refused "the coroutine's frame does not fit"
+                      | Some held ->
+                        derive
+                          Tuple
+                          (List.mapi held ~f:(fun i ty ->
+                             ( None
+                             , sprintf "what the frame holds (%d)" (i + 1)
+                             , ty )))
+                          ~build:(fun ops ->
+                            Coroutine_frame
+                              { layout = info.layout
+                              ; held = List.zip_exn held ops
+                              }))))
+             | TVar _ -> `Refused "the coroutine's frame is not known here"
+             | _ ->
+               `Refused
+                 "the coroutine's frame is sealed by a signature, which does \
+                  not say what it holds")
+          | TFrame _ -> `Not_applicable
           | TArrow _ | TCode _ | TImplicit _ ->
             (match kind with
              | Free -> mk_synth kind target_ty Trivial
@@ -380,7 +414,9 @@ let mk_local_ident (program : Program_env.t) ~level ~name ~ty ~mode_const
     | Error err ->
       raise_s [%message "Implicit_synth.mk_local_ident" (err : Mode.Error.t)]
   in
-  let info : Typed.Ident_info.t = { ty; level; mode = Some mode } in
+  let info : Typed.Ident_info.t =
+    { ty; level; mode = Some mode; polymorphic = false }
+  in
   Typed.Ident.fresh ~owner:program.owner ~info program.stamps name
 ;;
 
@@ -603,6 +639,44 @@ let build_body
       | `Copy -> target_ty
     in
     mk_expr ~loc res_ty (App (mk_expr ~loc fn_ty (Var (fn_ref, [])), arg_var))
+  | Coroutine_frame { layout; held }, _ ->
+    let instances =
+      List.mapi held ~f:(fun i (ty, r_opt) ->
+        Option.map r_opt ~f:(fun r ->
+          let x =
+            mk_local_ident
+              program
+              ~level
+              ~name:(sprintf "$h%d" i)
+              ~ty
+              ~mode_const:binding_mode
+          in
+          let applied =
+            call_sub r kind (mk_expr ~loc ty (Var (Bound (Local x), [])))
+          in
+          mk_expr
+            ~loc
+            (Type.arrow ty applied.ty)
+            (Fun { args = [ x ]; annots = []; body = applied })))
+      |> Array.of_list
+    in
+    let slots = List.map ~f:(fun index -> instances.(index)) in
+    let op : Typed.Frame_op.t =
+      match kind with
+      | `Free -> Free
+      | `Copy -> Copy
+    in
+    mk_expr
+      ~loc
+      (match kind with
+       | `Free -> Type.unit
+       | `Copy -> target_ty)
+      (Coroutine_frame
+         { op
+         ; frame = arg_var
+         ; captures = slots layout.captures
+         ; live = List.map layout.live ~f:slots
+         })
   | Open_row _, _ ->
     raise_s
       [%message
@@ -657,6 +731,10 @@ let rec synth_key_of_plan ~ancestors (plan : Implicit_resolve.Synthesized.plan)
     Record (keyed_entries ~ancestors:(struct_id :: ancestors) fields)
   | Variant { struct_id; tags } ->
     Variant (keyed_entries ~ancestors:(struct_id :: ancestors) tags)
+  | Coroutine_frame { held; _ } ->
+    Coroutine_frame
+      (List.map held ~f:(fun (_, r_opt) ->
+         Option.map r_opt ~f:(synth_key_of_resolved ~ancestors)))
   | Open_row _ | Recursive_self _ ->
     raise_s [%message "Implicit_synth: unexpected plan in static synth_key"]
 

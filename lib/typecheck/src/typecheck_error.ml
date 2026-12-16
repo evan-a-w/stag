@@ -24,6 +24,43 @@ module Splice_kind = struct
   [@@deriving compare, equal, hash, sexp_of]
 end
 
+module Yield_kind = struct
+  type t =
+    | Yield
+    | Yield_from
+  [@@deriving compare, equal, hash, sexp_of]
+
+  let keyword = function
+    | Yield -> "yield"
+    | Yield_from -> "yield_from"
+  ;;
+end
+
+module Region_kind = struct
+  type t =
+    | Region
+    | Exclave
+  [@@deriving compare, equal, hash, sexp_of]
+
+  let keyword = function
+    | Region -> "region_"
+    | Exclave -> "exclave_"
+  ;;
+end
+
+module Yielding_misuse = struct
+  type t =
+    | Not_called
+    | Partially_applied of
+        { arity : int
+        ; given : int
+        }
+    | Across_boundary
+    | Recursive_not_tail
+    | Recursive_in_handler
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
 module Kind = struct
   type t =
     | Unification_error of Unification_error.t
@@ -255,6 +292,10 @@ module Kind = struct
         { type_name : string
         ; param : string
         }
+    | Unsized_type_parameter of
+        { type_name : string
+        ; param : string
+        }
     | Duplicate_constructor of Canonical_name.t
     | Duplicate_field of Canonical_name.t
     | Repeated_field of string
@@ -339,6 +380,15 @@ module Kind = struct
     | Not_recursive of string
     | Contradictory_bound
     | Misplaced_modality
+    | Frame_wildcard_in_declaration
+    | Sealed_frame_not_determined of
+        { name : string
+        ; index : int
+        }
+    | Abstract_type_not_inferred of
+        { type_name : string
+        ; value : string
+        }
     | Locality_in_mode_argument
     | Relative_locality_modality
     | Writable_modality
@@ -422,6 +472,37 @@ module Kind = struct
         }
     | Already_reported of Error_sink.Reported.t
     | Alias_unresolvable of Module_path.t
+    | Yield_outside_coroutine of Yield_kind.t
+    | Yield_across_function of
+        { what : Yield_kind.t
+        ; function_loc : Loc.t
+        }
+    | Yield_in_region of
+        { what : Yield_kind.t
+        ; region : Region_kind.t
+        ; region_loc : Loc.t
+        }
+    | Yield_in_unboxed_closure of Yield_kind.t
+    | Yield_from_not_coroutine of Type.ty
+    | Coroutine_parameter_not_exhaustive of string
+    | Recursive_frame of
+        { name : string
+        ; ty : Type.ty
+        }
+    | Coroutine_copy_mismatch of
+        { literal_loc : Loc.t
+        ; recorded : Loc.t option
+        }
+    | Yielding_function_misuse of
+        { name : string
+        ; misuse : Yielding_misuse.t
+        }
+    | Not_callable of Type.ty
+    | Callable_not_mutable of
+        { name : string
+        ; ty : Type.ty
+        }
+    | Unsupported of string
     | Internal_error of Error.t
   [@@deriving sexp_of]
 end
@@ -607,6 +688,7 @@ let splice_evaluation_error t =
     | Ambiguous_view _
     | Duplicate_type _
     | Duplicate_type_parameter _
+    | Unsized_type_parameter _
     | Duplicate_constructor _
     | Duplicate_field _
     | Repeated_field _
@@ -649,6 +731,9 @@ let splice_evaluation_error t =
     | Not_recursive _
     | Contradictory_bound
     | Misplaced_modality
+    | Frame_wildcard_in_declaration
+    | Sealed_frame_not_determined _
+    | Abstract_type_not_inferred _
     | Locality_in_mode_argument
     | Relative_locality_modality
     | Writable_modality
@@ -717,6 +802,18 @@ let splice_evaluation_error t =
     | Higher_rank_implicit
     | Already_reported _
     | Alias_unresolvable _
+    | Yield_outside_coroutine _
+    | Yield_across_function _
+    | Yield_in_region _
+    | Yield_in_unboxed_closure _
+    | Yield_from_not_coroutine _
+    | Coroutine_parameter_not_exhaustive _
+    | Recursive_frame _
+    | Coroutine_copy_mismatch _
+    | Not_callable _
+    | Callable_not_mutable _
+    | Yielding_function_misuse _
+    | Unsupported _
     | Internal_error _ -> None
   in
   of_kind t.kind
@@ -847,6 +944,19 @@ let unification_message (error : Unification_error.t) ~show_type =
              differ: %s"
             (Canonical_name.to_string name)
             (mode_message error)
+        | Distinct_coroutine_frames (a, b) ->
+          let frame : Frame_id.t -> string = function
+            | Literal { loc; id = _ } ->
+              sprintf "the coroutine at %s" (Loc.to_string loc)
+            | Sealed { value; index = _ } ->
+              sprintf "a coroutine %s returns" (Canonical_name.to_string value)
+          in
+          sprintf
+            "\n\
+             They are the frames of different coroutines, %s and %s: each \
+             coroutine literal has a frame type of its own."
+            (frame a)
+            (frame b)
       in
       sprintf
         "This expression has type %s but an expression was expected of type \
@@ -1047,7 +1157,7 @@ let rec kind_message (kind : Kind.t) ~show =
   | Type_arg_kind_mismatch { type_name; param } ->
     let expected =
       match param with
-      | Ty _ -> "a type"
+      | Ty _ | Unsized_ty _ -> "a type"
       | Row _ -> "a row"
       | Mode _ -> "a mode"
     in
@@ -1268,6 +1378,12 @@ let rec kind_message (kind : Kind.t) ~show =
       (Canonical_name.to_string name)
   | Duplicate_type_parameter { type_name; param } ->
     sprintf "The parameter %s occurs more than once in type %s" param type_name
+  | Unsized_type_parameter { type_name; param } ->
+    sprintf
+      "The parameter '%s of type %s can't be declared unsized: only an \
+       implicit module's type parameters can"
+      param
+      type_name
   | Duplicate_constructor name ->
     sprintf
       "The constructor %s is defined more than once in this module"
@@ -1591,6 +1707,24 @@ let rec kind_message (kind : Kind.t) ~show =
   | Misplaced_modality ->
     "A modality is only written on a record field's type, a constructor's \
      argument or a pointer's type argument, as in [ptr[string @@ external]]"
+  | Abstract_type_not_inferred { type_name; value } ->
+    sprintf
+      "The implementation does not define type %s, and the signature's value \
+       %s, the first to mention it, does not give it one definition over its \
+       parameters (which must be distinct type variables there)"
+      type_name
+      value
+  | Sealed_frame_not_determined { name; index } ->
+    sprintf
+      "The implementation of %s does not give the frame of its coroutine type \
+       number %d written [_] one type, over the value's type variables: the \
+       signature seals it, so it is the same frame wherever %s is used"
+      name
+      (index + 1)
+      name
+  | Frame_wildcard_in_declaration ->
+    "A coroutine type in a declaration names its frame: write it as a \
+     parameter, as in [(a =[y]=> r)['k]]"
   | Locality_in_mode_argument ->
     "A mode argument is on stage and provenance only ([const], [portable], \
      [nonportable], [static], [gc], [external]) or a mode variable, as in \
@@ -1856,6 +1990,137 @@ let rec kind_message (kind : Kind.t) ~show =
   | Higher_rank_implicit ->
     "Implicitly parameterised values cannot escape as first-class or \
      higher-rank values"
+  | Yield_outside_coroutine what ->
+    sprintf
+      "`%s` is only allowed inside a coroutine (`fun p => ...`)"
+      (Yield_kind.keyword what)
+  | Yield_across_function { what; function_loc } ->
+    sprintf
+      "`%s` cannot cross a regular function (`->`, at %s): it belongs to the \
+       nearest enclosing coroutine, and a function may be called after that \
+       coroutine has suspended"
+      (Yield_kind.keyword what)
+      (Loc.to_string function_loc)
+  | Yield_in_region { what; region; region_loc } ->
+    sprintf
+      "`%s` cannot be within `%s` (at %s): the region would be left at the \
+       suspension, while what it holds is still in use when the coroutine \
+       resumes"
+      (Yield_kind.keyword what)
+      (Region_kind.keyword region)
+      (Loc.to_string region_loc)
+  | Yield_in_unboxed_closure what ->
+    sprintf
+      "`%s` is not allowed directly inside an unboxed closure (`fun p =>> \
+       ...`): its body's value is what it yields"
+      (Yield_kind.keyword what)
+  | Yield_from_not_coroutine ty ->
+    let printer =
+      Type.Printer.create
+        ~type_name:show_type
+        ~unsized:true
+        ~name_mode_args:true
+        ()
+    in
+    let ty = Type.Printer.ty printer ty in
+    sprintf
+      "`yield_from` runs a coroutine, but this expression has type %s, which \
+       is neither a coroutine nor a pointer to one%s"
+      ty
+      (Type.Printer.where printer)
+  | Coroutine_copy_mismatch { literal_loc; recorded = None } ->
+    sprintf
+      "This copy of the coroutine at %s holds other values than it, as code \
+       spliced into it refers to locals of the code it is in: its frame would \
+       differ from the coroutine's"
+      (Loc.to_string literal_loc)
+  | Coroutine_copy_mismatch { literal_loc; recorded = Some recorded } ->
+    sprintf
+      "This copy of the coroutine at %s has the identity of the coroutine at \
+       %s: the code is of another program"
+      (Loc.to_string literal_loc)
+      (Loc.to_string recorded)
+  | Recursive_frame { name; ty } ->
+    let printer =
+      Type.Printer.create
+        ~type_name:show_type
+        ~unsized:true
+        ~name_mode_args:true
+        ()
+    in
+    let ty = Type.Printer.ty printer ty in
+    sprintf
+      "This coroutine's frame would contain itself: `%s`, of type %s, is live \
+       across a suspension and holds the coroutine by value. Keep it behind a \
+       `box` or `ptr`%s"
+      name
+      ty
+      (Type.Printer.where printer)
+  | Not_callable ty ->
+    let printer =
+      Type.Printer.create
+        ~type_name:show_type
+        ~unsized:true
+        ~name_mode_args:true
+        ()
+    in
+    let ty = Type.Printer.ty printer ty in
+    sprintf
+      "This expression has type %s, which is not a function nor callable: it \
+       cannot be applied%s"
+      ty
+      (Type.Printer.where printer)
+  | Callable_not_mutable { name; ty } ->
+    let printer =
+      Type.Printer.create
+        ~type_name:show_type
+        ~unsized:true
+        ~name_mode_args:true
+        ()
+    in
+    let ty = Type.Printer.ty printer ty in
+    sprintf
+      "`%s`, of type %s, changes as it is called, but it is immutable: bind it \
+       with `let mut` to call it%s"
+      name
+      ty
+      (Type.Printer.where printer)
+  | Coroutine_parameter_not_exhaustive missing ->
+    sprintf
+      "A coroutine's parameter pattern must match every argument: it does not \
+       cover `%s`"
+      missing
+  | Yielding_function_misuse { name; misuse } ->
+    (match misuse with
+     | Not_called ->
+       sprintf
+         "`%s` yields, so it can only be called directly with all its \
+          arguments: it cannot be returned, stored or passed as a value"
+         name
+     | Partially_applied { arity; given } ->
+       sprintf
+         "`%s` yields, so it must be called with all its arguments (%d), not \
+          partially applied (to %d)"
+         name
+         arity
+         given
+     | Across_boundary ->
+       sprintf
+         "`%s` yields to the enclosing coroutine, so it cannot be used inside \
+          a nested function, coroutine or quote"
+         name
+     | Recursive_not_tail ->
+       sprintf
+         "recursive call to yielding local function `%s` must be in tail \
+          position"
+         name
+     | Recursive_in_handler ->
+       sprintf
+         "recursive call to yielding local function `%s` cannot be inside the \
+          scrutinee of a `match` with `exception` cases: the handler would \
+          accumulate"
+         name)
+  | Unsupported message -> sprintf "Unsupported: %s" message
   | Internal_error error ->
     sprintf "Internal error in the checker: %s" (Error.to_string_hum error)
 ;;

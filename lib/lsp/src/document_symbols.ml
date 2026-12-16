@@ -114,7 +114,7 @@ let of_toplevels text toplevels =
         || (not (List.is_empty bindings))
         ||
         match body.txt with
-        | Fun _ -> true
+        | Fun _ | Coroutine _ -> true
         | _ -> false
       in
       [ symbol

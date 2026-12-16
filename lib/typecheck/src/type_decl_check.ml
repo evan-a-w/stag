@@ -30,7 +30,7 @@ let member_modality
          String.equal (Type_decl.Param.name param.txt) name)
      with
      | Some (index, { txt = Mode _; _ }) -> Ok (Member_modality.Param index)
-     | Some (_, { txt = Ty _ | Row _; _ }) ->
+     | Some (_, { txt = Ty _ | Unsized_ty _ | Row _; _ }) ->
        error (Type_variable_kind_mismatch name)
      | None -> error (Mode_variable_in_declaration (Named name)))
 ;;
@@ -50,6 +50,23 @@ let duplicate_param ~type_name (decl : Type_decl.t) =
                 (Duplicate_type_parameter { type_name; param })))
       else Continue (Set.add seen param))
     ~finish:(fun _ -> None)
+;;
+
+let unsized_param ~type_name (decl : Type_decl.t) =
+  List.find_map decl.params ~f:(fun { txt = param; loc } ->
+    match param with
+    | Unsized_ty param ->
+      Some
+        (Typecheck_error.create
+           ~loc
+           (Unsized_type_parameter { type_name; param }))
+    | Ty _ | Row _ | Mode _ -> None)
+;;
+
+let param_error ~type_name decl =
+  Option.first_some
+    (duplicate_param ~type_name decl)
+    (unsized_param ~type_name decl)
 ;;
 
 let abstract_unsized ~type_name (decl : Type_decl.t) =
@@ -87,7 +104,7 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
       ~init:String.Map.empty
       ~f:(fun acc { txt = param; _ } ->
         match param with
-        | Ty name -> Map.set acc ~key:name ~data:`Ty
+        | Ty name | Unsized_ty name -> Map.set acc ~key:name ~data:`Ty
         | Row name -> Map.set acc ~key:name ~data:`Row
         | Mode name -> Map.set acc ~key:name ~data:`Mode)
   in
@@ -221,6 +238,24 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
                      (check_mode inner)
                      (Option.first_some (check_mode outer) (check_locks locks))))))
     | Package mty -> check_mty mty
+    | Coroutine { arg; yield; ret; frame } ->
+      Option.first_some
+        (check_ty arg)
+        (Option.first_some
+           (check_ty yield)
+           (Option.first_some
+              (check_ty ret)
+              (Option.bind frame ~f:(function
+                | Wildcard -> None
+                | Type ty -> check_ty ty))))
+    | Unboxed_arrow { arg; ret; frame } ->
+      Option.first_some
+        (check_ty arg)
+        (Option.first_some
+           (check_ty ret)
+           (Option.bind frame ~f:(function
+             | Wildcard -> None
+             | Type ty -> check_ty ty)))
   and check_mty (mty : Syntax.Module_type.t) =
     match mty.txt with
     | Path _ -> None
@@ -274,7 +309,7 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
   match unsized_err with
   | Some _ as err -> err
   | None ->
-    (match duplicate_param ~type_name decl with
+    (match param_error ~type_name decl with
      | Some error -> Some error
      | None ->
        let modality_error =

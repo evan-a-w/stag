@@ -84,7 +84,11 @@ Next milestones in order:
 - **M5 (Coroutines + `Dyn_co` + `size_of`):** concrete coroutine frames with
   shared `Suspension_plan`, typecheck-time liveness, compiler-synthesised
   conditional `Free` and `Copy` implicit functors for `'k`, and `Runner_ops`
-  using `copy` and `free` (see [incr.md](incr.md)).
+  using `copy` and `free` (see [incr.md](incr.md)). Milestone A (typechecking,
+  plans, prelude implicits, Treewalk) and Milestone B (by-value frame layouts
+  and `Stag.Layout.size_of` of frames, Runtime_eval, Core IR/LLVM and
+  `Stag.Code.run` of quoted coroutines, differential tests) are in, on
+  `feat/coroutines`; see [coroutines-impl.md](coroutines-impl.md).
 
 ## Roadmap
 
@@ -1109,6 +1113,51 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   treewalk, runtime evaluator, native execution and `Code.run`. Fork twice
   from one snapshot with different inputs, including inside `yield_from`
   and protected expressions. Check bounded storage for deep helper loops.
+
+Milestones A (typechecking, plans, prelude implicits, Treewalk) and B (frame
+layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
+[coroutines-impl.md](coroutines-impl.md). Known gaps they leave:
+
+- Resuming is always an indirect call through the resume function a frame
+  stores (its first word), even where the frame is statically known: code
+  shared over a frame variable behind a pointer, and a package's abstract
+  frame, can't name the frame's resume function. Calling it directly where
+  the frame type is a literal (and letting LLVM drop the stored word when
+  nothing reads it) would save a load and an indirect call per resume.
+- A frame stores every value it holds in each case of its state union, so its
+  size is the largest of its start and its suspensions; values live across
+  several suspensions are stored in each (no shared prefix).
+- A copy of a literal in code is checked as the literal (`Source.Expr`'s
+  `Coroutine.literal`), keeping the literal's frame declaration
+  (`Frames.record_copy`). A copy whose spliced code refers to locals of the
+  code around it holds more than the literal does, and is rejected
+  (`Coroutine_copy_mismatch`), where it should be a literal of its own with
+  types renamed to it.
+- `free` of a frame takes it by value (`Free.free : t @ local -> unit`), so it
+  can't leave the frame `Done`: freeing a frame twice frees what it holds
+  twice, as freeing any value twice does.
+- `Type_match` matches frames by `Frame_id` and arity only; a scheme's literal
+  frame against an instance's sealed one binds nothing (the layout then fails
+  as unresolved, not silently).
+- `Stag.Code.erase` of a coroutine at run time (in `stag_quote.c`) is only
+  exercised through code that is later run, not by a test of its output.
+- A sealed frame (`[_]` in a signature) has no `Free` or `Copy`: what it holds
+  is the implementation's, which the signature hides, as an abstract type's
+  is. A signature has no way yet to promise them (eg. `[_ : Copy]`, sealing
+  the frame together with an instance); a module can still export a copying
+  function, or pack the frame with its `Copy` as a first-class module.
+- A frame occurring twice in a value's type prints as two `[_]` in an
+  interface, which read back as two distinct sealed frames: an interface can't
+  say that they are one. Named frame wildcards (all occurrences of one name in
+  a `val` sealing one frame) would let the printer round-trip it.
+- Packing a first-class module infers an abstract type the module does not
+  define from its values (`Local_module.Sig_type.Inferred`), separately from
+  `Sig_match`'s inference for a named ascription
+  (`Frame_seal.Abstract_types`). They differ on purpose: a package is a value,
+  whose existential may mention the enclosing function's type variables (a
+  `{C : Copy with type t = ...['k]}` parameter's `'k`), while an ascription's
+  witness must be closed over its own parameters. What they share is relating
+  the module's values to the signature's.
 
 ### Incremental checkpointing: copying is not replay safety
 

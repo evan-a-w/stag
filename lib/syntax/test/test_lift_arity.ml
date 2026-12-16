@@ -71,6 +71,8 @@ let%expect_test "Lift.indirect_arity matches the prelude's declarations" =
      (prelude.Stag.Type_expr.Moded 2) (prelude.Stag.Type_expr.Write_mode 2)
      (prelude.Stag.Type_expr.Constrained 2) (prelude.Stag.Type_expr.Modality 2)
      (prelude.Stag.Type_expr.Curried_arrow 3) (prelude.Stag.Type_expr.Bounded 2)
+     (prelude.Stag.Type_expr.Coroutine 1)
+     (prelude.Stag.Type_expr.Unboxed_arrow 1)
      (prelude.Stag.Type_expr.Row.Extend 3) (prelude.Stag.Type_expr.Row.Absent 2)
      (prelude.Stag.Module_type.Item.Apply 2) (prelude.Stag.Module_type.With 2)
      (prelude.Stag.Module_type.Functor 3) (prelude.Stag.Module_expr.Apply 2)
@@ -93,8 +95,9 @@ let%expect_test "Lift.indirect_arity matches the prelude's declarations" =
      (prelude.Stag.Expr.Annotated 2) (prelude.Stag.Expr.Forget 2)
      (prelude.Stag.Expr.Attributed 2) (prelude.Stag.Expr.Addr 1)
      (prelude.Stag.Expr.At_offset 2) (prelude.Stag.Expr.Let_module 1)
-     (prelude.Stag.Expr.Apply_macro 2) (prelude.Stag.Toplevel.Attributed 2)
-     (prelude.Stag.Toplevel.Apply 2))
+     (prelude.Stag.Expr.Apply_macro 2) (prelude.Stag.Expr.Coroutine 1)
+     (prelude.Stag.Expr.Yield 1) (prelude.Stag.Expr.Yield_from 2)
+     (prelude.Stag.Toplevel.Attributed 2) (prelude.Stag.Toplevel.Apply 2))
     (equal true)
     |}]
 ;;

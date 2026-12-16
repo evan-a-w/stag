@@ -133,6 +133,25 @@ let rec type_expr (v : _ Visitor_type.t) ctx (t : Type_expr.t) : Type_expr.t =
       let t = sub t in
       Bounded (t, map bounds ~f:(bound v ctx))
     | Package mty -> Package (module_type v ctx mty)
+    | Coroutine { arg; yield; ret; frame } ->
+      let arg = sub arg in
+      let yield = sub yield in
+      let ret = sub ret in
+      let frame =
+        Option.map frame ~f:(function
+          | Type_expr.Frame.Wildcard -> Type_expr.Frame.Wildcard
+          | Type ty -> Type (sub ty))
+      in
+      Coroutine { arg; yield; ret; frame }
+    | Unboxed_arrow { arg; ret; frame } ->
+      let arg = sub arg in
+      let ret = sub ret in
+      let frame =
+        Option.map frame ~f:(function
+          | Type_expr.Frame.Wildcard -> Type_expr.Frame.Wildcard
+          | Type ty -> Type (sub ty))
+      in
+      Unboxed_arrow { arg; ret; frame }
     | Splice e ->
       let child = Child.splice Type_expr ~loc:t.loc ~has_subs:false in
       Splice (v.expr v (v.enter ctx child) child e)
@@ -440,6 +459,18 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
     | Apply_macro (m, inner) ->
       let m = macro v ctx m in
       Apply_macro (m, sub inner)
+    | Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure } ->
+      let arg = v.pattern v (v.enter ctx Child.same) arg in
+      let arg_annot = annot arg_annot in
+      let ret_annot =
+        Option.map ret_annot ~f:(v.type_expr v (v.enter ctx Child.same))
+      in
+      let body = child (Child.binding (pattern_binders arg)) body in
+      Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure }
+    | Yield inner -> Yield (sub inner)
+    | Yield_from (co, arg) ->
+      let co = sub co in
+      Yield_from (co, sub arg)
   in
   { e with txt }
 

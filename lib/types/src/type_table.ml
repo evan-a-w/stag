@@ -87,6 +87,16 @@ module Entry = struct
           ; curry : Mode_side.t
           }
       | Tuple of int list
+      | Coroutine of
+          { arg : int
+          ; yield : int
+          ; ret : int
+          ; frame : int
+          ; arg_mode : Mode_side.t
+          ; yield_mode : Mode_side.t
+          ; ret_mode : Mode_side.t
+          }
+      | Frame of Frame_id.t * int list
       | Code of
           { inner : int
           ; context : int
@@ -328,7 +338,14 @@ module Builder = struct
       record t id r ~chain ~make:(fun row -> Entry.Record row)
     | TVariant { id; row = r } ->
       record t id r ~chain ~make:(fun row -> Entry.Variant row)
-    | TCon _ | TArrow _ | TTuple _ | TCode _ | TPackage _ | TImplicit _ ->
+    | TCon _
+    | TArrow _
+    | TTuple _
+    | TCode _
+    | TPackage _
+    | TImplicit _
+    | TCoroutine _
+    | TFrame _ ->
       through
         t
         ~linked:t.linked_tys
@@ -350,6 +367,21 @@ module Builder = struct
         ; curry = side t modes.curry
         }
     | TTuple tys -> Tuple (List.map tys ~f:(ty t))
+    | TCoroutine { arg; yield; ret; frame; modes } ->
+      let arg = ty t arg in
+      let yield = ty t yield in
+      let ret = ty t ret in
+      let frame = ty t frame in
+      Coroutine
+        { arg
+        ; yield
+        ; ret
+        ; frame
+        ; arg_mode = side t modes.arg
+        ; yield_mode = side t modes.yield
+        ; ret_mode = side t modes.ret
+        }
+    | TFrame { id; args } -> Frame (id, List.map args ~f:(ty t))
     | TCode { inner; context; mode } ->
       let inner = ty t inner in
       let context = row t context in
@@ -516,6 +548,13 @@ module Builder = struct
           }
       | Code { inner; context; mode } ->
         Code { inner; context; mode = side mode }
+      | Coroutine c ->
+        Coroutine
+          { c with
+            arg_mode = side c.arg_mode
+          ; yield_mode = side c.yield_mode
+          ; ret_mode = side c.ret_mode
+          }
       | Package pkg -> Package (finish_package_sig pkg)
       | Row_extend { label; presence; assigned; modes; ty; rest } ->
         Row_extend
@@ -528,6 +567,7 @@ module Builder = struct
           ; rest
           }
       | ( Tuple _
+        | Frame _
         | Record _
         | Variant _
         | Ty_var _
@@ -557,6 +597,8 @@ module Kind = struct
     | Con _
     | Arrow _
     | Tuple _
+    | Coroutine _
+    | Frame _
     | Code _
     | Record _
     | Variant _
@@ -600,6 +642,9 @@ module Kind = struct
         | Mode _ -> None)
     | Arrow { arg; res; _ } -> [ Ty, arg; Ty, res ]
     | Tuple tys -> List.map tys ~f:(fun i -> Ty, i)
+    | Coroutine { arg; yield; ret; frame; _ } ->
+      [ Ty, arg; Ty, yield; Ty, ret; Ty, frame ]
+    | Frame (_, args) -> List.map args ~f:(fun i -> Ty, i)
     | Code { inner; context; _ } -> [ Ty, inner; Row, context ]
     | Record row | Variant row -> [ Row, row ]
     | Package pkg -> package_sig_children pkg
@@ -613,7 +658,14 @@ end
    application, an arrow, a code type, a record, a variant or a package), not
    only through tuples, row extensions and presences. *)
 let guards : Entry.t -> bool = function
-  | Con _ | Arrow _ | Code _ | Record _ | Variant _ | Package _ -> true
+  | Con _
+  | Arrow _
+  | Coroutine _
+  | Frame _
+  | Code _
+  | Record _
+  | Variant _
+  | Package _ -> true
   | Tuple _
   | Ty_var _
   | Row_empty
@@ -844,6 +896,24 @@ module Materialiser = struct
             , { arg = side arg_mode; res = side res_mode; curry = side curry }
             )
         | Tuple tys -> TTuple (List.map tys ~f:ty)
+        | Coroutine { arg; yield; ret; frame; arg_mode; yield_mode; ret_mode }
+          ->
+          let arg = ty arg in
+          let yield = ty yield in
+          let ret = ty ret in
+          let frame = ty frame in
+          TCoroutine
+            { arg
+            ; yield
+            ; ret
+            ; frame
+            ; modes =
+                { arg = side arg_mode
+                ; yield = side yield_mode
+                ; ret = side ret_mode
+                }
+            }
+        | Frame (id, args) -> TFrame { id; args = List.map args ~f:ty }
         | Code { inner; context; mode } ->
           let inner = ty inner in
           TCode { inner; context = row context; mode = side mode }
@@ -969,6 +1039,8 @@ module Materialiser = struct
         | Con _
         | Arrow _
         | Tuple _
+        | Coroutine _
+        | Frame _
         | Code _
         | Record _
         | Variant _
@@ -989,6 +1061,8 @@ module Materialiser = struct
       | Con _
       | Arrow _
       | Tuple _
+      | Coroutine _
+      | Frame _
       | Code _
       | Record _
       | Variant _

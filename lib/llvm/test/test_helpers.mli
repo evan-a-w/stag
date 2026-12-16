@@ -45,3 +45,9 @@ val check_zero_clang_warnings
   :  opt_level:Llvm.Opt_level.t
   -> Core_ir.Program.t
   -> unit Or_error.t
+
+(** Runs [source] on Treewalk, [Runtime_eval] and natively (O0, and O2 with
+    [test_o2], each on the C and the Stag runtime; with [runtime_codegen], with
+    [Stag.Code.run] linked in), raising unless all print the same; then prints
+    what they print. *)
+val diff_source : ?runtime_codegen:bool -> ?test_o2:bool -> string -> unit

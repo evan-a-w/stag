@@ -16,6 +16,10 @@ module Ident_info : sig
     ; mode : Mode.Var.t option
     (** What it is bound at, if bound by a local binder: as its type's mode
         variables, generic where it is generalised. *)
+    ; polymorphic : bool
+    (** Its binder is a [let] generalising variables of its type: its uses are
+        instances. Decided as the [let] is generalised, as variables of an
+        enclosing [let] generalised later are generic in [ty] too. *)
     }
   [@@deriving sexp_of]
 end
@@ -334,6 +338,14 @@ module Pattern : sig
   val map_types : t -> owner:Ident.Owner.t -> f:(Type.ty -> Type.ty) -> t
 end
 
+(** What is done to a coroutine frame by [Expr.Desc.Coroutine_frame]. *)
+module Frame_op : sig
+  type t =
+    | Copy
+    | Free
+  [@@deriving sexp_of]
+end
+
 (** The locality markers of expressions: [stack_ e], [exclave_ e], [region_ e]
     and [e [@nontail]]. *)
 module Marker : sig
@@ -550,6 +562,11 @@ module Expr : sig
           ; mode : Syntax.Mode_expr.t option
           (** As written: of the result of a function, else of the value. *)
           ; generalized : bool
+          ; yielding : bool
+          (** A local function whose body yields (or calls one that does),
+              within a coroutine: not a closure but control flow of the
+              coroutine. Every use is a saturated direct call from the same
+              coroutine, and those within its recursive group are tail calls. *)
           ; body : 'e (** [ident] is bound in [body]. *)
           ; in_ : 'e
           }
@@ -677,6 +694,48 @@ module Expr : sig
           ; modalities : Member_modality.t list
           ; args : 'e list
           }
+      | Coroutine of
+          { id : Coroutine_id.t
+          ; arg : Pattern.t
+          (** Bound by the first resume's argument; irrefutable. *)
+          ; arg_annot : Syntax.Annot.t
+          ; ret_annot : Syntax.Type_expr.t option
+          ; unboxed_closure : bool
+          (** [fun p =>> e]: [body] is the value each resume yields. *)
+          ; body : 'e
+          ; reached : Ident.t list
+          (** The locals of its context it refers to only through the
+              polymorphic locals it captures (as their bodies do, at any depth):
+              its frame holds them, as their instances in it are made apart from
+              where it is. *)
+          }
+      (** [fun p => e], of type [TCoroutine], its frame [TFrame (Literal id)]:
+          an unboxed value holding what [body] captures. *)
+      | Yield of 'e
+      (** Of the innermost enclosing [Coroutine] (through yielding [Let]s): its
+          value is the next resume's argument. *)
+      | Coroutine_frame of
+          { op : Frame_op.t
+          ; frame : 'e (** Copied, or freed in place. *)
+          ; captures : 'e option list
+          ; live : 'e option list list
+          (** The [Copy.copy] or [Free.free] of each value the frame holds, as
+              [Coroutine_frame_info.Layout]: [None] where it is trivial. *)
+          }
+      (** The [Copy] or [Free] of a coroutine frame: of [frame]'s captures, and
+          of what is live at its suspension if it is suspended. *)
+      | Yield_from of
+          { child : 'e (** A [TCoroutine] place, or a [ptr] to one. *)
+          ; child_is_ptr : bool
+          ; arg : 'e (** The child's first argument. *)
+          ; resume : 'e
+          (** [C.resume] of the child's [Coroutine] instance [C]: of type
+              [ptr[C.t] @ local -> C.arg -> step[C.yield, C.ret]]. *)
+          ; yield_ty : Type.ty (** [C.yield]. *)
+          }
+      (** Runs [child] to completion, yielding what it yields and resuming it
+          with what the enclosing coroutine is resumed with: its value is the
+          child's return value. *)
       | Expect of string Located.t
       (** Checks the output so far against the string, see [Expect_test_runner]. *)
       | External of
@@ -711,6 +770,9 @@ module Expr : sig
       (** Of a call of [Unsafe.Raw_ptr.static_buf]: names it, unique in the
           program as an allocation site is, so that each instance of the code
           around it, by its types, has one buffer for it. *)
+      ; at : Mode.Var.t option [@sexp.option]
+      (** Within a coroutine's body, the mode it was checked at: what a value
+          live across a suspension is constrained by. *)
       }
     [@@deriving sexp_of]
 

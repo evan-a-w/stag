@@ -92,6 +92,16 @@ module Entry : sig
         ; curry : Mode_side.t
         }
     | Tuple of int list
+    | Coroutine of
+        { arg : int
+        ; yield : int
+        ; ret : int
+        ; frame : int
+        ; arg_mode : Mode_side.t
+        ; yield_mode : Mode_side.t
+        ; ret_mode : Mode_side.t
+        }
+    | Frame of Frame_id.t * int list
     | Code of
         { inner : int
         ; context : int

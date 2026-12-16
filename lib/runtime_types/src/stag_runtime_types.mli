@@ -34,6 +34,11 @@ val add_decl : t -> name:Canonical_name.t -> decl:Signature.Type_decl.t -> unit
 
 val resolver : t -> Resolver.t
 
+(** The frame types [shape] lays out: those of a program's check. *)
+val set_frames : t -> Frames.t -> unit
+
+val frames : t -> Frames.t
+
 (** [shape].
     - [int] is [I64], [char] and [bool] [I8] ([bool] 0 or 1 only), [unit] empty,
       [string] and [exn] [Ptr].
@@ -46,6 +51,12 @@ val resolver : t -> Resolver.t
     - A structural record or variant ([TRecord], [TVariant]) has its present
       entries sorted by label, which is the order the maps holding them iterate.
     - [TArrow] and [TCode] are [Ptr]: a closure or a meta value.
+    - A coroutine is its frame. A sealed frame is what its witness stands for. A
+      literal's frame ([Frames.find_literal]) is a [Struct] of a [Ptr] (the
+      closure that resumes it, so that a frame of a type not known where it is
+      resumed is) and a [Union] of [Frame_decl.cases], each a [Struct] of the
+      values it holds at the instance the frame's arguments give: a cell is its
+      [Ptr].
     - An alias is expanded, and a declaration applied to arguments is expanded
       once per instantiation however it was reached: [type u['a] = A of 'a] with
       [type r['a] = u['a]] has a finite layout at [r[r[int]]].
@@ -56,6 +67,18 @@ val resolver : t -> Resolver.t
       as a tree however much of it is shared, is [Error.Too_large]. Neither
       depends on what earlier calls expanded. *)
 val shape : t -> Type.ty -> (Shape.t, Error.t) Result.t
+
+(** A coroutine's frame as [shape] lays it out, by the types of its parts, for
+    what walks its values: field 0 is the [resume] closure, field 1 the union of
+    [cases], each a struct of its types. *)
+module Frame_parts : sig
+  type t =
+    { resume : Type.ty
+    ; cases : Type.ty list list
+    }
+end
+
+val frame_parts : t -> Type.ty -> (Frame_parts.t, Error.t) Result.t
 
 (** [shape], laid out by [Layout.of_shape]. *)
 val layout : t -> Type.ty -> (Layout.t, Error.t) Result.t

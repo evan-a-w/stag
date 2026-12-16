@@ -381,6 +381,7 @@ module Of_value = struct
   module Type_position = struct
     type t =
       | Plain
+      | Frame
       | Arrow_side
       | Member
       | Annotation
@@ -400,7 +401,12 @@ module Of_value = struct
            match constructor, Args.count args with
            | "Var", 1 -> Var (arg 0 (ident Tyvar))
            | "Con", 2 ->
-             Con (arg 0 (decl_path Lower ~loc), arg 1 (list (type_arg ~loc)))
+             let path_kind : Decl_path_kind.t =
+               match at with
+               | Frame -> Frame
+               | _ -> Type
+             in
+             Con (arg 0 (decl_path path_kind ~loc), arg 1 (list (type_arg ~loc)))
            | "Arrow", 2 ->
              Arrow
                ( arg 0 (type_expr ~at:Arrow_side ~loc)
@@ -416,6 +422,21 @@ module Of_value = struct
                , arg 1 (module_type ~loc)
                , arg 2 (type_expr ~at:Arrow_side ~loc) )
            | "Package", 1 -> Package (arg 0 (module_type ~loc))
+           | "Coroutine", 1 ->
+             arg 0 (fun co : Type_expr.desc ->
+               Coroutine
+                 { arg = field "arg" (type_expr ~at:Arrow_side ~loc) co
+                 ; yield = field "yield" (type_expr ~at:Arrow_side ~loc) co
+                 ; ret = field "ret" (type_expr ~at:Arrow_side ~loc) co
+                 ; frame = field "frame" (option (frame ~loc)) co
+                 })
+           | "Unboxed_arrow", 1 ->
+             arg 0 (fun u : Type_expr.desc ->
+               Unboxed_arrow
+                 { arg = field "arg" (type_expr ~at:Arrow_side ~loc) u
+                 ; ret = field "ret" (type_expr ~at:Arrow_side ~loc) u
+                 ; frame = field "frame" (option (frame ~loc)) u
+                 })
            | "Tuple", 1 -> Tuple (arg 0 (components ~min:0 (type_expr ~loc)))
            | "Code", 1 ->
              arg 0 (fun code : Type_expr.desc ->
@@ -448,6 +469,7 @@ module Of_value = struct
               | Arrow_side ->
                 Moded (arg 0 (type_expr ~loc), arg 1 (mode_expr ~loc))
               | Plain
+              | Frame
               | Member
               | Annotation
               | Constrained_inner
@@ -502,7 +524,12 @@ module Of_value = struct
                  | constraints ->
                    Constrained
                      (arg 0 (type_expr ~at:Constrained_inner ~loc), constraints))
-              | Plain | Arrow_side | Member | Constrained_inner | Type_arg ->
+              | Plain
+              | Frame
+              | Arrow_side
+              | Member
+              | Constrained_inner
+              | Type_arg ->
                 unexpected
                   ~expected:
                     "a type without mode constraints: they are only on an \
@@ -514,7 +541,7 @@ module Of_value = struct
                 (match arg 1 (list (type_bound ~loc)) with
                  | [] -> unexpected ~expected:"at least one type bound" value
                  | bounds -> Bounded (arg 0 (type_expr ~loc), bounds))
-              | Plain | Arrow_side | Member | Type_arg ->
+              | Plain | Frame | Arrow_side | Member | Type_arg ->
                 unexpected
                   ~expected:
                     "a type without a `where` bound: bounds are only on a \
@@ -527,7 +554,7 @@ module Of_value = struct
               | Val_sig ->
                 Modality
                   (arg 0 (type_expr ~at:Annotation ~loc), arg 1 (mode_expr ~loc))
-              | Plain | Arrow_side | Annotation | Constrained_inner ->
+              | Plain | Frame | Arrow_side | Annotation | Constrained_inner ->
                 unexpected
                   ~expected:
                     "a type without a modality: a modality is only on a type \
@@ -535,6 +562,17 @@ module Of_value = struct
                      in [ptr[t @@ external]]"
                   value)
            | _ -> raise Bad_arguments))
+
+  and frame value ~loc : Type_expr.Frame.t =
+    variant
+      Prelude_name.Stag.Type_expr.Frame.t
+      value
+      ~f:(fun constructor args : Type_expr.Frame.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "Wildcard", 0 -> Wildcard
+        | "Type", 1 -> Type (arg 0 (type_expr ~at:Frame ~loc))
+        | _ -> raise Bad_arguments)
 
   and bound_lock value ~loc : Type_expr.Bound.Lock.t Located.t =
     Located.create
@@ -773,7 +811,8 @@ module Of_value = struct
              let entry_at =
                match labels with
                | Lower -> Type_position.Arrow_side
-               | Upper | Label | Tyvar | Binder -> Type_position.Plain
+               | Type_name | Frame_name | Upper | Label | Tyvar | Binder ->
+                 Type_position.Plain
              in
              Extend
                ( arg 0 (name labels ~loc)
@@ -806,12 +845,13 @@ module Of_value = struct
            let arg i read = Args.read args i read in
            match constructor, Args.count args with
            | "Ty", 1 -> Ty (arg 0 (ident Tyvar))
+           | "Unsized_ty", 1 -> Unsized_ty (arg 0 (ident Tyvar))
            | "Row", 1 -> Row (arg 0 (ident Tyvar))
            | "Mode", 1 -> Mode (arg 0 (ident Tyvar))
            | _ -> raise Bad_arguments))
 
   and type_decl value ~loc : Type_decl.t =
-    { name = field "name" (name Lower ~loc) value
+    { name = field "name" (name Type_name ~loc) value
     ; params = field "params" (list (type_param ~loc)) value
     ; kind = field "kind" (type_decl_kind ~loc) value
     ; nonrec_ = false
@@ -1201,6 +1241,21 @@ module Of_value = struct
                  | value -> unexpected ~expected:"a Stag.Sealed_expr.t" value))
            | "Apply_macro", 2 ->
              Apply_macro (arg 0 (macro ~loc), arg 1 (expr ~loc))
+           | "Coroutine", 1 ->
+             arg 0 (fun co : Expr.desc ->
+               Coroutine
+                 { arg = field "arg" (pattern ~loc) co
+                 ; arg_annot = field "arg_annot" (annot ~loc) co
+                 ; ret_annot =
+                     field
+                       "ret_annot"
+                       (option (type_expr ~at:Arrow_side ~loc))
+                       co
+                 ; body = field "body" (expr ~loc) co
+                 ; unboxed_closure = field "unboxed_closure" bool co
+                 })
+           | "Yield", 1 -> Yield (arg 0 (expr ~loc))
+           | "Yield_from", 2 -> Yield_from (arg 0 (expr ~loc), arg 1 (expr ~loc))
            | _ -> raise Bad_arguments))
 
   and attribute value ~loc ~position : Attribute.t =

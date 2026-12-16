@@ -165,10 +165,10 @@ let at_unknown_type t =
   |> List.hd
 ;;
 
-let free_locals ~bound ~in_scope body =
+let collect_free_locals ~of_splices ~bound ~in_scope body =
   let order = Queue.create () in
   let seen = Typed.Ident.Hash_set.create () in
-  let rec scan bound (e : Typed.Expr.t) =
+  let rec scan ~depth bound (e : Typed.Expr.t) =
     Typed.Expr.iter_own_refs e ~f:(function
       | Free _ | Binder (Toplevel _) -> ()
       | Binder (Local ident) ->
@@ -179,12 +179,18 @@ let free_locals ~bound ~in_scope body =
           Hash_set.add seen ident;
           Queue.enqueue order ident));
     Typed.Expr.iter_children e ~f:(fun child sub ->
-      let bound = List.fold child.binds ~init:bound ~f:Set.add in
-      scan bound sub)
+      let depth = depth + child.depth in
+      if of_splices || depth >= 0
+      then (
+        let bound = List.fold child.binds ~init:bound ~f:Set.add in
+        scan ~depth bound sub))
   in
-  scan bound body;
+  scan ~depth:0 bound body;
   Queue.to_list order
 ;;
+
+let free_locals = collect_free_locals ~of_splices:true
+let run_time_free_locals = collect_free_locals ~of_splices:false
 
 module Instance = struct
   type t =

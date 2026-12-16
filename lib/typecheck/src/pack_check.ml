@@ -1195,7 +1195,10 @@ let rec check_local_struct_items
   ~(k : Scope.t -> Local_module.t -> Typed.Expr.t)
   : Typed.Expr.t
   =
-  let scope_with_struct lm = { scope with local_struct = Some lm } in
+  (* A struct's items are not part of an enclosing coroutine's control flow. *)
+  let scope_with_struct lm =
+    { scope with local_struct = Some lm; yield_target = Outside }
+  in
   match items with
   | [] -> k scope lm
   | item :: rest ->
@@ -1353,6 +1356,7 @@ let rec check_local_struct_items
             ; result_annot = None
             ; mode = None
             ; generalized = false
+            ; yielding = false
             ; body = fresh_exn_expr
             ; in_
             })
@@ -1772,6 +1776,7 @@ and with_mod_expr
          ; result_annot = None
          ; mode = None
          ; generalized = false
+         ; yielding = false
          ; body = e_typed
          ; in_
          })

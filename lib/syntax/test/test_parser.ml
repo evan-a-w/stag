@@ -1400,3 +1400,51 @@ let%expect_test "arrays, indexing, indexed assignment, and array patterns" =
     t.stag:1:5-7: expected `|]` to close this `[|` (opened at 1:0), found `..`
     |}]
 ;;
+
+let%expect_test "empty match" =
+  expr "match x with";
+  expr "(match x with)";
+  expr "match x with [@warning \"-non-exhaustive\"]";
+  expr "match x with |";
+  prog "let absurd (x : never) = match x with\nlet y = 1";
+  prog "let f x = match x with\n[@@@warning \"-unused-arm\"]";
+  prog "module M = struct let absurd (x : never) = match x with exception E end";
+  prog
+    "module M = struct let absurd (x : never) = match x with exception E of \
+     int end";
+  prog
+    "let absurd (x : never) = match x with\n\
+     exception E\n\
+     exception F\n\
+     let f = fun x -> x";
+  expr "match f () with exception E -> 1";
+  expr "match f () with exception E | exception F -> 1";
+  expr "match f () with exception M.E (a, b) -> a";
+  [%expect
+    {|
+    (Match (Var x ()) ())
+    (Match (Var x ()) ())
+    t.stag:1:13-14: expected end of file, found `[`
+    t.stag:1:14-14: expected a pattern, found end of file
+    ((Let absurd () ((x ((ty (Con never ()))))) () (Match (Var x ()) ()))
+     (Let y () () () (Lit (Int 1))))
+    ((Let f () ((x ())) () (Match (Var x ()) ()))
+     (Attribute ((name warning) (payload (-unused-arm)))))
+    ((Module M
+      ((Let absurd () ((x ((ty (Con never ()))))) () (Match (Var x ()) ()))
+       (Exception E ()))))
+    ((Module M
+      ((Let absurd () ((x ((ty (Con never ()))))) () (Match (Var x ()) ()))
+       (Exception E ((Con int ()))))))
+    ((Let absurd () ((x ((ty (Con never ()))))) () (Match (Var x ()) ()))
+     (Exception E ()) (Exception F ())
+     (Let f () () () (Fun () ((x ())) (Var x ()))))
+    (Match (App (Var f ()) (Lit Unit))
+     (((Exception (Construct E ())) (Lit (Int 1)))))
+    (Match (App (Var f ()) (Lit Unit))
+     (((Or (Exception (Construct E ())) (Exception (Construct F ())))
+       (Lit (Int 1)))))
+    (Match (App (Var f ()) (Lit Unit))
+     (((Exception (Construct M.E ((Var a) (Var b)))) (Var a ()))))
+    |}]
+;;

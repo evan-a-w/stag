@@ -52,12 +52,6 @@ let add_case handled pattern =
     | _ -> handled)
 ;;
 
-let is_empty_nominal (scope : Scope.t) scrutinee =
-  match Type.canonical_ty scrutinee with
-  | TCon (name, _) -> Type_env.is_empty_variant scope.program.type_env name
-  | _ -> Ok false
-;;
-
 let is_closed_variant scrutinee =
   match Type.canonical_ty scrutinee with
   | TVariant { row; _ } ->
@@ -92,14 +86,17 @@ let close t (scope : Scope.t) ~scrutinee ~loc (patterns : Typed.Pattern.t list) 
       | Var _ | Any -> true
       | _ -> false)
   in
-  let%bind.Result needs_close =
+  let needs_close =
     match patterns with
-    | [] -> Result.map (is_empty_nominal scope scrutinee) ~f:not
+    | [] ->
+      (match Type.canonical_ty scrutinee with
+       | TVar _ -> true
+       | TVariant _ -> not (is_closed_variant scrutinee)
+       | _ -> false)
     | _ :: _ ->
-      Ok
-        ((not has_catch_all)
-         && (not (List.is_empty tags))
-         && not (is_closed_variant scrutinee))
+      (not has_catch_all)
+      && (not (List.is_empty tags))
+      && not (is_closed_variant scrutinee)
   in
   if not needs_close
   then Ok ()

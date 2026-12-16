@@ -307,9 +307,10 @@ let%expect_test "apply_with_type preserves abbreviation for printing while \
       ; witness = None
       }
   in
-  let updated, cn =
+  let updated, cn, _ =
     Result.ok_or_failwith
       (Compiled_sig.apply_with_type
+         ~rhs_size:Sized
          fresh
          ~module_path:[]
          ~name:"t"

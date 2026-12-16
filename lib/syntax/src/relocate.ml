@@ -129,6 +129,19 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
   | Package mty, Package mty' ->
     let+ mty = module_type mty mty' in
     Type_expr.Package mty
+  | ( Coroutine { arg; yield; ret; frame }
+    , Coroutine { arg = arg'; yield = yield'; ret = ret'; frame = frame' } ) ->
+    let* arg = type_expr arg arg' in
+    let* yield = type_expr yield yield' in
+    let* ret = type_expr ret ret' in
+    let+ frame = option frame_spec frame frame' in
+    Type_expr.Coroutine { arg; yield; ret; frame }
+  | ( Unboxed_arrow { arg; ret; frame }
+    , Unboxed_arrow { arg = arg'; ret = ret'; frame = frame' } ) ->
+    let* arg = type_expr arg arg' in
+    let* ret = type_expr ret ret' in
+    let+ frame = option frame_spec frame frame' in
+    Type_expr.Unboxed_arrow { arg; ret; frame }
   | ( ( Var _
       | Con _
       | Arrow _
@@ -149,8 +162,18 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
       | Bounded _
       | Recursive _
       | Modality _
-      | Package _ )
+      | Package _
+      | Coroutine _
+      | Unboxed_arrow _ )
     , _ ) -> None
+
+and frame_spec (g : Type_expr.Frame.t) (w : Type_expr.Frame.t) =
+  match g, w with
+  | Wildcard, Wildcard -> Some Type_expr.Frame.Wildcard
+  | Type ty, Type ty' ->
+    let+ ty = type_expr ty ty' in
+    Type_expr.Frame.Type ty
+  | (Wildcard | Type _), _ -> None
 
 and bound g w = located bound_desc g w
 
@@ -600,6 +623,27 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
     let* m = macro m m' in
     let+ e = expr e e' in
     Expr.Apply_macro (m, e)
+  | ( Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure }
+    , Coroutine
+        { arg = arg'
+        ; arg_annot = arg_annot'
+        ; ret_annot = ret_annot'
+        ; body = body'
+        ; unboxed_closure = unboxed_closure'
+        } )
+    when Bool.equal unboxed_closure unboxed_closure' ->
+    let* arg = pattern arg arg' in
+    let* arg_annot = annot arg_annot arg_annot' in
+    let* ret_annot = option type_expr ret_annot ret_annot' in
+    let+ body = expr body body' in
+    Expr.Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure }
+  | Yield e, Yield e' ->
+    let+ e = expr e e' in
+    Expr.Yield e
+  | Yield_from (c, a), Yield_from (c', a') ->
+    let* c = expr c c' in
+    let+ a = expr a a' in
+    Expr.Yield_from (c, a)
   | Antiquote i, Antiquote i' when Int.equal i i' -> Some (Expr.Antiquote i)
   | ( ( Lit _
       | Var _
@@ -647,6 +691,9 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Let_module _
       | In_viewpoint _
       | Apply_macro _
+      | Coroutine _
+      | Yield _
+      | Yield_from _
       | Antiquote _
       | Error )
     , _ ) -> None

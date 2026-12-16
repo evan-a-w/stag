@@ -69,3 +69,13 @@ val match_vars
   -> scheme:Type.ty
   -> instance:Type.ty
   -> Matched.t
+
+(** [match_vars], of the unbound variables of [scheme] too: a type taken as a
+    scheme, as a frame's arguments where its literal is. *)
+val match_all_vars
+  :  expand:(Canonical_name.t -> Type.arg list -> Type.ty option)
+  -> preserve_tail:bool
+  -> init:Matched.t
+  -> scheme:Type.ty
+  -> instance:Type.ty
+  -> Matched.t

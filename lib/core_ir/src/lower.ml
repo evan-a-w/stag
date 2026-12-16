@@ -460,7 +460,7 @@ let lower_intrinsic_saturated
   let require_array_info () =
     match intrinsic_info with
     | Some (Compiled.Intrinsic_info.Array info) -> Ok info
-    | Some (Run _ | Erase _ | Static_buf _ | Cell _) | None ->
+    | Some (Run _ | Erase _ | Static_buf _ | Cell _ | Size_of _) | None ->
       Or_error.error_s
         [%message
           "Core_ir.Lower: missing array info for intrinsic"
@@ -473,6 +473,17 @@ let lower_intrinsic_saturated
     let ty_expr_layout = Static_lift.type_expr_layout static_lift in
     Builder.copy_layout b ty_expr_layout ~src:tv_raw ~dst;
     Ok ()
+  | Layout_size_of ->
+    (match intrinsic_info with
+     | Some (Compiled.Intrinsic_info.Size_of bytes) ->
+       let v = Builder.const_int b bytes in
+       Builder.store b ~ptr:dst ~offset:0 ~value:v I64;
+       Ok ()
+     | Some (Array _ | Run _ | Erase _ | Static_buf _ | Cell _) | None ->
+       Or_error.error_s
+         [%message
+           "Core_ir.Lower: missing Size_of info for intrinsic"
+             (intrinsic : Intrinsic.t)])
   | Type_ref_name | Constructor_ref_name | Field_ref_name | Value_ref_name ->
     let ref_blk = Builder.load b ~ptr:args.(0).addr ~offset:0 (Ptr Gc) in
     let ref_raw = Builder.as_raw b ref_blk in
@@ -536,7 +547,9 @@ let lower_intrinsic_saturated
              generation (the (runtime_codegen) stanza field, or stag compile \
              -runtime-codegen)"
             (if String.is_empty loc then "" else loc ^ ": "))
-     | Some _, (None | Some (Array _ | Erase _ | Static_buf _ | Cell _)) ->
+     | ( Some _
+       , (None | Some (Array _ | Erase _ | Static_buf _ | Cell _ | Size_of _)) )
+       ->
        Or_error.error_s
          [%message "Core_ir.Lower: Stag.Code.run without its result type"]
      | Some { program; lib }, Some (Run { result_ty }) ->
@@ -581,7 +594,8 @@ let lower_intrinsic_saturated
       match intrinsic_info with
       | Some (Compiled.Intrinsic_info.Erase { inner_ty; caller_viewpoint }) ->
         inner_ty, caller_viewpoint
-      | Some (Array _ | Run _ | Static_buf _ | Cell _) | None -> None, None
+      | Some (Array _ | Run _ | Static_buf _ | Cell _ | Size_of _) | None ->
+        None, None
     in
     let seal_table_sid, caller_vp_id =
       Prog_ctx.reserve_seal_table ctx.prog caller_vp
@@ -944,6 +958,9 @@ let lower_intrinsic_saturated
     Or_error.error_string
       "Unsafe.Raw_ptr.static_buf must be called directly with a compile-time \
        constant non-negative integer size"
+  | Coroutine_resume ->
+    Or_error.error_string
+      "Intrinsic.coroutine_resume must be applied to a frame and its argument"
 ;;
 
 let add_calling_conv_params b layout =
@@ -991,6 +1008,7 @@ let make_simple_fn_ctx ~prog ~b ~ret_layout ~ret_out ~alloc_ret_dst : Fn_ctx.t =
   ; param_slots = [||]
   ; fn_region_slot = None
   ; inner_regions = ref []
+  ; machine_blocks = ref [||]
   ; ret_layout
   ; ret_out
   ; ret_dst_base
@@ -2432,6 +2450,32 @@ let lower_expr
             Builder.emit_void
               b
               (Clear_region_ptrs { first_word = base_word + first_word; count })))
+      | Machine { entry; blocks } ->
+        let targets =
+          Array.map blocks ~f:(fun _ -> fst (Builder.new_block b ()))
+        in
+        let join, _ = Builder.new_block b () in
+        let enclosing = !(ctx.machine_blocks) in
+        ctx.machine_blocks := targets;
+        let lower_part part =
+          let%map () = lower_expr ctx part ~tail:false ~dst_layout ~dst in
+          if not (Builder.is_terminated b)
+          then Builder.terminate b (Jump { target = join; args = [] })
+        in
+        let%map () =
+          let%bind () = lower_part entry in
+          Array.foldi blocks ~init:(Ok ()) ~f:(fun i acc block ->
+            let%bind () = acc in
+            Builder.switch_to b targets.(i);
+            lower_part block)
+        in
+        ctx.machine_blocks := enclosing;
+        Builder.switch_to b join
+      | Goto block ->
+        Builder.terminate
+          b
+          (Jump { target = !(ctx.machine_blocks).(block); args = [] });
+        Ok ()
       | Exclave inner ->
         (match !(ctx.inner_regions) with
          | mark_slot :: rest ->
@@ -3464,6 +3508,7 @@ let lower_user_fn
     ; param_slots = fn.params
     ; fn_region_slot
     ; inner_regions = ref []
+    ; machine_blocks = ref [||]
     ; ret_layout = fn.result_layout
     ; ret_out
     ; ret_dst_base
@@ -3776,6 +3821,7 @@ let lower_global_init
     ; param_slots = [||]
     ; fn_region_slot
     ; inner_regions = ref []
+    ; machine_blocks = ref [||]
     ; ret_layout = Eval_slot.unit_layout
     ; ret_out = None
     ; ret_dst_base = None_
@@ -3982,6 +4028,7 @@ let lower_extra_unit
     ; param_slots = [||]
     ; fn_region_slot
     ; inner_regions = ref []
+    ; machine_blocks = ref [||]
     ; ret_layout = Eval_slot.unit_layout
     ; ret_out = None
     ; ret_dst_base = None_
@@ -4125,6 +4172,10 @@ let collect_reachable_new
       go first;
       go second
     | Region { body; _ } | Exclave body -> go body
+    | Machine { entry; blocks } ->
+      go entry;
+      Array.iter blocks ~f:go
+    | Goto _ -> ()
     | Match { scrutinee; cases; exception_cases; _ } ->
       go scrutinee;
       let rec scan_pat (p : Compiled.Pattern.t) =

@@ -666,6 +666,179 @@ let bad = copy p
 (* Error: No implicit `Copy` for ptr[int] *)
 ```
 
+## Coroutines
+
+`fun p => e` is a coroutine: a computation that can stop at each `yield v`,
+handing `v` to whoever runs it, and carry on from there when resumed. Its type
+`(a =[y]=> r)['k]` says it takes an `a` each resume, yields `y`s and finally
+returns an `r`; `'k` is its frame, a type of its own holding what it keeps
+between resumes. The coroutine is that frame, by value: no allocation, no
+stack of its own. `resume (&c) x` (or just `c x`, for a mutable `c`) runs it to
+its next `yield` or its end, giving a `step[y, r]`: `Yield y` or `Return r`.
+
+```stag
+let count (upto : int) = fun (_ : unit) =>
+  let loop i =
+    match Int.lt i upto with
+    | true -> yield i; loop (Int.add i 1)
+    | false -> "done"
+  in
+  loop 0
+
+let drain (c : ptr[(unit =[int]=> string)['k]] @ local) =
+  let go (total : int) =
+    match resume c () with
+    | Yield i -> go (Int.add total i)
+    | Return s -> print_endline s; total
+  in
+  go 0 [@nontail]
+
+let total =
+  let mut c = count 4 in
+  drain (&c)
+(* prints: done *)
+(* val total : int = 6 *)
+```
+
+A local function that yields is part of its coroutine's control flow, not a
+closure: its tail calls are jumps, so `loop` above runs in constant stack
+however long it goes. The value a `yield` gives back is the next resume's
+argument, so a coroutine can be fed:
+
+```stag
+let summer = fun (first : int) =>
+  let loop total =
+    let next = yield total in
+    match Int.equal next 0 with
+    | true -> total
+    | false -> loop (Int.add total next)
+  in
+  loop first
+
+let fed =
+  let mut c = summer in
+  let _ = c 1 in
+  let _ = c 2 in
+  let _ = c 3 in
+  match c 0 with
+  | Yield _ -> 0
+  | Return total -> total
+(* val fed : int = 6 *)
+```
+
+`yield_from c x` runs another coroutine to its end, yielding what it yields,
+and gives what it returns. `fun p =>> e` is an unboxed closure: a coroutine
+that never returns (`(a =[b]=> never)['k]`, also written `a => b`), each call
+of which resumes it, yielding its body's value. Both are values like any other:
+`copy` forks a frame mid-run, and `free` frees what it holds.
+
+```stag
+let pair = fun (_ : unit) => yield 1; yield 2; 3
+
+let both = fun (_ : unit) =>
+  let a = yield_from pair () in
+  let b = yield_from pair () in
+  Int.add a b
+
+let firsts =
+  let mut c = both in
+  let first = match c () with | Yield y -> y | Return r -> r in
+  let mut fork = copy c in
+  let second = match c () with | Yield y -> y | Return r -> r in
+  let forked = match fork () with | Yield y -> y | Return r -> r in
+  (first, second, forked)
+(* val firsts : int * int * int = (1, 2, 2) *)
+
+let counter =
+  let mut total = 0 in
+  let mut add = fun (n : int) =>> (total <- Int.add total n; total) in
+  let _ = add 3 in
+  add 4
+(* val counter : int = 7 *)
+```
+
+Resuming a coroutine that has returned raises `Coroutine_done`, and resuming
+one from inside itself `Coroutine_running`; an exception escaping one leaves it
+done. Its frame is laid out like any other type, so `Stag.Layout.size_of` gives
+its size: a word for what resumes it, then a union of what it holds at its start
+and at each `yield`.
+
+A combinator holding coroutines by value is an implicit module of the
+prelude's `Coroutine` signature, which `resume` and `yield_from` use, so
+anything implementing it runs as a coroutine does:
+
+```stag
+type fuse['a, 'b] = { a : 'a; b : 'b; in_second : bool }
+
+implicit module Fuse
+  ['a, 'b]
+  {A : Coroutine with type t = 'a}
+  {B : Coroutine with type t = 'b with type arg = A.arg with type yield = A.yield}
+  : Coroutine
+    with type t = fuse['a, 'b]
+    with type arg = A.arg
+    with type yield = A.yield
+    with type ret = B.ret = struct
+  type t = fuse['a, 'b]
+  type arg = A.arg
+  type yield = A.yield
+  type ret = B.ret
+
+  let resume (c : ptr[t] @ local) (x : arg) : step[yield, ret] =
+    match c.*.in_second with
+    | false ->
+      (match A.resume (&c.*.a) x with
+       | Yield y -> Yield y
+       | Return _ ->
+         c.*.in_second <- true;
+         B.resume (&c.*.b) x)
+    | true -> B.resume (&c.*.b) x
+end
+
+let one = fun (_ : unit) => yield 1; "one"
+let two = fun (_ : unit) => yield 2; "two"
+
+let fused =
+  let mut f = { a = one; b = two; in_second = false } in
+  let first = match f () with | Yield y -> y | Return _ -> 0 in
+  let second = match f () with | Yield y -> y | Return _ -> 0 in
+  match f () with
+  | Yield _ -> (first, second, "")
+  | Return s -> (first, second, s)
+(* val fused : int * int * string = (1, 2, "two") *)
+```
+
+Coroutines of different frames can share a type by being packed behind an
+`unsized` abstract type: the package knows its frame, and a pointer to it
+resumes it whatever it is.
+
+```stag
+module type Dyn_co = sig
+  type k : unsized
+  val mut co : (unit =[int]=> int)[k]
+  val frame_bytes : int
+end
+
+let size_behind (_ : ptr['a] @ local) : int =
+  Stag.Layout.size_of (type 'a : Stag.Type.t['a])
+
+let dyn (n : int) : (module Dyn_co) =
+  (module struct
+    let mut co = fun (_ : unit) => yield n; Int.add n 1
+    let frame_bytes = size_behind (&co)
+  end : Dyn_co)
+
+let run_dyn (d : (module Dyn_co)) =
+  let module D = (val d) in
+  let first = match resume (&D.co) () with | Yield y -> y | Return r -> r in
+  let last = match resume (&D.co) () with | Yield y -> y | Return r -> r in
+  Int.add (Int.add first last) D.frame_bytes
+(* val run_dyn : (module Dyn_co) -> int *)
+
+let dyn_total = run_dyn (dyn 10)
+(* val dyn_total : int = 45 *)
+```
+
 ## Staging
 
 ```stag

@@ -1,0 +1,77 @@
+open! Import
+
+type t =
+  { literals : (Coroutine_id.t * Frame_decl.t) Coroutine_id.Table.t
+  ; sealed : Frame_witness.t Frame_id.Table.t
+  }
+
+let create () =
+  { literals = Coroutine_id.Table.create (); sealed = Frame_id.Table.create () }
+;;
+
+let record_literal t id decl = Hashtbl.set t.literals ~key:id ~data:(id, decl)
+
+module Copy_mismatch = struct
+  type t =
+    | Other_literal of { recorded : Loc.t }
+    | Other_shape
+end
+
+let record_copy t (id : Coroutine_id.t) decl =
+  match Hashtbl.find t.literals id with
+  | None ->
+    Hashtbl.set t.literals ~key:id ~data:(id, decl);
+    Ok ()
+  | Some (recorded, _) when not (Loc.equal recorded.loc id.loc) ->
+    Error (Copy_mismatch.Other_literal { recorded = recorded.loc })
+  | Some (_, recorded) ->
+    if Frame_decl.same_shape recorded decl then Ok () else Error Other_shape
+;;
+
+let find_literal t id = Option.map (Hashtbl.find t.literals id) ~f:snd
+
+let record_sealed t id witness =
+  match Hashtbl.add t.sealed ~key:id ~data:witness with
+  | `Ok | `Duplicate -> ()
+;;
+
+let find_sealed t id = Hashtbl.find t.sealed id
+
+let expand_sealed t ~id frame args =
+  let%map.Option witness = find_sealed t frame in
+  Frame_witness.instantiate witness ~id args
+;;
+
+let resolve t ~id ty =
+  let rec go ~seen (ty : Type.ty) =
+    match Type.canonical_ty ty with
+    | TFrame { id = Sealed _ as frame_id; args } as frame ->
+      if List.mem seen frame_id ~equal:Frame_id.equal
+      then frame
+      else (
+        match expand_sealed t ~id frame_id args with
+        | Some ty -> go ~seen:(frame_id :: seen) ty
+        | None -> frame)
+    | ty -> ty
+  in
+  go ~seen:[] ty
+;;
+
+let resolve_deep t ~id ty =
+  let rec go ty ~seen =
+    Type.rewrite_frames
+      ty
+      ~id
+      ~needs_rewrite:(fun frame ->
+        (match frame with
+         | Sealed _ -> true
+         | Literal _ -> false)
+        && (not (List.mem seen frame ~equal:Frame_id.equal))
+        && Hashtbl.mem t.sealed frame)
+      ~rewrite_frame:(fun frame args ->
+        match expand_sealed t ~id frame args with
+        | Some ty -> go ty ~seen:(frame :: seen)
+        | None -> TFrame { id = frame; args })
+  in
+  go ty ~seen:[]
+;;

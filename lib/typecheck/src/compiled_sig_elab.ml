@@ -161,6 +161,20 @@ let rec register_compiled_types type_env scope = function
   | Functor _ -> ()
 ;;
 
+(* The declaration of an implicit module's type parameter, as the type its
+   signature and body see it as. *)
+let rigid_param_kind : Type_decl.Param.t -> Signature.Type_decl.Kind.t
+  = function
+  | Unsized_ty _ -> Abstract_unsized
+  | Ty _ | Row _ | Mode _ -> Abstract
+;;
+
+let rigid_param_sized (program : Program_env.t) cn =
+  match Type_env.checked_decl program.type_env cn with
+  | Some { kind = Abstract_unsized; _ } -> false
+  | Some _ | None -> true
+;;
+
 let ensure_implicit_type_params
   (program : Program_env.t)
   (mod_scope : Module_scope.t)
@@ -195,7 +209,7 @@ let ensure_implicit_type_params
              then None
              else (
                match tp.txt with
-               | Ty pname ->
+               | (Ty pname | Unsized_ty pname) as param ->
                  let rigid_name = "'" ^ pname in
                  let cn = Canonical_name.create tp_path rigid_name in
                  Type_env.declare_compiled
@@ -204,7 +218,7 @@ let ensure_implicit_type_params
                    cn
                    { Signature.Type_decl.name = rigid_name
                    ; params = []
-                   ; kind = Abstract
+                   ; kind = rigid_param_kind param
                    };
                  Some
                    (Type_env.Implicit_param.Ty (pname, cn, Type.TCon (cn, [])))
@@ -503,7 +517,11 @@ let local_lookup_of_env fresh ~scope ~viewpoint (env : Env.t)
        | _ -> base.find_module_type path)
     | Root _ | Resolved _ | Resolved_module _ -> base.find_module_type path
   in
-  { Type_env.Local_lookup.find_type; find_module_type; find_module }
+  { Type_env.Local_lookup.find_type
+  ; find_module_type
+  ; find_module
+  ; implicit_instance = base.implicit_instance
+  }
 ;;
 
 (* Structural comparison of two compiled type declarations (used when matching a
@@ -2408,17 +2426,23 @@ and apply_constraint
     let name = with_decl.name.txt in
     let apply_rhs ~params ~rhs ?reflected () =
       let module_path = List.map modules ~f:(fun m -> m.txt) in
-      let rhs_is_sized =
-        Type_env.with_viewpoint program.type_env viewpoint (fun () ->
-          Package_sig.is_type_decl_sized
-            fresh
-            program.type_env
-            { Signature.Type_decl.name; params; kind = Alias rhs })
+      let rhs_size : Compiled_sig.Rhs_size.t =
+        match Type.canonical_ty rhs with
+        | TVar ({ state = Unbound _; _ } as var)
+          when not (Type.Var.is_sized_ty var) -> Inferred
+        | _ ->
+          if Type_env.with_viewpoint program.type_env viewpoint (fun () ->
+               Package_sig.is_type_decl_sized
+                 fresh
+                 program.type_env
+                 { Signature.Type_decl.name; params; kind = Alias rhs })
+          then Sized
+          else Unsized
       in
       match
         Compiled_sig.apply_with_type
           ?reflected
-          ~rhs_is_sized
+          ~rhs_size
           fresh
           ~module_path
           ~name
@@ -2428,7 +2452,10 @@ and apply_constraint
           sig_
       with
       | Error msg -> invalid msg
-      | Ok (updated, cn) ->
+      | Ok (updated, cn, target_size) ->
+        (match rhs_size, target_size, Type.canonical_ty rhs with
+         | Inferred, `Sized, TVar var -> Package_sig.attach_sized_ty var
+         | _ -> ());
         if Module_path.mentions_self cn.module_
         then
           Type_env.declare_compiled
@@ -2458,7 +2485,7 @@ and apply_constraint
               ~init:String.Map.empty
               ~f:(fun acc (param : Type_decl.Param.t Located.t) ->
                 match param.txt with
-                | Ty pname ->
+                | Ty pname | Unsized_ty pname ->
                   let arg =
                     Type.ATy (TVar (Type.Var.create (Fresh.id fresh) Generic))
                   in
@@ -3722,7 +3749,7 @@ and elaborate_sig_items
                                None)
                              else (
                                match tp.txt with
-                               | Ty pname ->
+                               | (Ty pname | Unsized_ty pname) as param ->
                                  let cn = Canonical_name.create tp_self pname in
                                  Type_env.declare_compiled
                                    program.type_env
@@ -3730,7 +3757,7 @@ and elaborate_sig_items
                                    cn
                                    { Signature.Type_decl.name = pname
                                    ; params = []
-                                   ; kind = Abstract
+                                   ; kind = rigid_param_kind param
                                    };
                                  Some
                                    (Type_env.Implicit_param.Ty
@@ -3885,7 +3912,8 @@ and elaborate_sig_items
                                  let tv =
                                    Type.Var.create (Fresh.id fresh) Generic
                                  in
-                                 Package_sig.attach_sized_ty tv;
+                                 if rigid_param_sized program cn
+                                 then Package_sig.attach_sized_ty tv;
                                  let v = Type.TVar tv in
                                  Hashtbl.set cn_to_var ~key:cn ~data:v;
                                  pname, Type.ATy v
@@ -4163,6 +4191,13 @@ and elaborate_sig_items
                     ~viewpoint
                 with
                 | Ok (scheme, _) ->
+                  Frame_seal.seal_val
+                    fresh
+                    program.type_env
+                    ~viewpoint
+                    ~value:(Canonical_name.create self name.txt)
+                    ~wildcards:(Type_env.Annotation_vars.frame_wildcards vars)
+                    scheme;
                   let { Value_modality.stage; provenance; access } =
                     sig_val.modality
                   in
@@ -4604,7 +4639,8 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
                                    let tv =
                                      Type.Var.create (Fresh.id fresh) Generic
                                    in
-                                   Package_sig.attach_sized_ty tv;
+                                   if rigid_param_sized program cn
+                                   then Package_sig.attach_sized_ty tv;
                                    Hashtbl.set
                                      cn_to_gen
                                      ~key:cn

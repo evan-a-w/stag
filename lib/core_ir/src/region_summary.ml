@@ -151,6 +151,10 @@ let scan_expr ?(has_env_ptrs = false) (expr : Compiled.Expr.t) =
         else direct_needs_region := true;
         go ~region_depth:0 ~exited_fn_region inner)
       else go ~region_depth:(region_depth - 1) ~exited_fn_region inner
+    | Machine { entry; blocks } ->
+      go ~region_depth ~exited_fn_region entry;
+      Array.iter blocks ~f:(go ~region_depth ~exited_fn_region)
+    | Goto _ -> ()
     | Match { scrutinee; cases; exception_cases; _ } ->
       go ~region_depth ~exited_fn_region scrutinee;
       Array.iter cases ~f:(fun (c : Compiled.Match_case.t) ->

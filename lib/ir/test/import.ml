@@ -2,6 +2,9 @@ include Core
 module Intrinsic = Stag_ir.Intrinsic
 module Compile_time_c_calls = Stag_ir.Compile_time_c_calls
 module Canonical_name = Stag_types.Canonical_name
+module Coroutine_id = Stag_types.Coroutine_id
+module Frame_id = Stag_types.Frame_id
+module Coroutine_modes = Stag_types.Coroutine_modes
 module Module_path = Stag_types.Module_path
 module Prelude_path = Stag_types.Prelude_path
 module Typed = Stag_ir.Typed

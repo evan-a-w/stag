@@ -97,6 +97,9 @@ end
     through their bounds, as [generalize] reaches them. *)
 val reached_vars : rank:Type.Rank.t -> Type.ty list -> Reached.t list
 
+(** All the unbound variables of [tys], with those reached through their bounds. *)
+val free_vars : Type.ty list -> Reached.t list
+
 (** The mode variables of [tys] of rank at least [rank] that functions' sides,
     types' mode arguments and the bounds of their variables name. *)
 val general_modes : rank:Type.Rank.t -> Type.ty list -> Mode.Var.t list

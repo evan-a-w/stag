@@ -387,6 +387,12 @@ let clash ty1 ty2 =
     | TCode { inner = inner1; _ }, TCode { inner = inner2; _ } ->
       clash ~depth:(depth - 1) inner1 inner2
     | TRecord _, TRecord _ | TVariant _, TVariant _ -> false
+    | TCoroutine c1, TCoroutine c2 ->
+      all
+        [ c1.arg; c1.yield; c1.ret; c1.frame ]
+        [ c2.arg; c2.yield; c2.ret; c2.frame ]
+    | TFrame f1, TFrame f2 ->
+      (not (Frame_id.equal f1.id f2.id)) || all f1.args f2.args
     | TPackage p1, TPackage p2 ->
       List.length p1.items <> List.length p2.items
       || List.exists2_exn
@@ -407,7 +413,9 @@ let clash ty1 ty2 =
         | TRecord _
         | TVariant _
         | TPackage _
-        | TImplicit _ )
+        | TImplicit _
+        | TCoroutine _
+        | TFrame _ )
       , _ ) -> true
   and package_item_clash ~depth item1 item2 =
     match item1, item2 with
@@ -697,6 +705,24 @@ and unify_structure state ~ty1 ~ty2 =
       Arrow_modes.equate_code mode1 mode2
       |> Result.map_error ~f:(fun error ->
         Unification_error.Type_mismatch (ty1, ty2, Modes error))
+  | TCoroutine c1, TCoroutine c2 ->
+    let%bind.Result () = unify_ty' state ~ty1:c1.frame ~ty2:c2.frame in
+    let%bind.Result () = unify_ty' state ~ty1:c1.arg ~ty2:c2.arg in
+    let%bind.Result () = unify_ty' state ~ty1:c1.yield ~ty2:c2.yield in
+    let%bind.Result () = unify_ty' state ~ty1:c1.ret ~ty2:c2.ret in
+    if Fresh.is_ignoring_modes state.fresh
+    then Ok ()
+    else
+      Coroutine_modes.equate c1.modes c2.modes
+      |> Result.map_error ~f:(fun error ->
+        Unification_error.Type_mismatch (ty1, ty2, Modes error))
+  | TFrame f1, TFrame f2 ->
+    if not (Frame_id.equal f1.id f2.id)
+    then
+      Error (Type_mismatch (ty1, ty2, Distinct_coroutine_frames (f1.id, f2.id)))
+    else (
+      let%bind.Result () = same_length f1.args f2.args in
+      iter2_all f1.args f2.args ~f:(fun ty1 ty2 -> unify_ty' state ~ty1 ~ty2))
   | TRecord { id = id1; row = row1 }, TRecord { id = id2; row = row2 }
   | TVariant { id = id1; row = row1 }, TVariant { id = id2; row = row2 } ->
     if State.assume state.State.nodes id1 id2
@@ -1613,6 +1639,17 @@ let fresh_modes_copy fresh ~rank top =
       Option.map (copy_package_sig pkg) ~f:(fun pkg -> Type.TPackage pkg)
     | TImplicit { param; body } ->
       Option.map (copy body) ~f:(fun body -> Type.TImplicit { param; body })
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      Some
+        (TCoroutine
+           { arg = Option.value (copy arg) ~default:arg
+           ; yield = Option.value (copy yield) ~default:yield
+           ; ret = Option.value (copy ret) ~default:ret
+           ; frame
+           ; modes =
+               { arg = Var (var ()); yield = Var (var ()); ret = Var (var ()) }
+           })
+    | TFrame _ -> None
   and copy_package_sig (pkg : Type.package_sig) =
     let copied = List.map pkg.items ~f:copy_package_item in
     if List.for_all copied ~f:Option.is_none
@@ -1808,6 +1845,16 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
       |> Result.map_error ~f:modes_error
   | TTuple tys1, TTuple tys2 when List.length tys1 = List.length tys2 ->
     iter2_all tys1 tys2 ~f:(fun lower upper -> co ~lower ~upper)
+  | TCoroutine c1, TCoroutine c2 ->
+    let%bind.Result () = unify_ty ~lower:c1.frame ~upper:c2.frame in
+    let%bind.Result () = contra ~lower:c2.arg ~upper:c1.arg in
+    let%bind.Result () = co ~lower:c1.yield ~upper:c2.yield in
+    let%bind.Result () = co ~lower:c1.ret ~upper:c2.ret in
+    if Fresh.is_ignoring_modes state.fresh
+    then Ok ()
+    else
+      Coroutine_modes.sub ~lower:c1.modes ~upper:c2.modes
+      |> Result.map_error ~f:modes_error
   | ( TCode { inner = inner1; context = row1; mode = mode1 }
     , TCode { inner = inner2; context = row2; mode = mode2 } ) ->
     let%bind.Result () = co ~lower:inner1 ~upper:inner2 in

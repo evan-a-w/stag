@@ -26,6 +26,14 @@ type t =
       Declarations by canonical name, structural types as [record 12] or
       [variant 12]. *)
   | Error_type (** [<error>], of what did not check. *)
+  | Unknown_frame of Frame_id.t
+  (** A literal's frame its check did not record, or a sealed frame whose
+      implementation was not checked against its signature. *)
+  | Frame_arity of
+      { expected : int
+      ; got : int
+      } (** A literal's frame at other arguments than its own. *)
+  | Not_a_coroutine (** Of [frame_parts], given another type. *)
   | Too_deep of int (** More expansions than this enclose the type. *)
   | Too_large of int
   (** Mapping the type took more steps than this, as under nested polymorphic

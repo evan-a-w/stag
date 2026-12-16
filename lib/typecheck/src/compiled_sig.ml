@@ -439,6 +439,14 @@ module Type_rewriter = struct
         scan_ty ~in_bound a;
         scan_ty ~in_bound r
       | TTuple ts -> List.iter ts ~f:(scan_ty ~in_bound)
+      | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+        List.iter [ arg; yield; ret; frame ] ~f:(scan_ty ~in_bound)
+      | TFrame { id; args } ->
+        (match id with
+         | Sealed { value; index = _ } ->
+           if t.path_hits value.module_ then hit ~in_bound
+         | Literal _ -> ());
+        List.iter args ~f:(scan_ty ~in_bound)
       | TCode { inner; context; mode = _ } ->
         scan_ty ~in_bound inner;
         scan_row ~in_bound context
@@ -634,6 +642,11 @@ module Type_rewriter = struct
         | TTuple ts ->
           let ts' = List.map ts ~f:go_ty in
           if List.for_all2_exn ts ts' ~f:phys_equal then ty else TTuple ts'
+        | TCoroutine _ | TFrame _ ->
+          Type.map_coroutine_children
+            ty
+            ~f:go_ty
+            ~frame_id:(Frame_id.map_value ~f:rewrite_cn)
         | TCode { inner; context; mode } ->
           let inner' = go_ty inner in
           let context' = go_row context in
@@ -1456,9 +1469,16 @@ let expand_aliases_in_sig
     go_sig t)
 ;;
 
+module Rhs_size = struct
+  type t =
+    | Sized
+    | Unsized
+    | Inferred
+end
+
 let apply_with_type
   ?reflected
-  ?(rhs_is_sized = true)
+  ~(rhs_size : Rhs_size.t)
   fresh
   ~module_path
   ~name
@@ -1493,36 +1513,41 @@ let apply_with_type
              match item with
              | Type { decl; reflected = _; loc = _; name_loc }
                when String.equal decl.name name ->
-               (match decl.kind with
-                | Abstract when not rhs_is_sized ->
+               (match decl.kind, rhs_size with
+                | Abstract, Unsized ->
                   Error
                     (sprintf
                        "The type %s is sized in the signature, so it can't be \
                         constrained to an unsized type"
                        name)
-                | (Abstract | Abstract_unsized)
+                | (Abstract | Abstract_unsized), _
                   when same_param_kinds decl.params params ->
                   let cn = Canonical_name.create self name in
-                  found := Some cn;
+                  found
+                  := Some
+                       ( cn
+                       , match decl.kind with
+                         | Abstract -> `Sized
+                         | _ -> `Unsized );
                   let decl' =
                     { Signature.Type_decl.name; params; kind = Alias rhs }
                   in
                   Ok (Type { decl = decl'; reflected; loc; name_loc } :: acc)
-                | (Abstract | Abstract_unsized)
+                | (Abstract | Abstract_unsized), _
                   when List.length decl.params = List.length params ->
                   Error
                     (sprintf
                        "The parameters of type %s have different kinds in the \
                         signature"
                        name)
-                | Abstract | Abstract_unsized ->
+                | (Abstract | Abstract_unsized), _ ->
                   Error
                     (sprintf
                        "The type %s has %d parameters in the signature, not %d"
                        name
                        (List.length decl.params)
                        (List.length params))
-                | Alias _ | Variant _ | Record _ ->
+                | (Alias _ | Variant _ | Record _), _ ->
                   Error
                     (sprintf
                        "The type %s can't be constrained: the signature \
@@ -1532,9 +1557,9 @@ let apply_with_type
          in
          (match !found with
           | None -> Error (sprintf "The signature has no type %s" name)
-          | Some cn -> Ok (Sig { s with items = List.rev items }, cn)))
+          | Some found -> Ok (Sig { s with items = List.rev items }, found)))
   in
-  let%map.Result updated, cn = update module_path t in
+  let%map.Result updated, (cn, target_size) = update module_path t in
   let updated =
     let wt : Type.Implicit_with_type.t = { module_path; name; params; rhs } in
     match updated with
@@ -1547,7 +1572,7 @@ let apply_with_type
         }
     | Sig _ | Functor _ -> updated
   in
-  expand_aliases_in_sig fresh [ cn, params, rhs ] updated, cn
+  expand_aliases_in_sig fresh [ cn, params, rhs ] updated, cn, target_size
 ;;
 
 let apply_with_module

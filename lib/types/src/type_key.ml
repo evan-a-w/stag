@@ -60,6 +60,13 @@ type t =
   | Arrow of t * t
   | Tuple of t list
   | Code of t * row
+  | Coroutine of
+      { arg : t
+      ; yield : t
+      ; ret : t
+      ; frame : t
+      }
+  | Frame of Frame_id.t * t list
   | Record of row
   | Variant of row
   | Package of package_sig
@@ -447,6 +454,16 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
     let context = row ctx context in
     Ctx.side ctx mode;
     Code (inner, context)
+  | TCoroutine { arg; yield; ret; frame; modes } ->
+    let arg = ty ctx arg in
+    let yield = ty ctx yield in
+    let ret = ty ctx ret in
+    let frame = ty ctx frame in
+    Ctx.side ctx modes.arg;
+    Ctx.side ctx modes.yield;
+    Ctx.side ctx modes.ret;
+    Coroutine { arg; yield; ret; frame }
+  | TFrame { id; args } -> Frame (id, List.map args ~f:(ty ctx))
   | TRecord { id; row = r } ->
     if Hash_set.mem ctx.active_structs id
     then Struct_cycle (Ctx.intern ctx.struct_ids id)
@@ -755,6 +772,7 @@ module Unification_error_key = struct
       | Structural_mismatch
       | Modes of Mode.Error.t
       | Unknown_variances of Canonical_name.t * Mode.Error.t
+      | Distinct_coroutine_frames of Frame_id.t * Frame_id.t
     [@@deriving compare, equal, hash, sexp_of]
 
     let of_reason ctx (r : Unification_error.Type_mismatch_reason.t) : t =
@@ -765,6 +783,7 @@ module Unification_error_key = struct
       | Structural_mismatch -> Structural_mismatch
       | Modes e -> Modes e
       | Unknown_variances (name, e) -> Unknown_variances (name, e)
+      | Distinct_coroutine_frames (a, b) -> Distinct_coroutine_frames (a, b)
     ;;
   end
 

@@ -21,6 +21,7 @@ let bind_around provided (splice : Typed.Expr.t) =
             ; result_annot = None
             ; mode = None
             ; generalized = false
+            ; yielding = false
             ; body
             ; in_
             }

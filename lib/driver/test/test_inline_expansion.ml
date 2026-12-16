@@ -1014,7 +1014,7 @@ end%inline
     File "a.stag", line 26, characters 15-18:
     26 |   let plus x = one x
                         ^^^
-    Error: This expression has type int but an expression was expected of type '_a -> '_b
+    Error: This expression has type int, which is not a function nor callable: it cannot be applied
     |}]
 ;;
 
