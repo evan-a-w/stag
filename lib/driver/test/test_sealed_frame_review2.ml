@@ -2,8 +2,8 @@ open! Import
 
 (* Adversarial reproducers from an independent review of sealed [[_ : Copy]]
    frames (frame templates, instance frames, uses before the seal is matched)
-   and of the [Coroutine] instance [yield_from] resumes through. The expectations are the correct
-   behaviour. *)
+   and of the [Coroutine] instance [yield_from] resumes through. The
+   expectations are the correct behaviour. *)
 
 let run source = File_check.check ~run:true source
 
