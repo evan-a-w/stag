@@ -1362,3 +1362,48 @@ let _ =
     49 hi 100 ok hi
     |}]
 ;;
+
+let%expect_test "a package type constrained by its enclosing signature's type" =
+  diff_source
+    {|
+module type OPS = sig
+  type k : unsized
+  val step : ptr[(unit =[int]=> bool)[k]] @ local -> step[int, bool]
+end
+
+module type R = sig
+  type k : unsized
+  val ops : (module OPS with type k = k)
+  val mut co : (unit =[int]=> bool)[k]
+end
+
+let make_ops (_ : ptr[(unit =[int]=> bool)['k]] @ local) =
+  (module struct
+    let step (p : ptr[(unit =[int]=> bool)['k]] @ local) = resume p ()
+  end : OPS with type k = 'k)
+
+let make (c : (unit =[int]=> bool)['k]) : (module R) =
+  (module struct
+    let mut co = c
+    let ops = make_ops (&co)
+  end : R)
+
+let show (s : step[int, bool]) =
+  match s with
+  | Yield n -> print_endline (Int.to_string n)
+  | Return b -> print_endline (Bool.to_string b)
+
+let _ =
+  let r = make (fun (_ : unit) => yield 1; yield 2; true) in
+  let module M = (val r : R) in
+  let module O = (val M.ops : OPS with type k = M.k) in
+  show (O.step (&M.co));
+  show (O.step (&M.co));
+  show (O.step (&M.co))
+|};
+  [%expect {|
+    1
+    2
+    true
+    |}]
+;;

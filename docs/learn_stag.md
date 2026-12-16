@@ -57,6 +57,8 @@ let twice f x = f (f x)            (* val twice : ('a -> 'a) -> 'a -> 'a *)
 let square = fun x -> Int.mul x x  (* val square : int -> int *)
 let sixteen = twice square 2       (* val sixteen : int = 16 *)
 let shout (s : string) : string = String.append s "!"
+(* In an annotation, `_` is a type left to inference. *)
+let size (a : array[_]) = Array.length a  (* val size : array['a] -> int *)
 
 (* Every `let` is recursive: there is no `rec`. There is no `if` either:
    match on a bool. As a `let` is recursive, a value can't use the one it

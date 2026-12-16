@@ -54,6 +54,7 @@ let rec type_expr g w = located type_desc g w
 and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option =
   match g, w with
   | Var a, Var b -> Option.some_if (String.equal a b) g
+  | Wildcard, Wildcard -> Some g
   | Con (p, args), Con (p', args') ->
     let* p = decl_path p p' in
     let+ args = list arg args args' in
@@ -155,6 +156,7 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
       | Immut _
       | Maybe_mut _
       | Maybe_present _
+      | Wildcard
       | Splice _
       | Moded _
       | Write_mode _

@@ -582,7 +582,7 @@ let resolve_type
 let rec has_splice (expr : Type_expr.t) =
   match expr.txt with
   | Splice _ -> true
-  | Var _ -> false
+  | Var _ | Wildcard -> false
   | Con (_, args) ->
     List.exists args ~f:(function
       | Ty ty -> has_splice ty
@@ -915,6 +915,12 @@ module Annotation_vars = struct
 
   let frame_wildcards t = Queue.to_list t.frame_wildcards
 
+  let ty_wildcard t ~loc =
+    if t.signature
+    then Error (Typecheck_error.create ~loc Type_wildcard_outside_annotation)
+    else Ok (Type.TVar (Fresh.var t.fresh ~rank:t.rank))
+  ;;
+
   let register_unsized_constraints t constraints =
     List.iter constraints ~f:(function
       | Syntax.Mode_expr.Constraint.Unsized (Ty name) ->
@@ -964,7 +970,7 @@ module Annotation_vars = struct
       Option.iter frame ~f:(function
         | Wildcard -> ()
         | Type ty -> pre_register_unsized t ty)
-    | Var _ | Package _ | Splice _ -> ()
+    | Var _ | Wildcard | Package _ | Splice _ -> ()
 
   and pre_register_unsized_row t (row : Syntax.Type_expr.row) =
     match row.txt with
@@ -1136,6 +1142,8 @@ let resolve_arg (param : Type_decl.Param.t) (arg : Type_expr.arg)
   match param, arg with
   | Mode _, Ty { txt = Var name; loc } ->
     Some (Mode (Located.create ~loc (Mode_expr.Var (Named name))))
+  | Mode _, Ty { txt = Wildcard; loc } ->
+    Some (Mode (Located.create ~loc (Mode_expr.Var Anonymous)))
   | Mode _, Ty { txt = Con ({ txt = Path path; _ }, []); loc } ->
     Option.map (atom_of_path path) ~f:(fun atom ->
       Type_expr.Mode (Located.create ~loc (Mode_expr.Atoms [ atom ])))
@@ -1323,6 +1331,13 @@ module Vars = struct
     match t with
     | Params _ -> error ~loc Frame_wildcard_in_declaration
     | Annotation vars -> Ok (Annotation_vars.frame_wildcard vars)
+  ;;
+
+  (* [_] as a type: any, of no layout of its own. *)
+  let ty_wildcard t ~loc : (Type.ty, Typecheck_error.t) Result.t =
+    match t with
+    | Params _ -> error ~loc Type_wildcard_outside_annotation
+    | Annotation vars -> Annotation_vars.ty_wildcard vars ~loc
   ;;
 
   (* A curried arrow's result written without a mode, with its arrow's [curry]:
@@ -2311,6 +2326,9 @@ let rec elaborate'
   in
   let%map.Result ty, txt =
     match expr.txt with
+    | Wildcard ->
+      let%map.Result ty = Vars.ty_wildcard vars ~loc in
+      ty, expr.txt
     | Var name ->
       let shadowed_by_param =
         match vars with
@@ -5407,7 +5425,7 @@ let decl_reaches_splice t root =
   and expr_reaches_splice module_ ~by_value (expr : Type_expr.t) =
     match expr.txt with
     | Splice _ -> true
-    | Var _ -> false
+    | Var _ | Wildcard -> false
     | Arrow (a, b) | Curried_arrow (a, _, b) ->
       expr_reaches_splice module_ ~by_value:false a
       || expr_reaches_splice module_ ~by_value:false b

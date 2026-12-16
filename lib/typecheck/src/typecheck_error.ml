@@ -381,6 +381,7 @@ module Kind = struct
     | Contradictory_bound
     | Misplaced_modality
     | Frame_wildcard_in_declaration
+    | Type_wildcard_outside_annotation
     | Sealed_frame_not_determined of
         { name : string
         ; index : int
@@ -732,6 +733,7 @@ let splice_evaluation_error t =
     | Contradictory_bound
     | Misplaced_modality
     | Frame_wildcard_in_declaration
+    | Type_wildcard_outside_annotation
     | Sealed_frame_not_determined _
     | Abstract_type_not_inferred _
     | Locality_in_mode_argument
@@ -1722,6 +1724,9 @@ let rec kind_message (kind : Kind.t) ~show =
       name
       (index + 1)
       name
+  | Type_wildcard_outside_annotation ->
+    "The type _ is only allowed in an annotation, as a type to infer: a \
+     declaration or a signature's [val] names its types"
   | Frame_wildcard_in_declaration ->
     "A coroutine type in a declaration names its frame: write it as a \
      parameter, as in [(a =[y]=> r)['k]]"

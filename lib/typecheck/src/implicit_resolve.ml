@@ -1359,6 +1359,12 @@ and resolve_at
             ; limit = max_depth
             }))
   else (
+    (* An instance is chosen by its target's structure, which a join's is
+       to be (as [let mut]'s cell or a constructor's argument, of a value of
+       a variable's type): made equal now, as generalizing would. *)
+    ignore
+      (Scheme.fix_joins ctx.fresh (List.map ob.targets ~f:snd)
+       : Unification_error.t list);
     let active = Active_goal.of_obligation ob :: active in
     let traces = ref [] in
     let add_traces ts = traces := !traces @ ts in

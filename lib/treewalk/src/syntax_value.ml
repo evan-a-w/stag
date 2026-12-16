@@ -400,6 +400,7 @@ module Of_value = struct
            let arg i read = Args.read args i read in
            match constructor, Args.count args with
            | "Var", 1 -> Var (arg 0 (ident Tyvar))
+           | "Wildcard", 0 -> Wildcard
            | "Con", 2 ->
              let path_kind : Decl_path_kind.t =
                match at with

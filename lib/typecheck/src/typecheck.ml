@@ -1227,7 +1227,7 @@ and check_toplevel_in
           ; owner = None
           ; uses = Uses.of_code program scc
           ; pending_splices = Pending_splices.create ()
-          ; pending_implicits = Queue.create ()
+          ; pending_implicits = Pending_implicits.create ()
           ; functor_body_binding =
               (Typed.Toplevel_ident.name toplevel.ident).name
           ; functor_body_sites
@@ -3335,7 +3335,7 @@ and let_type_k
       rank = scope.rank + 1
     ; uses = Local_uses.enter scope.uses
     ; pending_splices = Pending_splices.create ()
-    ; pending_implicits = Queue.create ()
+    ; pending_implicits = Pending_implicits.create ()
     }
   in
   let is_function = not (List.is_empty args) in
@@ -3827,14 +3827,26 @@ and resolve_explicit_implicit_arg
 (* Whether [resolved] is of the frame of a literal whose component is not
    finished: its frame's type is not yet final, so it can't be a static
    instance's, which its own component would generalise. *)
-and holds_unfinished_frame
-  (program : Program_env.t)
-  (resolved : Implicit_resolve.Resolved.t)
+(* Whether [resolved] is of a frame whose code is still being inferred: of a
+   component being checked, or of the code [scope] is in and those it is
+   within (code outside toplevels, as an expect test's, is not on the stack). *)
+and holds_unfinished_frame (scope : Scope.t) (resolved : Implicit_resolve.Resolved.t)
   =
+  let add_frames acc scc =
+    List.fold (Scc_frame.frame_checks scc) ~init:acc ~f:(fun acc pending ->
+      Set.add acc (Frame_recursion.Pending.coroutine_id pending))
+  in
+  let rec add_code acc (scc : Scc_frame.t) =
+    let acc = add_frames acc scc in
+    match scc.kind with
+    | Code { within = Some within } -> add_code acc within
+    | Code { within = None } | Toplevel _ -> acc
+  in
   let unfinished =
-    Stack.fold program.checking ~init:Coroutine_id.Set.empty ~f:(fun acc scc ->
-      List.fold (Scc_frame.frame_checks scc) ~init:acc ~f:(fun acc pending ->
-        Set.add acc (Frame_recursion.Pending.coroutine_id pending)))
+    Stack.fold
+      scope.program.checking
+      ~init:(add_code Coroutine_id.Set.empty scope.scc)
+      ~f:add_frames
   in
   let rec go : Implicit_resolve.Resolved.t -> bool = function
     | Static _ | Local _ -> false
@@ -4102,7 +4114,7 @@ and materialize_resolved_as_local
     in
     if (not (Implicit_resolve.Resolved.contains_local resolved))
        && (not (Implicit_resolve.Resolved.contains_open_row resolved))
-       && (not (holds_unfinished_frame scope.program resolved))
+       && (not (holds_unfinished_frame scope resolved))
        && Hashtbl.is_empty self_entries
     then (
       match
@@ -5083,7 +5095,7 @@ and specialize_inline_expr
                     ~module_:spec_module
                     ~rank:spec_rank
               ; pending_splices = Pending_splices.create ()
-              ; pending_implicits = Queue.create ()
+              ; pending_implicits = Pending_implicits.create ()
               ; in_generic_implicit_body = false
               ; in_functor_specialization
               ; functor_body_binding
@@ -5530,7 +5542,7 @@ and instantiate_and_defer_implicit
             || List.exists resolved_args ~f:(fun resolved ->
               Implicit_resolve.Resolved.contains_local resolved
               || applies_type_parameterised t scope resolved
-              || holds_unfinished_frame scope.program resolved)
+              || holds_unfinished_frame scope resolved)
           in
           let row_keys, bound_row_scheme =
             if List.is_empty closed_overrides
@@ -6078,7 +6090,7 @@ and check_local_implicit_let
           ~rank:inner_rank
     ; uses = Local_uses.enter scope.uses
     ; pending_splices = Pending_splices.create ()
-    ; pending_implicits = Queue.create ()
+    ; pending_implicits = Pending_implicits.create ()
     ; in_generic_implicit_body = true
     ; yield_target = Scope.Yield_target.enter_function scope.yield_target ~loc
     }
@@ -6192,7 +6204,7 @@ and check_anon_implicit_fun
           ~rank:inner_rank
     ; uses = Local_uses.enter scope.uses
     ; pending_splices = Pending_splices.create ()
-    ; pending_implicits = Queue.create ()
+    ; pending_implicits = Pending_implicits.create ()
     ; in_generic_implicit_body = true
     }
   in
@@ -7075,7 +7087,7 @@ and splice_type
               ~module_:scope.module_
               ~rank:scope.rank
         ; pending_splices = Pending_splices.create ()
-        ; pending_implicits = Queue.create ()
+        ; pending_implicits = Pending_implicits.create ()
         }
       , fun check -> check (Mode_rules.Expected.fresh modes) )
   in
@@ -8441,7 +8453,7 @@ and apply_macro_type
                   ~module_:scope.module_
                   ~rank:scope.rank
             ; pending_splices = Pending_splices.create ()
-            ; pending_implicits = Queue.create ()
+            ; pending_implicits = Pending_implicits.create ()
             }
           in
           let outside, macro_expr =

@@ -99,7 +99,7 @@ let rec type_expr (v : _ Visitor_type.t) ctx (t : Type_expr.t) : Type_expr.t =
   let sub = v.type_expr v (v.enter ctx Child.same) in
   let txt : Type_expr.desc =
     match t.txt with
-    | Var _ -> t.txt
+    | Var _ | Wildcard -> t.txt
     | Con (p, args) ->
       let p = v.decl_path ctx Type p in
       Con (p, map args ~f:(arg v ctx))

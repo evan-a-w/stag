@@ -367,6 +367,7 @@ end
 let rec type_expr roots ~prec (t : Type_expr.t) =
   match t.txt with
   | Var name -> tyvar name
+  | Wildcard -> text "_"
   | Con (p, []) -> decl_path roots p
   | Con (p, args) ->
     decl_path roots p
@@ -599,7 +600,7 @@ and starts_with_record (t : Type_expr.t) =
   | Constrained (first, _)
   | Bounded (first, _)
   | Modality (first, _) -> starts_with_record first
-  | Var _ | Con _
+  | Var _ | Wildcard | Con _
   | Tuple []
   | Code _
   | Variant _
@@ -628,7 +629,7 @@ and starts_with_splice (t : Type_expr.t) =
   | Constrained (first, _)
   | Bounded (first, _)
   | Modality (first, _) -> starts_with_splice first
-  | Var _ | Con _
+  | Var _ | Wildcard | Con _
   | Tuple []
   | Code _
   | Record _

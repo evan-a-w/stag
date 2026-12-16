@@ -435,6 +435,7 @@ module Kind : sig
     (** [t @@ m] other than as a field's or constructor argument's type or
         [ptr]'s argument. *)
     | Frame_wildcard_in_declaration
+    | Type_wildcard_outside_annotation
     (** A coroutine type in a declaration with its frame [_] or unwritten. *)
     | Sealed_frame_not_determined of
         { name : string

@@ -1074,14 +1074,21 @@ let match_and_pack
         else if List.is_empty params && Option.is_none (find_type src [ name ])
         then (
           (* A package's type is existential: one its module does not define is
-             whatever its values give it. *)
+             whatever its values give it, or what a [with type] makes it. *)
           match kind with
           | PAbstract ->
             Map.set
               type_map
               ~key:sig_cn
               ~data:(Inferred (TVar (Fresh.var fresh ~rank)))
-          | PAlias _ | PVariant _ | PRecord _ ->
+          | PAlias ty ->
+            Map.set
+              type_map
+              ~key:sig_cn
+              ~data:
+                (Inferred
+                   (expand_with_type_map fresh program ~viewpoint ~type_map ty))
+          | PVariant _ | PRecord _ ->
             cb.report
               (Typecheck_error.create
                  ~loc

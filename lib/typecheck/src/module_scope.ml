@@ -1946,17 +1946,14 @@ let first splices =
     Position.compare splice.scope.position splice'.scope.position)
 ;;
 
-(* As in OCaml, a module type sees only what is declared before it, even checked
-   once its whole module is declared: from [t], whether [member] is declared
-   later, if a module type, or, with [modules], a module. *)
+(* As in OCaml, a module type sees only the modules declared before it, even
+   checked once its whole module is declared: from [t], with [modules], whether
+   [member] is a module declared later. Module types, like types, are seen from
+   anywhere in their module, a cycle of them being an error. *)
 let declared_later ~modules (t : t) ((kind, name) : Member.t) =
   let later (declared : t) = Position.before t.position declared.position in
   match t.position, kind with
   | End, _ -> false
-  | At _, Member Module_type ->
-    Option.exists
-      (Hashtbl.find t.module_.module_types name)
-      ~f:(fun (_, _, at) -> later at)
   | At _, Module when modules ->
     Option.exists
       (Option.bind
@@ -5281,17 +5278,15 @@ let named_sig scope (path : Decl_path.t) ~loc =
     find scope Module_type path ~loc ~unbound:(fun path ->
       Typecheck_error.Kind.Unbound_module_type path)
   in
-  let is_hidden_or_later =
-    (match scope.hidden with
-     | Some (Member Module_type, hidden_name) ->
-       Canonical_name.equal
-         name
-         (Canonical_name.create scope.module_.path hidden_name)
-     | _ -> false)
-    || (Module_path.equal name.module_ scope.module_.path
-        && declared_later ~modules:false scope (Member Module_type, name.name))
+  let is_hidden =
+    match scope.hidden with
+    | Some (Member Module_type, hidden_name) ->
+      Canonical_name.equal
+        name
+        (Canonical_name.create scope.module_.path hidden_name)
+    | _ -> false
   in
-  if is_hidden_or_later
+  if is_hidden
   then Error (Typecheck_error.create ~loc (Unbound_module_type path))
   else (
     let { Canonical_name.module_; name = mty_name } = name in

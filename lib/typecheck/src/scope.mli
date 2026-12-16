@@ -7,14 +7,6 @@ module Param : sig
     }
 end
 
-module Pending_implicit : sig
-  type t =
-    { min_unbound_rank : unit -> Type.Rank.t option
-    ; targets : unit -> Type.ty list
-    ; settle : escaping_ids:Int.Hash_set.t option -> unit
-    }
-end
-
 module Local_implicit_fun : sig
   type t =
     { stamp : int
@@ -126,7 +118,7 @@ type t =
   ; pending_splices : Pending_splices.t
   (** Of the innermost binding group being checked: the definition of a [let] or
       a toplevel, or code outside any. *)
-  ; pending_implicits : Pending_implicit.t Queue.t
+  ; pending_implicits : Pending_implicits.t
   ; functor_body_binding : string
   ; functor_body_sites : (Syntax.Expr.t -> int list option) option
   ; functor_body_site : int list option
@@ -162,7 +154,7 @@ val find_local_implicit_by_name
 
 val add_local_implicit_fun : t -> Local_implicit_fun.t -> t
 val find_local_implicit_fun : t -> string -> Local_implicit_fun.t option
-val add_pending_implicit : t -> Pending_implicit.t -> unit
+val add_pending_implicit : t -> Pending_implicits.Item.t -> unit
 
 (** Settles pending splices and deferred implicit obligations until quiescent.
     When [bubble_to] is given (inside a nested [let]), obligations whose target

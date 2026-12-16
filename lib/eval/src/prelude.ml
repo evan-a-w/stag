@@ -70,7 +70,7 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
   in
   let rec type_expr ~shadowed ~splice_shadowed (ty : Syntax.Type_expr.t) =
     match ty.txt with
-    | Var _ -> ()
+    | Var _ | Wildcard -> ()
     | Splice e -> expr_deps ~shadowed:splice_shadowed e
     | Con (path, args) ->
       add_path ~shadowed ~is_module:false path.txt;

@@ -366,6 +366,7 @@ let decode
            let arg i read = read_arg ~constructor values i read in
            match ctor, args_count values with
            | "Var", 1 -> Var (arg 0 (ident Tyvar))
+           | "Wildcard", 0 -> Wildcard
            | "Con", 2 ->
              let path_kind : Decl_path_kind.t =
                match at with

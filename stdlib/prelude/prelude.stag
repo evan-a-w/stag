@@ -1009,6 +1009,8 @@ module Stag = struct
   module Type_expr = struct
     type t =
       | Var of string
+      (* [_], only as an annotation's type: a type to infer. *)
+      | Wildcard
       | Con of Path.t[Type_ref.t] * list[Arg.t]
       | Arrow of ptr[t * t]
       | Implicit_arrow of ptr[string * Module_type.t * t]

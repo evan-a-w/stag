@@ -348,6 +348,7 @@ let uppercase_path ?applications t ~what =
 (* Types *)
 
 let starts_type : Token.t -> bool = function
+  | Underscore
   | Tyvar _
   | Weak_tyvar _
   | Lident _
@@ -1024,8 +1025,9 @@ and type_arg t : Type_expr.arg =
   | first when is_atom first && is_atom (peek_at t 1) -> Mode (mode_expr t)
   (* A keyword, so never a type. *)
   | External -> Mode (mode_expr t)
-  (* Types have no wildcard: an anonymous mode. *)
-  | Underscore -> Mode (mode_expr t)
+  (* An anonymous mode with bounds: [_] alone is a type, a mode if its
+     parameter is (as a variable is). *)
+  | Underscore when Token.equal (peek_at t 1) Lbracket -> Mode (mode_expr t)
   | (Tyvar _ | Weak_tyvar _)
     when Token.equal (peek_at t 1) Lbracket
          && not (Token.equal (peek_at t 2) At || Token.equal (peek_at t 2) At_at)
@@ -1060,6 +1062,9 @@ and record_row ?(allow_modes = false) t =
 and type_atom t : Type_expr.t =
   let start = loc t in
   match peek t with
+  | Underscore ->
+    advance t;
+    since t start Type_expr.Wildcard
   | Tyvar _ | Weak_tyvar _ ->
     let var = tyvar t in
     located ~loc:var.loc (Var var.txt : Type_expr.desc)

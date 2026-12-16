@@ -1180,7 +1180,7 @@ let enter_fresh_scope (scope : Scope.t) : Scope.t =
   { scope with
     rank = scope.rank + 1
   ; pending_splices = Pending_splices.create ()
-  ; pending_implicits = Queue.create ()
+  ; pending_implicits = Pending_implicits.create ()
   }
 ;;
 

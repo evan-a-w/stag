@@ -1679,3 +1679,76 @@ let _ =
     1
     |}]
 ;;
+
+let%expect_test "a coroutine holding one of a generic type is copied by its \
+                 Copy"
+  =
+  diff_source
+    {|
+let use_copy {W : Copy with type t = (unit =[int]=> bool)['w]} (w : W.t) =
+  let mut a = copy w in
+  let mut b = w in
+  let first = match resume (&a) () with Yield n -> n | Return _ -> -1 in
+  let second = match resume (&a) () with Yield n -> n | Return _ -> -1 in
+  let original = match resume (&b) () with Yield n -> n | Return _ -> -1 in
+  print_endline (String.concat ", " [Int.to_string first; Int.to_string second; Int.to_string original]);
+  free a;
+  free b
+
+let wrap {C : Copy with type t = (unit =[int]=> 'a)['k]} (body : C.t) =
+  let wrapped = fun (_ : unit) =>
+    let mut b = body in
+    let _ = yield_from (&b) () in
+    yield 100;
+    true
+  in
+  use_copy wrapped
+
+let _ = wrap (fun (_ : unit) => yield 5; "s")
+|};
+  [%expect {| 5, 100, 5 |}]
+;;
+
+let%expect_test "an implicit functor's Copy of a record holding a generic \
+                 coroutine"
+  =
+  diff_source
+    {|
+type wrap['b] = { body : 'b; finished : bool }
+
+implicit module Wrap_copy ['b] {B : Copy with type t = 'b} : Copy with type t = wrap['b] = struct
+  type t = wrap['b]
+  let free (w : t @ local) = B.free w.body
+  let copy (w : t) = { body = B.copy w.body; finished = w.finished }
+end
+
+let dup {W : Copy with type t = 'w} (w : 'w) = copy w
+
+let node {C : Copy with type t = (unit =[int]=> 'a)['k]} (body : C.t) =
+  let w = dup { body = body; finished = false } in
+  let mut b = w.body in
+  let n = match resume (&b) () with Yield n -> n | Return _ -> -1 in
+  let mut o = body in
+  let m = match resume (&o) () with Yield n -> n | Return _ -> -1 in
+  Int.add (Int.mul n 10) m
+
+let main (_ : unit) = print_int (node (fun (_ : unit) => yield 7; "s"))
+let _ = main ()
+|};
+  [%expect {| 77 |}]
+;;
+
+let%expect_test "an obligation of a specialisation within specialisations" =
+  diff_source
+    {|
+let dup {W : Copy with type t = 'w} (w : 'w) = copy w
+let node {C : Copy with type t = 'x} (body : C.t) = dup body
+let main (_ : unit) =
+  let mut c = node (fun (_ : unit) => yield 3; "s") in
+  match resume (&c) () with
+  | Yield n -> print_int n
+  | Return s -> print_endline s
+let _ = main ()
+|};
+  [%expect {| 3 |}]
+;;

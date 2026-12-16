@@ -7,14 +7,6 @@ module Param = struct
     }
 end
 
-module Pending_implicit = struct
-  type t =
-    { min_unbound_rank : unit -> Type.Rank.t option
-    ; targets : unit -> Type.ty list
-    ; settle : escaping_ids:Int.Hash_set.t option -> unit
-    }
-end
-
 module Local_implicit_fun = struct
   type t =
     { stamp : int
@@ -121,7 +113,7 @@ type t =
   ; owner : Allocation_sites.Frame.t option
   ; uses : Local_uses.t
   ; pending_splices : Pending_splices.t
-  ; pending_implicits : Pending_implicit.t Queue.t
+  ; pending_implicits : Pending_implicits.t
   ; functor_body_binding : string
   ; functor_body_sites : (Syntax.Expr.t -> int list option) option
   ; functor_body_site : int list option
@@ -188,7 +180,7 @@ let find_local_implicit_fun t name =
      | Unbound -> Some lif)
 ;;
 
-let add_pending_implicit t p = Queue.enqueue t.pending_implicits p
+let add_pending_implicit t p = Pending_implicits.add t.pending_implicits p
 
 let settle_pending ?bubble_to ?escaping_tys t =
   let escaping_ids =
@@ -196,8 +188,10 @@ let settle_pending ?bubble_to ?escaping_tys t =
   in
   let rec loop () =
     Pending_splices.settle t.pending_splices;
-    match Queue.dequeue t.pending_implicits with
-    | None -> ()
+    match Pending_implicits.dequeue t.pending_implicits with
+    | None ->
+      Option.iter bubble_to ~f:(fun outer ->
+        Pending_implicits.forward t.pending_implicits ~outer:outer.pending_implicits)
     | Some p ->
       (match bubble_to, p.min_unbound_rank () with
        | Some outer, Some r when r <= outer.rank ->
@@ -205,7 +199,7 @@ let settle_pending ?bubble_to ?escaping_tys t =
             variables (as [Fn_mut]'s [ret] from its [t]): they are not
             generalized at the [let], which has no constraint to quantify. *)
          List.iter (p.targets ()) ~f:(Unify.lower_ty ~rank:outer.rank);
-         Queue.enqueue outer.pending_implicits p
+         Pending_implicits.add outer.pending_implicits p
        | _ -> p.settle ~escaping_ids);
       loop ()
   in

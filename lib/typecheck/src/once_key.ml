@@ -281,6 +281,7 @@ module Error_key = struct
       | Contradictory_bound
       | Misplaced_modality
       | Frame_wildcard_in_declaration
+      | Type_wildcard_outside_annotation
       | Sealed_frame_not_determined of
           { name : string
           ; index : int
@@ -591,6 +592,7 @@ module Error_key = struct
       | Contradictory_bound -> Contradictory_bound
       | Misplaced_modality -> Misplaced_modality
       | Frame_wildcard_in_declaration -> Frame_wildcard_in_declaration
+      | Type_wildcard_outside_annotation -> Type_wildcard_outside_annotation
       | Sealed_frame_not_determined { name; index } ->
         Sealed_frame_not_determined { name; index }
       | Abstract_type_not_inferred { type_name; value } ->

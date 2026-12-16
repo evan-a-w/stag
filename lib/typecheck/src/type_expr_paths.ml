@@ -25,7 +25,7 @@ let rec map_type_paths_scoped
   { ty with
     txt =
       (match ty.txt with
-       | (Var _ | Splice _) as desc -> desc
+       | (Var _ | Wildcard | Splice _) as desc -> desc
        | Con (path, args) ->
          Con
            ( map_path path

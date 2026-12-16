@@ -74,7 +74,13 @@ int    list['a]    M.t    with_x[{..'a}]        (* args postfix in brackets *)
 (int =[string]=> bool)['k]                       (* coroutine: arg, yield, return; frame 'k *)
 (int =[string]=> bool)[_]                        (* its frame left to inference *)
 int => string                                    (* (int =[string]=> never)[_]: an unboxed closure *)
+ptr[_]    list[_ * int]    _                     (* in an annotation only: a type to infer *)
 ```
+
+`_` as a type, in an annotation only, is a type left to inference, each `_` its
+own, of any layout (so `ptr[_]` may point at an unsized frame); a declaration or
+a signature's `val` names its types instead. As a type argument whose parameter
+is a mode, `_` is the anonymous mode (`ptr[int, _]`).
 
 A coroutine type `(a =[y]=> r)[k]` is its frame `k` by value: `k` is a frame
 variable, `_`, or (printed only) a literal frame `<coroutine at FILE:L:C>` or a
@@ -988,8 +994,10 @@ module C : ORD = M                    (* a sealed view of M *)
   way, the result's axes not written are the join of the arguments' before it
   (`ptr[int] @ local external -> int -> int` returns a `local external`
   function).
-- A module type sees the module types before it, in a signature too; its own
-  name in it, or a cycle, is an error or the enclosing scope's.
+- A module type sees every module type of its module or signature, before it
+  or after, as a type does (and a type sees every module type, so
+  `type h = { r : (module S) }` may come before `module type S`); its own name
+  in it is the enclosing scope's, and a cycle is an error.
 - `print-interface` leaves out the default modality (so prints `@@ const` for
   most functions, which compile-time code may then use), starts a signature
   with `default %apply.Stag.Sig.const_vals` (or

@@ -57,7 +57,7 @@ let toplevel_scope
   ; owner = None
   ; uses = Uses.of_code program scc
   ; pending_splices = Pending_splices.create ()
-  ; pending_implicits = Queue.create ()
+  ; pending_implicits = Pending_implicits.create ()
   ; functor_body_binding = ""
   ; functor_body_sites = None
   ; functor_body_site = None

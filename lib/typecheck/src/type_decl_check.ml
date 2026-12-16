@@ -176,6 +176,8 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
   let rec check_ty (ty : Type_expr.t) =
     match ty.txt with
     | Var name -> check_ty_var ~allow_mode:false ~loc:ty.loc name
+    | Wildcard ->
+      Some (Typecheck_error.create ~loc:ty.loc Type_wildcard_outside_annotation)
     | Con (_, args) -> List.find_map args ~f:check_arg
     | Arrow (a, b) -> Option.first_some (check_ty a) (check_ty b)
     | Curried_arrow (a, m, b) ->

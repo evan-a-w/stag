@@ -329,6 +329,7 @@ module Make (B : Builder) = struct
       let con = con_in [ "Type_expr" ] in
       match txt with
       | Var var -> con "Var" [ B.string var ]
+      | Wildcard -> con "Wildcard" []
       | Con (p, args) -> con "Con" [ decl_path Type p; list type_arg args ]
       | Arrow (a, b) -> con "Arrow" [ type_expr a; type_expr b ]
       | Tuple ts -> con "Tuple" [ list type_expr ts ]
