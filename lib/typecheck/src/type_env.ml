@@ -6126,7 +6126,23 @@ let argument_view t ~viewpoint ~inside args : Module_scope.Argument_view.t =
        |> List.filter ~f:(fun (name : Canonical_name.t) ->
          List.exists args ~f:(fun prefix ->
            Module_path.is_prefix name.module_ ~prefix))
-       |> mention Canonical_name.Set.empty)
+       |> mention Canonical_name.Set.empty
+       (* Only the names [viewpoint] opens to something else are opened from
+          it: another (say [list]) would be opened down the whole chain of
+          specialisations for nothing, at each of its occurrences. *)
+       |> Set.filter ~f:(fun name ->
+         match find t t.types name with
+         | None -> false
+         | Some decl ->
+           (match
+              open_type_for_viewpoint
+                t.fresh
+                t
+                ~viewpoint
+                (Type.TCon (name, Decl.params decl))
+            with
+            | TCon (name', _) -> not (Canonical_name.equal name name')
+            | _ -> true)))
   in
   { names; seen_from = viewpoint }
 ;;

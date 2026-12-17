@@ -622,6 +622,7 @@ end
 module Self_tail = struct
   type t =
     { binder : Typed.Binder.t
+    ; name : Ident.t
     ; params : Ident.t list
     ; arity : int
     }
@@ -1441,6 +1442,12 @@ and layout_specialisation
   : Ident.t Or_error.t
   =
   match ty with
+  | None when needs_layout env top ->
+    Or_error.error_s
+      [%message
+        "Stag.Layout.size_of: the JavaScript backend needs the types a \
+         function that sizes its type variables is used at"
+          ~function_:(top.ident : Typed.Toplevel_ident.t)]
   | Some ty when needs_layout env top ->
     let subst =
       Treewalk.Type_subst.match_scheme
@@ -1570,7 +1577,7 @@ and resolve_var_ref ?ty env (ctx : Fn_ctx.t) (vr : Typed.Var_ref.t)
   | Bound (Toplevel tid) | Persistent (Toplevel tid) | By_symbol tid ->
     (match Hashtbl.find env.toplevel_info tid with
      | Some (Fn { js_name; arity; top }) ->
-       let%map js_name = layout_specialisation env ctx top ~js_name ?ty in
+       let%map js_name = layout_specialisation env ctx top ~js_name ?ty () in
        [], curry_call (Expr.Ident js_name) ~arity ~applied:[]
      | Some (Js_extern_fn { js_name; js_sig; _ }) ->
        Ok ([], curry_call (Expr.Ident js_name) ~arity:js_sig.arity ~applied:[])
@@ -1652,7 +1659,7 @@ and resolve_call_head (env : Env.t) (ctx : Fn_ctx.t) (head : Typed.Expr.t) =
        `Js_extern
          (symbol, { Js_signature.arity = 0; unit_arg = false; arg_shapes = [] })
      | Some (Fn { js_name; arity; top }) ->
-       (match layout_specialisation env ctx top ~js_name ~ty:head.ty with
+       (match layout_specialisation env ctx top ~js_name ~ty:head.ty () with
         | Ok js_name -> `Known_fn (js_name, arity)
         | Error error -> `Error error)
      | _ -> `Unknown)
@@ -2079,6 +2086,13 @@ and emit_tail_app env ctx (expr : Typed.Expr.t) : Stmt.t list Or_error.t =
         | Var (By_symbol tid, _) ->
           Typed.Binder.equal (Typed.Binder.Toplevel tid) st.binder
         | _ -> false)
+      (* A copy specialised for [Stag.Layout] loops only on a call at its own
+         types: under polymorphic recursion the call is to another copy. *)
+      &&
+      match resolve_call_head env ctx head with
+      | `Known_fn (js_name, _) -> Ident.equal js_name st.name
+      | `Error _ -> false
+      | `Prim _ | `Intrinsic _ | `Js_extern _ | `Unknown -> true
   in
   if is_self_call
   then (
@@ -2350,7 +2364,8 @@ and emit_named_function
     ; mutable_scope_idents = Typed.Ident.Set.empty
     ; self_tail =
         (if has_loop
-         then Some { Self_tail.binder = self_binder; params = param_ids; arity }
+         then
+           Some { Self_tail.binder = self_binder; name; params = param_ids; arity }
          else None)
     ; tmp_counter = ref 0
     ; layout_subst = outer_ctx.layout_subst
@@ -2733,6 +2748,9 @@ let emit_program
     List.fold_result reachable_tids ~init:() ~f:(fun () tid ->
       match Hashtbl.find toplevel_info tid with
       | None -> Ok ()
+      | Some (Fn { top; _ }) when needs_layout env top ->
+        (* Emitted per instance, where referred to ([layout_specialisation]). *)
+        Ok ()
       | Some (Fn { js_name; arity = _; top }) ->
         let args =
           match top.kind with
