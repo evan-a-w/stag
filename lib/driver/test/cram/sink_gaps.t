@@ -313,6 +313,58 @@ what its caller sees.
   $ (cd g3 && stag-build test)
   $ (cd g3 && stag-build test -compiled)
 
+A type made abstract by re-exporting it through a sealed module (Incr's
+[Reader.t] over [Graph.Reader.t]), passed on to an implicit-taking function of
+the same library that resolves [Coroutine] for it (gap G4): the
+specialisation sees the argument's types as the call that made it does,
+through the implementation's seal.
+
+  $ mkdir -p g4/p g4/t
+  $ touch g4/stag-project
+  $ echo '(library (name p))' > g4/p/stag
+  $ cat > g4/p/graph.stag <<'X'
+  > module Reader = struct
+  >   type t = { n : int }
+  > end
+  > type req = int
+  > X
+  $ cat > g4/p/runners.stag <<'X'
+  > let run {C : Copy with type t = (Graph.Reader.t =[Graph.req]=> 'a)['k]} (body : C.t) : 'a =
+  >   let mut co = C.copy body in
+  >   let r : Graph.Reader.t = { Graph.Reader.n = 1 } in
+  >   let go (_ : unit) =
+  >     match resume &co r with
+  >     | Yield _ -> go ()
+  >     | Return v -> v
+  >   in
+  >   go ()
+  > X
+  $ cat > g4/p/incr.stagi <<'X'
+  > module Reader : sig
+  >   type t
+  > end
+  > type req
+  > val get : Reader.t -> int
+  > val node : {C : Copy with type t = (Reader.t =[req]=> 'a)['k]} -> C.t -> 'a
+  > X
+  $ cat > g4/p/incr.stag <<'X'
+  > module Reader = Graph.Reader
+  > type req = Graph.req
+  > let get (r : Reader.t) = r.n
+  > let node {C : Copy with type t = (Reader.t =[req]=> 'a)['k]} (body : C.t) : 'a =
+  >   Runners.run {C} body
+  > X
+  $ echo '(test (name pt) (libraries p))' > g4/t/stag
+  $ cat > g4/t/t.stag <<'X'
+  > module I = P.Incr
+  > let%expect_test "re-exported abstract reader" =
+  >   print_int (I.node (fun (r : I.Reader.t) => Int.add (I.get r) 2));
+  >   [%expect {| 3 |}]
+  > X
+  $ (cd g4 && stag-build test)
+  $ (cd g4 && stag-build test -compiled)
+  $ (cd g4 && stag-build test -js)
+
 The gaps' libraries compiled to JavaScript, each run by an executable:
 
   $ js () { mkdir -p $1/x && echo "(executable (name main) (libraries $2))" > $1/x/stag && cat > $1/x/main.stag && (cd $1 && stag-build compile main --target=js -o main.mjs && node main.mjs); }

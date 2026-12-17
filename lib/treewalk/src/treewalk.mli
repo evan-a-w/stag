@@ -33,6 +33,9 @@ val collect : t -> unit
     registered during checking). *)
 val runtime_types : t -> Runtime_types.t
 
+(** A type variable id not used by the program's types. *)
+val fresh_type_id : t -> Type.Id.t
+
 (** The canonical name recorded for a compile-time [Fresh_exn] id, if any. *)
 val fresh_exn_name : t -> int64 -> Canonical_name.t option
 

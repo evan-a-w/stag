@@ -123,8 +123,8 @@ let _ = print_endline (f {IC} 2)
   [%expect {| any |}]
 ;;
 
-let%expect_test "a specialisation sees its argument's types through the \
-                 argument's own module, whoever calls it" =
+let%expect_test "a specialisation made inside a sealing module sees the \
+                 argument's types through the seal, as its caller does" =
   diff_source
     ~js:true
     {|

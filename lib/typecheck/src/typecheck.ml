@@ -5355,16 +5355,13 @@ and specialize_inline_expr
             in
             let spec_module =
               Module_scope.with_viewer_of ~viewer:after_scope.module_ def_module
-              |> fun module_ ->
-              List.fold arg_infos ~init:module_ ~f:(fun module_ ((lm : Local_module.t), _) ->
-                let seen_from =
-                  Option.value
-                    (Module_scope.find_module_at_path after_scope.module_ lm.path)
-                    ~default:after_scope.module_
-                in
-                Module_scope.with_argument_view
-                  { arg = lm.path; seen_from }
-                  module_)
+              |> Module_scope.with_argument_view
+                   (Type_env.argument_view
+                      after_scope.program.type_env
+                      ~viewpoint:after_scope.module_
+                      ~inside:def_module
+                      (List.map arg_infos ~f:(fun ((lm : Local_module.t), _) ->
+                         lm.path)))
             in
             let spec_base =
               { after_scope with
@@ -8396,15 +8393,26 @@ and coroutine_type
 and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
   let literals = Queue.create () in
   let in_upper = Coroutine_id.Hash_set.create () in
-  let seal_failed = ref false in
+  let seal_failed (value : Canonical_name.t) =
+    Option.is_some (Program_env.failed_seal scope.program value.module_)
+  in
   let (Ok () : (unit, Nothing.t) Result.t) =
     Type.iter_frames_ty upper ~f:(fun frame ->
       (match frame with
        | Literal id -> Hash_set.add in_upper id
-       | Sealed { value; _ } ->
-         if Option.is_some (Program_env.failed_seal scope.program value.module_)
-         then seal_failed := true);
+       | Sealed _ -> ());
       Ok ())
+  in
+  (* A sealed frame whose seal failed (already reported) has no implementation
+     to stand for: only that frame is not compared, the rest of the type is. *)
+  let upper =
+    Type.rewrite_frames
+      upper
+      ~id:(fun () -> Fresh.id t)
+      ~needs_rewrite:(function
+        | Literal _ -> false
+        | Sealed { value; _ } -> seal_failed value)
+      ~rewrite_frame:(fun _ _ -> Scope.fresh_ty t scope)
   in
   let lower =
     Type.rewrite_frames
@@ -8421,12 +8429,8 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
           var
         | Sealed _ -> TFrame { id; args })
   in
-  (* A sealed frame whose seal failed has no implementation to stand for. *)
   let subtypes ~lower ~upper =
-    let subtypes () = Scope.subtypes ?viewpoint t scope ~lower ~upper ~loc in
-    if !seal_failed
-    then Program_env.with_muted scope.program true ~f:subtypes
-    else subtypes ()
+    Scope.subtypes ?viewpoint t scope ~lower ~upper ~loc
   in
   let result = subtypes ~lower ~upper in
   Queue.iter literals ~f:(fun (var, literal, args) ->

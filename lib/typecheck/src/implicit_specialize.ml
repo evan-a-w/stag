@@ -172,14 +172,13 @@ and specialize_toplevel_static
           ~ident
           ~module_:
             (Module_scope.with_viewer_of ~viewer:viewpoint template.module_
-             |> fun module_ ->
-             List.fold
-               (arg_path_and_scopes
-                @ List.map2_exn row_args row_scopes ~f:(fun (_, _, _, p) scope ->
-                  p, scope))
-               ~init:module_
-               ~f:(fun module_ (arg, seen_from) ->
-                 Module_scope.with_argument_view { arg; seen_from } module_))
+             |> Module_scope.with_argument_view
+                  (Type_env.argument_view
+                     program.type_env
+                     ~viewpoint
+                     ~inside:template.module_
+                     (arg_paths @ List.map row_args ~f:(fun (_, _, _, p) -> p)))
+            )
           ~kind:template.kind
           ~annot:template.annot
           ~mode:template.mode

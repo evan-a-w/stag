@@ -3759,3 +3759,5 @@ let table_sizes t =
   Scope.table_sizes t.root
   @ [ "followed_lets", Hash_set.length t.followed_lets ]
 ;;
+
+let fresh_type_id t = t.fresh_type_id ()

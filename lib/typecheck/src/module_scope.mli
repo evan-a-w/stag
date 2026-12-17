@@ -979,15 +979,14 @@ val create_synth_module
     stays in [target]). *)
 val with_viewer_of : viewer:t -> t -> t
 
-(** What the code of a specialisation sees of an implicit argument [arg]: its
-    types, and those of the modules around it, as [seen_from] (the argument's
-    own module, or, of a local one, the call the specialisation was made for)
-    sees them, all the way through the seals it sees through. So a
-    specialisation is the same code whichever call makes it; what else a call
-    knows stays unknown to it, as to its generic code. *)
+(** What the code of a specialisation sees of its implicit arguments' types: the
+    types [names] (those the arguments' types mention), as [seen_from] (the
+    viewpoint of the call it was made for) does, through the seals it sees
+    through. Only those: what else [seen_from] knows stays unknown to the
+    specialisation, which is checked as its generic code was. *)
 module Argument_view : sig
   type nonrec t =
-    { arg : Module_path.t
+    { names : Canonical_name.Set.t Lazy.t
     ; seen_from : t
     }
 end
@@ -996,7 +995,3 @@ val with_argument_view : Argument_view.t -> t -> t
 
 (** Of [with_argument_view], innermost specialisation first. *)
 val argument_views : t -> Argument_view.t list
-
-(** Of the innermost [argument_views] whose argument [name] is a type of, or of
-    a module around, its [seen_from]. *)
-val argument_seen_from : t -> Canonical_name.t -> t option

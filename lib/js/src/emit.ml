@@ -335,15 +335,17 @@ module Intrinsic_emit = struct
     | Offset_compose, [ a; b ] -> call "$offsetCompose" [ a; b ]
     | Coroutine_resume, [ a; b ] -> call "$coResumePtr" [ a; b ]
     | Layout_size_of, [ a ] ->
+      (* Known here when the type is; otherwise the [Stag.Type.t] value
+         carries its bytes ([emit_expr]'s [Type _]). *)
       (match arg_tys with
        | [ arg_ty ] ->
-         (match Type_util.layout_bytes_of_type_arg runtime_types arg_ty with
-          | Some bytes ->
+         (match Type_util.bytes_of_type_arg runtime_types arg_ty with
+          | Some (Ok bytes) ->
             let pre =
               if is_side_effect_free_js_expr a then [] else [ Stmt.Expr a ]
             in
             pre, Expr.Bigint bytes
-          | None -> [], Expr.Field (a, "$bytes"))
+          | Some (Error _) | None -> [], Expr.Field (a, "$bytes"))
        | _ -> [], Expr.Field (a, "$bytes"))
     | ( ( Transmute
         | Raw_ptr_load_u8
@@ -634,6 +636,9 @@ module Fn_ctx = struct
     ; mutable_scope_idents : Typed.Ident.Set.t
     ; self_tail : Self_tail.t option
     ; tmp_counter : int ref
+    ; layout_subst : Treewalk.Type_subst.t
+    (** The types this copy of a toplevel function is specialised at, for the
+        [Stag.Layout] of its type variables ([layout_specialisation]). *)
     }
 
   let fresh_tmp t prefix =
@@ -655,6 +660,9 @@ module Env = struct
     ; extra_top_fns : Stmt.t Queue.t
     ; mutable co_counter : int
     ; expect_points : string Located.t Queue.t
+    ; needs_layout : bool Typed.Toplevel_ident.Table.t
+    ; layout_specs :
+        (Treewalk.Type_subst.t * Ident.t) list Typed.Toplevel_ident.Table.t
     }
 end
 
@@ -856,6 +864,35 @@ let reachability
   , persistent_exn_tags )
 ;;
 
+(* The bytes a [Stag.Type.t] value carries for [Stag.Layout.size_of]: its
+   type's on this backend ([Js_size]). A type this code doesn't know (a type
+   variable of polymorphic code) is an error, not a guess. *)
+let type_value_bytes (env : Env.t) (ctx : Fn_ctx.t) (expr : Typed.Expr.t)
+  : int64 Or_error.t
+  =
+  let ty =
+    Treewalk.Type_subst.apply
+      ctx.layout_subst
+      ~fresh_id:(fun () -> Treewalk.fresh_type_id env.treewalk)
+      expr.ty
+  in
+  match Type_util.bytes_of_type_arg env.runtime_types ty with
+  | Some (Ok bytes) -> Ok bytes
+  | Some (Error error) ->
+    Or_error.error_s
+      [%message
+        "Stag.Layout.size_of: the JavaScript backend can't size this type"
+          ~loc:(Loc.to_string expr.loc : string)
+          ~ty:(Type.to_string_hum expr.ty : string)
+          (error : Runtime_types.Error.t)]
+  | None ->
+    Or_error.error_s
+      [%message
+        "Stag_js.Emit: a type value not of type Stag.Type.t"
+          ~loc:(Loc.to_string expr.loc : string)
+          ~ty:(Type.to_string_hum expr.ty : string)]
+;;
+
 let rec emit_expr (env : Env.t) (ctx : Fn_ctx.t) (expr : Typed.Expr.t)
   : (Stmt.t list * Expr.t) Or_error.t
   =
@@ -866,7 +903,7 @@ let rec emit_expr (env : Env.t) (ctx : Fn_ctx.t) (expr : Typed.Expr.t)
   | Lit (String s) -> Ok ([], Expr.String s)
   | Lit (Char c) -> Ok ([], Expr.Int (Char.to_int c))
   | Lit Unit -> Ok ([], Expr.Undefined)
-  | Var (vr, _) -> resolve_var_ref env ctx vr
+  | Var (vr, _) -> resolve_var_ref ~ty:expr.ty env ctx vr
   | Marked (Nontail, inner) -> emit_expr env ctx inner
   | Tuple es ->
     let%map pre, vs = emit_expr_list env ctx es in
@@ -1156,7 +1193,11 @@ let rec emit_expr (env : Env.t) (ctx : Fn_ctx.t) (expr : Typed.Expr.t)
       >>| List.unzip
     in
     let%map step_name =
-      compile_coroutine_plan env ~capture_is_cell:(Set.mem !cap_cell_set) plan
+      compile_coroutine_plan
+        ~layout_subst:ctx.layout_subst
+        env
+        ~capture_is_cell:(Set.mem !cap_cell_set)
+        plan
     in
     ( List.concat cap_pre_lists
     , Expr.Object
@@ -1207,11 +1248,8 @@ let rec emit_expr (env : Env.t) (ctx : Fn_ctx.t) (expr : Typed.Expr.t)
     let%map v = emit_js_extern_value ~symbol ~kind ~applied:[] in
     [], v
   | Type _ ->
-    let bytes =
-      Type_util.layout_bytes_of_type_arg env.runtime_types expr.ty
-      |> Option.value ~default:8L
-    in
-    Ok ([], Expr.Object [ "$type", Expr.Bool true; "$bytes", Expr.Bigint bytes ])
+    let%map bytes = type_value_bytes env ctx expr in
+    [], Expr.Object [ "$type", Expr.Bool true; "$bytes", Expr.Bigint bytes ]
   | Quote _ | Splice _ -> Ok ([], Expr.Object [ "$meta", Expr.Bool true ])
   | Error _ ->
     Ok
@@ -1388,7 +1426,120 @@ and lift_persistent env (id : Typed.Ident.t) : Persistent.Lifted.t Or_error.t =
     ~is_exn_tag:(Hash_set.mem env.persistent_exn_tags id)
     id
 
-and resolve_var_ref env (ctx : Fn_ctx.t) (vr : Typed.Var_ref.t)
+(* JavaScript doesn't monomorphise, so a toplevel function whose code sizes a
+   type of its type variables ([Stag.Layout.size_of]), itself or through the
+   functions it calls at them, is emitted once per instance of its type
+   variables, with [layout_subst] fixing them. Other references to it, and every
+   other function, are emitted once. *)
+and layout_specialisation
+  (env : Env.t)
+  (ctx : Fn_ctx.t)
+  (top : Typed.Toplevel.t)
+  ~js_name
+  ?ty
+  ()
+  : Ident.t Or_error.t
+  =
+  match ty with
+  | Some ty when needs_layout env top ->
+    let subst =
+      Treewalk.Type_subst.match_scheme
+        ~aliases:(Runtime_types.resolver env.runtime_types)
+        ~fresh_id:(fun () -> Treewalk.fresh_type_id env.treewalk)
+        ~parent:Treewalk.Type_subst.empty
+        ~caller:ctx.layout_subst
+        ~observed:false
+        ~scheme:top.scheme
+        ~instance:ty
+    in
+    let specs = Hashtbl.find_multi env.layout_specs top.ident in
+    (match
+       List.find specs ~f:(fun (subst', _) -> Treewalk.Type_subst.same subst subst')
+     with
+     | Some (_, name) -> Ok name
+     | None ->
+       let name =
+         Mangle.Scope.fresh_ident
+           env.top_scope
+           (sprintf "%s$at%d" (Ident.to_string js_name) (List.length specs))
+       in
+       Hashtbl.add_multi env.layout_specs ~key:top.ident ~data:(subst, name);
+       let%map fn_stmt =
+         emit_named_function
+           env
+           { Fn_ctx.scope = Mangle.Scope.copy env.top_scope
+           ; ident_map = Typed.Ident.Map.empty
+           ; cell_idents = Typed.Ident.Set.empty
+           ; known_local_fns = Typed.Ident.Map.empty
+           ; mutable_scope_idents = Typed.Ident.Set.empty
+           ; self_tail = None
+           ; tmp_counter = ref 0
+           ; layout_subst = subst
+           }
+           ~name
+           ~self_binder:(Typed.Binder.Toplevel top.ident)
+           ~args:
+             (match top.kind with
+              | Function args -> Nonempty_list.to_list args
+              | Value | Mut -> [])
+           ~body:top.body
+       in
+       Queue.enqueue env.extra_top_fns fn_stmt;
+       name)
+  | Some _ | None -> Ok js_name
+
+(* Whether [top]'s code sizes a type of its type variables, itself or through a
+   function it calls at them ([layout_specialisation]): a least fixpoint over
+   the program's functions, made on first use. *)
+and needs_layout (env : Env.t) (top : Typed.Toplevel.t) =
+  if Hashtbl.is_empty env.needs_layout then compute_needs_layout env;
+  Hashtbl.find env.needs_layout top.ident |> Option.value ~default:false
+
+and compute_needs_layout (env : Env.t) =
+  let fns =
+    Hashtbl.data env.toplevel_info
+    |> List.filter_map ~f:(function
+      | Toplevel_info.Fn { top; _ } -> Some top
+      | _ -> None)
+  in
+  (* Each function's direct need, and the functions it refers to at instances
+     with type variables. *)
+  let facts =
+    List.map fns ~f:(fun (top : Typed.Toplevel.t) ->
+      let direct = ref false in
+      let callees = Queue.create () in
+      let rec go (e : Typed.Expr.t) =
+        (match e.desc with
+         | Type _ -> if Type.has_generic_variable e.ty then direct := true
+         | Var
+             ( (Bound (Toplevel tid) | Persistent (Toplevel tid) | By_symbol tid)
+             , _ ) -> if Type.has_generic_variable e.ty then Queue.enqueue callees tid
+         | _ -> ());
+        List.iter (Typed.Expr.sub_exprs e) ~f:go
+      in
+      go top.body;
+      top.ident, !direct, Queue.to_list callees)
+  in
+  List.iter facts ~f:(fun (tid, direct, _) ->
+    Hashtbl.set env.needs_layout ~key:tid ~data:direct);
+  let rec fixpoint () =
+    let changed =
+      List.fold facts ~init:false ~f:(fun changed (tid, _, callees) ->
+        if Hashtbl.find_exn env.needs_layout tid
+        then changed
+        else if
+          List.exists callees ~f:(fun callee ->
+            Hashtbl.find env.needs_layout callee |> Option.value ~default:false)
+        then (
+          Hashtbl.set env.needs_layout ~key:tid ~data:true;
+          true)
+        else changed)
+    in
+    if changed then fixpoint ()
+  in
+  fixpoint ()
+
+and resolve_var_ref ?ty env (ctx : Fn_ctx.t) (vr : Typed.Var_ref.t)
   : (Stmt.t list * Expr.t) Or_error.t
   =
   match vr with
@@ -1418,8 +1569,9 @@ and resolve_var_ref env (ctx : Fn_ctx.t) (vr : Typed.Var_ref.t)
        else [], Expr.Ident lifted.js_ident)
   | Bound (Toplevel tid) | Persistent (Toplevel tid) | By_symbol tid ->
     (match Hashtbl.find env.toplevel_info tid with
-     | Some (Fn { js_name; arity; _ }) ->
-       Ok ([], curry_call (Expr.Ident js_name) ~arity ~applied:[])
+     | Some (Fn { js_name; arity; top }) ->
+       let%map js_name = layout_specialisation env ctx top ~js_name ?ty in
+       [], curry_call (Expr.Ident js_name) ~arity ~applied:[]
      | Some (Js_extern_fn { js_name; js_sig; _ }) ->
        Ok ([], curry_call (Expr.Ident js_name) ~arity:js_sig.arity ~applied:[])
      | Some (Js_extern_val { symbol }) ->
@@ -1499,7 +1651,10 @@ and resolve_call_head (env : Env.t) (ctx : Fn_ctx.t) (head : Typed.Expr.t) =
      | Some (Js_extern_val { symbol }) ->
        `Js_extern
          (symbol, { Js_signature.arity = 0; unit_arg = false; arg_shapes = [] })
-     | Some (Fn { js_name; arity; _ }) -> `Known_fn (js_name, arity)
+     | Some (Fn { js_name; arity; top }) ->
+       (match layout_specialisation env ctx top ~js_name ~ty:head.ty with
+        | Ok js_name -> `Known_fn (js_name, arity)
+        | Error error -> `Error error)
      | _ -> `Unknown)
   | _ -> `Unknown
 
@@ -1509,6 +1664,7 @@ and emit_call_expr env ctx ~(head : Typed.Expr.t) ~(args : Typed.Expr.t list)
   let head = unwrap_transparent head in
   let k = List.length args in
   match resolve_call_head env ctx head with
+  | `Error error -> Error error
   | `Prim prim ->
     let arity = Prim.arity prim in
     if k = arity
@@ -1951,6 +2107,7 @@ and emit_tail_app env ctx (expr : Typed.Expr.t) : Stmt.t list Or_error.t =
     pre @ List.filter_opt temps @ assigns @ [ Stmt.Continue ])
   else (
     match resolve_call_head env ctx head with
+    | `Error error -> Error error
     | `Prim prim ->
       let arity = Prim.arity prim in
       if k <= arity
@@ -2196,6 +2353,7 @@ and emit_named_function
          then Some { Self_tail.binder = self_binder; params = param_ids; arity }
          else None)
     ; tmp_counter = ref 0
+    ; layout_subst = outer_ctx.layout_subst
     }
   in
   let%map body_stmts = emit_stmt env body_ctx ~dest:Return body in
@@ -2235,6 +2393,7 @@ and emit_closure_expr
     ; mutable_scope_idents = Typed.Ident.Set.empty
     ; self_tail = None
     ; tmp_counter = ref 0
+    ; layout_subst = outer_ctx.layout_subst
     }
   in
   let%map body_stmts = emit_stmt env body_ctx ~dest:Return body in
@@ -2279,6 +2438,7 @@ and stored_mask (env : Env.t) id : Expr.t option Or_error.t =
             ]))
 
 and compile_coroutine_plan
+  ?(layout_subst = Treewalk.Type_subst.empty)
   (env : Env.t)
   ~capture_is_cell
   (plan : Suspension_plan.t)
@@ -2297,6 +2457,7 @@ and compile_coroutine_plan
     ; mutable_scope_idents
     ; self_tail = None
     ; tmp_counter = step_tmp_counter
+    ; layout_subst = layout_subst
     }
   in
   let hooks : Coroutine.Hooks.t =
@@ -2433,6 +2594,8 @@ let emit_program
     ; extra_top_fns = Queue.create ()
     ; co_counter = 0
     ; expect_points = Queue.create ()
+    ; needs_layout = Typed.Toplevel_ident.Table.create ()
+    ; layout_specs = Typed.Toplevel_ident.Table.create ()
     }
   in
   let persistent_hooks : Persistent.Hooks.t =
@@ -2448,6 +2611,7 @@ let emit_program
             ; mutable_scope_idents = Typed.Ident.Set.empty
             ; self_tail = None
             ; tmp_counter = ref 0
+            ; layout_subst = Treewalk.Type_subst.empty
             }
           in
           emit_closure_expr env ctx ~args ~body)
@@ -2481,6 +2645,7 @@ let emit_program
     ; mutable_scope_idents = Typed.Ident.Set.empty
     ; self_tail = None
     ; tmp_counter = ref 0
+    ; layout_subst = Treewalk.Type_subst.empty
     }
   in
   let emit_lazy_force ~tid ~js_state ~js_err ~js_force ~result_expr ~init_stmts =

@@ -15,13 +15,23 @@ val instantiate_decl_ty
 (** Looks up a label in a structural record/variant row. *)
 val find_row_field : Type.row -> string -> Type.ty option
 
-(** Computes [Layout.bytes] for the target type of a [Stag.Type.t['a]] value, if
-    concrete. *)
-val layout_bytes_of_type_arg : Runtime_types.t -> Type.ty -> int64 option
+(** [Stag.Layout.size_of] on this backend: the bytes [Js_size] gives a value of
+    a concrete type, or why the type has none. *)
+val js_bytes
+  :  Runtime_types.t
+  -> Type.ty
+  -> (int64, Runtime_types.Error.t) Result.t
 
-(** Computes [Layout.bytes] directly from a resolved [Syntax.Type_expr.t] (as
-    carried by [Treewalk.Value.Type]), if concrete. *)
-val layout_bytes_of_type_expr
+(** [js_bytes] of the target type of a [Stag.Type.t['a]], or [None] if [ty] is
+    not one. *)
+val bytes_of_type_arg
+  :  Runtime_types.t
+  -> Type.ty
+  -> (int64, Runtime_types.Error.t) Result.t option
+
+(** [js_bytes] of a resolved [Syntax.Type_expr.t] (as carried by
+    [Treewalk.Value.Type]), or [None] if it names no type. *)
+val bytes_of_type_expr
   :  Runtime_types.t
   -> Syntax.Type_expr.t
-  -> int64 option
+  -> (int64, Runtime_types.Error.t) Result.t option

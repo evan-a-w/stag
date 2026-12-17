@@ -789,16 +789,25 @@ and lift_value
   | Type target_ty_expr ->
     let bytes =
       match
-        Option.bind
-          ty_opt
-          ~f:(Type_util.layout_bytes_of_type_arg t.runtime_types)
+        Option.bind ty_opt ~f:(Type_util.bytes_of_type_arg t.runtime_types)
       with
-      | Some b -> b
-      | None ->
-        Type_util.layout_bytes_of_type_expr t.runtime_types target_ty_expr
-        |> Option.value ~default:8L
+      | Some bytes -> Some bytes
+      | None -> Type_util.bytes_of_type_expr t.runtime_types target_ty_expr
     in
-    Ok (Expr.Object [ "$type", Expr.Bool true; "$bytes", Expr.Bigint bytes ])
+    (match bytes with
+     | Some (Ok bytes) ->
+       Ok (Expr.Object [ "$type", Expr.Bool true; "$bytes", Expr.Bigint bytes ])
+     | Some (Error (error : Runtime_types.Error.t)) ->
+       Or_error.error_s
+         [%message
+           "Stag.Layout.size_of: the JavaScript backend can't size a \
+            compile-time type value"
+             (error : Runtime_types.Error.t)]
+     | None ->
+       Or_error.error_s
+         [%message
+           "Stag_js.Persistent: a compile-time type value names no type"
+             (target_ty_expr : Syntax.Type_expr.t)])
   | Ref _ | Code _ | Sealed_expr _ ->
     Ok (Expr.Object [ "$meta", Expr.Bool true ])
 ;;

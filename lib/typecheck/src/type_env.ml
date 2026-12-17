@@ -3140,15 +3140,8 @@ and elaborate_con
       , Ptr_sugar.resugar sugar args_syntax )
   in
   let%bind.Result () = mode_args_at_floors decl args ~loc in
-  (* A specialisation's implicit argument's type is what the code it was made
-     for sees it as. *)
-  let viewpoint =
-    let viewpoint = Option.value t.viewpoint ~default:module_ in
-    Option.value
-      (Module_scope.argument_seen_from viewpoint decl.name)
-      ~default:viewpoint
-  in
   let%map.Result ty =
+    let viewpoint = Option.value t.viewpoint ~default:module_ in
     match (seen_compiled decl ~viewpoint).compiled with
     | Some { params; kind = Alias body; _ } ->
       if (not (Module_path.mentions_self decl.name.module_))
@@ -3174,6 +3167,7 @@ and elaborate_con
        | Splice _
        | Malformed _ -> Ok (Type.TCon (decl.name, args))
        | Alias body ->
+         let viewpoint = Option.value t.viewpoint ~default:module_ in
          if Module_scope.Type_visibility.is_abstract
               (Module_scope.type_visibility viewpoint decl.name)
          then Ok (Type.TCon (decl.name, args))
@@ -5958,28 +5952,43 @@ let expand_aliases_for_viewpoint
   expand_ty ~expanding:Canonical_name.Set.empty ty
 ;;
 
-(* Each round opens at least one alias, so this bounds the aliases a chain of
-   them through seals may have. *)
-let max_open_rounds = 64
-
 let rec open_type_for_viewpoint
   fresh
   t
   ~(viewpoint : Module_scope.t)
   (ty : Type.ty)
   =
-  open_type_for_viewpoint_once fresh t ~viewpoint ty
+  open_argument_types fresh t ~viewpoint ty
+  |> open_type_for_viewpoint_once fresh t ~viewpoint
 
-(* A specialisation's implicit argument's type is what the code it was made for
-   sees it as, through every alias that code opens. *)
-and open_argument_type fresh t ~seen_from name args =
-  let rec go ty ~fuel =
-    let opened = open_type_for_viewpoint fresh t ~viewpoint:seen_from ty in
-    if fuel = 0 || Type.same_ty opened ty
-    then opened
-    else go opened ~fuel:(fuel - 1)
-  in
-  go (Type.TCon (name, args)) ~fuel:max_open_rounds
+(* The types of a specialisation's implicit arguments, as the call it was made
+   for sees them. *)
+and open_argument_types fresh t ~viewpoint ty =
+  match Module_scope.argument_views viewpoint with
+  | [] -> ty
+  | views ->
+    let view_of name =
+      List.find_map views ~f:(fun (view : Module_scope.Argument_view.t) ->
+        Option.some_if (Set.mem (force view.names) name) view.seen_from)
+    in
+    Type.rewrite_cons
+      ty
+      ~id:(fun () -> Fresh.id fresh)
+      ~needs_rewrite:(fun name -> Option.is_some (view_of name))
+      ~rewrite_con:(fun ~expanding name args ->
+        match view_of name with
+        | Some seen_from when not (Set.mem expanding name) ->
+          (match
+             open_type_for_viewpoint
+               fresh
+               t
+               ~viewpoint:seen_from
+               (Type.TCon (name, args))
+           with
+           | Type.TCon (name', _) when Canonical_name.equal name' name ->
+             `Unchanged
+           | seen -> `Expand (name, seen))
+        | Some _ | None -> `Unchanged)
 
 and open_type_for_viewpoint_once
   fresh
@@ -6007,19 +6016,8 @@ and open_type_for_viewpoint_once
   Type.rewrite_cons
     ty
     ~id:(fun () -> Fresh.id fresh)
-    ~needs_rewrite:(fun name ->
-      Option.is_some (Module_scope.argument_seen_from viewpoint name)
-      || needs_open_con name)
+    ~needs_rewrite:needs_open_con
     ~rewrite_con:(fun ~expanding name args' ->
-      match Module_scope.argument_seen_from viewpoint name with
-      | Some seen_from ->
-        if Set.mem expanding name
-        then `Unchanged
-        else (
-          match open_argument_type fresh t ~seen_from name args' with
-          | TCon (name', _) when Canonical_name.equal name' name -> `Unchanged
-          | opened -> `Expand (name, opened))
-      | None ->
       let name_changed, name' =
         match Module_scope.unview_for_viewpoint viewpoint name with
         | Some target when Option.is_some (find t t.types target) ->
@@ -6065,6 +6063,72 @@ and open_type_for_viewpoint_once
       | Some expanded_ty -> `Expand (name', expanded_ty)
       | None ->
         if name_changed then `Replace (Type.TCon (name', args')) else `Unchanged)
+;;
+
+(* The types mentioned by [name]'s definition, if an alias. *)
+let alias_mentions t name =
+  let body =
+    match find t t.types name with
+    | Some { compiled = Some { kind = Alias body; _ }; _ }
+    | Some
+        { state =
+            ( Checked { decl = { kind = Alias body; _ }; _ }
+            | Checking_seal_layout { decl = { kind = Alias body; _ }; _ } )
+        ; _
+        } -> Some body
+    | Some _ | None -> None
+  in
+  let mentioned = Queue.create () in
+  Option.iter body ~f:(fun body ->
+    Type.iter_cons_ty body ~f:(fun name ->
+      Queue.enqueue mentioned name;
+      Ok ())
+    |> (ignore : (unit, unit) Result.t -> unit));
+  Queue.to_list mentioned
+;;
+
+let argument_view t ~viewpoint ~inside args : Module_scope.Argument_view.t =
+  (* What [viewpoint] opens [name] to (through the seals it sees through, which
+     an implementation's alias body doesn't say), so the specialisation opens
+     those types as it does. *)
+  let opened_mentions name =
+    match find t t.types name with
+    | None -> []
+    | Some decl ->
+      let args = Decl.params decl in
+      let ty = Type.TCon (name, args) in
+      let mentioned = Queue.create () in
+      let mentions ty =
+        Type.iter_cons_ty ty ~f:(fun name ->
+          Queue.enqueue mentioned name;
+          Ok ())
+        |> (ignore : (unit, unit) Result.t -> unit)
+      in
+      (* As the signatures [viewpoint] and the specialised code ([inside]) see
+         it through write it, and as [viewpoint] opens it: the code can meet
+         the argument's types by any of these names. *)
+      Option.iter (seen_alias t decl ~viewpoint ~args) ~f:mentions;
+      Option.iter (seen_alias t decl ~viewpoint:inside ~args) ~f:mentions;
+      mentions (open_type_for_viewpoint t.fresh t ~viewpoint ty);
+      Queue.to_list mentioned
+  in
+  let names =
+    lazy
+      (let rec mention seen = function
+         | [] -> seen
+         | name :: rest when Set.mem seen name -> mention seen rest
+         | name :: rest ->
+           mention
+             (Set.add seen name)
+             (alias_mentions t name @ opened_mentions name @ rest)
+       in
+       Hashtbl.keys t.types
+       |> List.filter ~f:(fun (name : Canonical_name.t) ->
+         List.exists args ~f:(fun prefix ->
+           Module_path.is_prefix name.module_ ~prefix))
+       |> mention Canonical_name.Set.empty)
+  in
+  { names; seen_from = viewpoint }
 ;;
 
 let view_seen_field ?seals ?(views = []) t module_ (field : Field.t) ~loc =
