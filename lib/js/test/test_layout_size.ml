@@ -25,7 +25,8 @@ let _ =
   show (Stag.Layout.size_of (type option[int]));
   show (Stag.Layout.size_of (type array[int]))
 |};
-  [%expect {|
+  [%expect
+    {|
     treewalk:
     8
     1
@@ -52,7 +53,8 @@ let _ =
 ;;
 
 let%expect_test "polymorphic code sizing its type variables, directly and \
-                 through its callees" =
+                 through its callees"
+  =
   check_each
     {|
 let size_of_val (_ : 'a) : int = Stag.Layout.size_of (type 'a : Stag.Type.t['a])
@@ -78,7 +80,8 @@ let _ =
   let co = fun (_ : unit) => (yield 0; size_of_val 'c') in
   show (size_of_val co)
 |};
-  [%expect {|
+  [%expect
+    {|
     treewalk:
     8
     16
@@ -125,7 +128,8 @@ let _ =
   print_endline (Int.to_string (size_of_val (uses_none c)));
   print_endline (Int.to_string (size_of_val (uses_copy c)))
 |};
-  [%expect {|
+  [%expect
+    {|
     treewalk:
     16
     32

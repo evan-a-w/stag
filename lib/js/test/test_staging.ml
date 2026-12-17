@@ -287,7 +287,8 @@ let _ =
   print_endline (Int.to_string (sz_of (type (int * int))));
   print_endline (Int.to_string (sz_of (type char)))
 |};
-  [%expect {|
+  [%expect
+    {|
     treewalk:
     8
     1

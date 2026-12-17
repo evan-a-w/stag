@@ -1,8 +1,7 @@
 open! Import
 
 (** [Stag.Layout.size_of] on the JavaScript backend: the bytes of a value as
-    this backend represents it (see "Sizes" in
-    docs/semantics.md).
+    this backend represents it (see "Sizes" in docs/semantics.md).
 
     Each value is a slot of 8 bytes: a JS primitive ([int] a BigInt, [bool], a
     [char] number, [unit] [undefined], a string) or a reference to what the
@@ -17,8 +16,7 @@ open! Import
       variant's largest; a structural variant an object of its tag and payload
       (a slot even without one);
     - a frame is an object of its step, state, captures and live values: the
-      captures an array of what it captures, the live values an array of what
-      is live at a suspension, as large as the largest suspension's. A cell, a
-      polymorphic local and an implicit argument's value are held by
-      reference. *)
+      captures an array of what it captures, the live values an array of what is
+      live at a suspension, as large as the largest suspension's. A cell, a
+      polymorphic local and an implicit argument's value are held by reference. *)
 val bytes : Runtime_types.Repr.t -> int

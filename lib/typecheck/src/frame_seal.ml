@@ -131,14 +131,17 @@ module Opened = struct
 
   let ty_with_literals fresh t ~got literals =
     let ty_map =
-      List.fold (frames_at t ~got) ~init:Int.Map.empty ~f:(fun map (id, other) ->
-        match literal_of other with
-        | Some literal when List.mem literals literal ~equal:Coroutine_id.equal
-          ->
-          (* Not [other] itself, nor a variable: it names [got]'s own implicit
-             parameters' types, which [t]'s are not. *)
-          Map.set map ~key:id ~data:Type.error
-        | Some _ | None -> map)
+      List.fold
+        (frames_at t ~got)
+        ~init:Int.Map.empty
+        ~f:(fun map (id, other) ->
+          match literal_of other with
+          | Some literal
+            when List.mem literals literal ~equal:Coroutine_id.equal ->
+            (* Not [other] itself, nor a variable: it names [got]'s own implicit
+               parameters' types, which [t]'s are not. *)
+            Map.set map ~key:id ~data:Type.error
+          | Some _ | None -> map)
     in
     Type_match.Matched.apply
       { Type_match.Matched.empty with ty_map }

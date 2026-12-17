@@ -1326,6 +1326,29 @@ rather than decide from their own body, so every check of the code holds the
 same members by construction. The first attempt (deciding structurally per
 check) is in the history of `fix/incr-prereqs`.
 
+### Gap: a frame holding a type constructor of an implicit parameter
+
+A coroutine holding a value of `K.t[...]` (a type with parameters of an
+implicit parameter `K` of the code around it) across a suspension is rejected
+(`Coroutine_holds_instance_type_constructor`), as its frame would be laid out
+as each implicit argument has it and a coroutine type can't name that.
+Supporting it needs the frame's arguments (`code_args` in
+`subtypes_specialisation`) to substitute the argument's type for the
+parameter's self type under the constructor: the attempt left an
+unsubstituted `#selfN.t[int]`.
+
+### Gaps left by the review of `fix/incr-prereqs`
+
+- A coroutine's suspension plan keeps a function or a generalised value as a
+  `Let` of a self-referential `Let` (`[let f x = body in f]`) so that the
+  backends bind its instances, and binds a wildcard's value directly as it has
+  none. A plan statement for such a binding (its args and body), lowered by
+  each backend as it lowers a local function, would remove the special case.
+- `subtypes_specialisation` stops comparing any frame whose seal failed; only
+  the frame comparison should be muted, not the rest of the type.
+- Replaying a specialisation's implicit choices compares decisions exactly; it
+  should compare them modulo the parameters' self ids.
+
 ## 4. Running generated code at run time
 
 `Stag.Code.run` works in compiled binaries built with `-runtime-codegen`, by

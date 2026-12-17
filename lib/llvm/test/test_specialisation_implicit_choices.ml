@@ -124,7 +124,8 @@ let _ = print_endline (f {IC} 2)
 ;;
 
 let%expect_test "a specialisation made inside a sealing module sees the \
-                 argument's types through the seal, as its caller does" =
+                 argument's types through the seal, as its caller does"
+  =
   diff_source
     ~js:true
     {|
@@ -156,7 +157,8 @@ let _ = print_int (M.inner ())
 ;;
 
 let%expect_test "a call outside the sealing module still sees its result \
-                 abstract" =
+                 abstract"
+  =
   print_check_errors
     {|
 module type Show = sig
@@ -185,5 +187,6 @@ let _ = print_int (M.inner ()); print_int (M.get (f {M.CT} (M.mk 2)))
 let bad : int = f {M.CT} (M.mk 3)
 let printed = print_int bad
 |};
-  [%expect {| This expression has type M.t but an expression was expected of type int |}]
+  [%expect
+    {| This expression has type M.t but an expression was expected of type int |}]
 ;;

@@ -334,7 +334,8 @@ let _ =
 ;;
 
 let%expect_test "sealing a frame that holds a parameter's type reports that, \
-                 and the rest of the mismatch too" =
+                 and the rest of the mismatch too"
+  =
   print_check_errors
     {|
 module type Mk = sig
@@ -372,7 +373,8 @@ let _ =
 
   print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])
 |};
-  [%expect {|
+  [%expect
+    {|
     The signature seals the frame of go, but its implementation's frame holds values of K.t, the abstract type of its implicit parameters: it is laid out as each implicit argument has it, so it is no one frame. Leave the frame unsealed, or name the type in the implicit parameter's signature (with type t = 'a)
     The value go has type {K : Mk} -> unit -> (unit =[int]=> int)[<coroutine at test.stag:24:4-64>], which is not as general as the type {K : Mk} -> unit -> (unit =[int]=> string)[<frame 0 of M.go>] of the signature
     This expression has type int but an expression was expected of type string
@@ -382,8 +384,9 @@ let _ =
     |}]
 ;;
 
-let%expect_test "a held value of a parameter's type constructor is reported \
-                 at the coroutine" =
+let%expect_test "a held value of a parameter's type constructor is reported at \
+                 the coroutine"
+  =
   print_check_errors
     {|
 module type Mk = sig
@@ -416,7 +419,8 @@ let _ =
   let rb = match resume (&b) () with Return v -> v | Yield n -> n in
   print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])
 |};
-  [%expect {| This coroutine holds a value of K.t[...], a type with parameters of an implicit parameter of the code around it, across a suspension: its frame would be laid out as each implicit argument has it, which a coroutine type can't yet name. Don't keep the value across the suspension, or give the parameter's signature the type's definition |}]
+  [%expect
+    {| This coroutine holds a value of K.t[...], a type with parameters of an implicit parameter of the code around it, across a suspension: its frame would be laid out as each implicit argument has it, which a coroutine type can't yet name. Don't keep the value across the suspension, or give the parameter's signature the type's definition |}]
 ;;
 
 let%expect_test "a frame holds the values of its implicit parameters' members, \

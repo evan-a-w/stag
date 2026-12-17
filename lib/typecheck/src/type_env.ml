@@ -6105,8 +6105,8 @@ let argument_view t ~viewpoint ~inside args : Module_scope.Argument_view.t =
         |> (ignore : (unit, unit) Result.t -> unit)
       in
       (* As the signatures [viewpoint] and the specialised code ([inside]) see
-         it through write it, and as [viewpoint] opens it: the code can meet
-         the argument's types by any of these names. *)
+         it through write it, and as [viewpoint] opens it: the code can meet the
+         argument's types by any of these names. *)
       Option.iter (seen_alias t decl ~viewpoint ~args) ~f:mentions;
       Option.iter (seen_alias t decl ~viewpoint:inside ~args) ~f:mentions;
       mentions (open_type_for_viewpoint t.fresh t ~viewpoint ty);
@@ -6127,8 +6127,8 @@ let argument_view t ~viewpoint ~inside args : Module_scope.Argument_view.t =
          List.exists args ~f:(fun prefix ->
            Module_path.is_prefix name.module_ ~prefix))
        |> mention Canonical_name.Set.empty
-       (* Only the names [viewpoint] opens to something else are opened from
-          it: another (say [list]) would be opened down the whole chain of
+       (* Only the names [viewpoint] opens to something else are opened from it:
+          another (say [list]) would be opened down the whole chain of
           specialisations for nothing, at each of its occurrences. *)
        |> Set.filter ~f:(fun name ->
          match find t t.types name with

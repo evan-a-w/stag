@@ -367,7 +367,9 @@ let res =
   resume (&c) ()
 |}
   in
-  let limits = { Limits.unlimited with fuel = Some 10_000; time_limit = None } in
+  let limits =
+    { Limits.unlimited with fuel = Some 10_000; time_limit = None }
+  in
   let driver =
     check_with ~interpreter:Runtime_eval.interpreter ~limits source
   in

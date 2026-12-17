@@ -335,8 +335,8 @@ module Intrinsic_emit = struct
     | Offset_compose, [ a; b ] -> call "$offsetCompose" [ a; b ]
     | Coroutine_resume, [ a; b ] -> call "$coResumePtr" [ a; b ]
     | Layout_size_of, [ a ] ->
-      (* Known here when the type is; otherwise the [Stag.Type.t] value
-         carries its bytes ([emit_expr]'s [Type _]). *)
+      (* Known here when the type is; otherwise the [Stag.Type.t] value carries
+         its bytes ([emit_expr]'s [Type _]). *)
       (match arg_tys with
        | [ arg_ty ] ->
          (match Type_util.bytes_of_type_arg runtime_types arg_ty with
@@ -865,9 +865,9 @@ let reachability
   , persistent_exn_tags )
 ;;
 
-(* The bytes a [Stag.Type.t] value carries for [Stag.Layout.size_of]: its
-   type's on this backend ([Js_size]). A type this code doesn't know (a type
-   variable of polymorphic code) is an error, not a guess. *)
+(* The bytes a [Stag.Type.t] value carries for [Stag.Layout.size_of]: its type's
+   on this backend ([Js_size]). A type this code doesn't know (a type variable
+   of polymorphic code) is an error, not a guess. *)
 let type_value_bytes (env : Env.t) (ctx : Fn_ctx.t) (expr : Typed.Expr.t)
   : int64 Or_error.t
   =
@@ -1461,7 +1461,8 @@ and layout_specialisation
     in
     let specs = Hashtbl.find_multi env.layout_specs top.ident in
     (match
-       List.find specs ~f:(fun (subst', _) -> Treewalk.Type_subst.same subst subst')
+       List.find specs ~f:(fun (subst', _) ->
+         Treewalk.Type_subst.same subst subst')
      with
      | Some (_, name) -> Ok name
      | None ->
@@ -1520,7 +1521,8 @@ and compute_needs_layout (env : Env.t) =
          | Type _ -> if Type.has_generic_variable e.ty then direct := true
          | Var
              ( (Bound (Toplevel tid) | Persistent (Toplevel tid) | By_symbol tid)
-             , _ ) -> if Type.has_generic_variable e.ty then Queue.enqueue callees tid
+             , _ ) ->
+           if Type.has_generic_variable e.ty then Queue.enqueue callees tid
          | _ -> ());
         List.iter (Typed.Expr.sub_exprs e) ~f:go
       in
@@ -1534,9 +1536,9 @@ and compute_needs_layout (env : Env.t) =
       List.fold facts ~init:false ~f:(fun changed (tid, _, callees) ->
         if Hashtbl.find_exn env.needs_layout tid
         then changed
-        else if
-          List.exists callees ~f:(fun callee ->
-            Hashtbl.find env.needs_layout callee |> Option.value ~default:false)
+        else if List.exists callees ~f:(fun callee ->
+                  Hashtbl.find env.needs_layout callee
+                  |> Option.value ~default:false)
         then (
           Hashtbl.set env.needs_layout ~key:tid ~data:true;
           true)
@@ -2080,19 +2082,18 @@ and emit_tail_app env ctx (expr : Typed.Expr.t) : Stmt.t list Or_error.t =
     | None -> false
     | Some st ->
       k = st.arity
-      &&
-        (match head.desc with
-        | Var ((Bound b | Persistent b), _) -> Typed.Binder.equal b st.binder
-        | Var (By_symbol tid, _) ->
-          Typed.Binder.equal (Typed.Binder.Toplevel tid) st.binder
-        | _ -> false)
+      && (match head.desc with
+          | Var ((Bound b | Persistent b), _) -> Typed.Binder.equal b st.binder
+          | Var (By_symbol tid, _) ->
+            Typed.Binder.equal (Typed.Binder.Toplevel tid) st.binder
+          | _ -> false)
       (* A copy specialised for [Stag.Layout] loops only on a call at its own
          types: under polymorphic recursion the call is to another copy. *)
       &&
-      match resolve_call_head env ctx head with
-      | `Known_fn (js_name, _) -> Ident.equal js_name st.name
-      | `Error _ -> false
-      | `Prim _ | `Intrinsic _ | `Js_extern _ | `Unknown -> true
+        (match resolve_call_head env ctx head with
+        | `Known_fn (js_name, _) -> Ident.equal js_name st.name
+        | `Error _ -> false
+        | `Prim _ | `Intrinsic _ | `Js_extern _ | `Unknown -> true)
   in
   if is_self_call
   then (
@@ -2365,7 +2366,8 @@ and emit_named_function
     ; self_tail =
         (if has_loop
          then
-           Some { Self_tail.binder = self_binder; name; params = param_ids; arity }
+           Some
+             { Self_tail.binder = self_binder; name; params = param_ids; arity }
          else None)
     ; tmp_counter = ref 0
     ; layout_subst = outer_ctx.layout_subst
@@ -2472,7 +2474,7 @@ and compile_coroutine_plan
     ; mutable_scope_idents
     ; self_tail = None
     ; tmp_counter = step_tmp_counter
-    ; layout_subst = layout_subst
+    ; layout_subst
     }
   in
   let hooks : Coroutine.Hooks.t =
