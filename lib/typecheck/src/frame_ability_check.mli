@@ -13,8 +13,8 @@ val holds
   -> [ `Copy | `Free ]
   -> (unit, Typecheck_error.t) Result.t
 
-(** The most [frame] allows, as [holds] decides: what an interface inferred
-    from its implementation writes it as ([_ : Copy]). *)
+(** The most [frame] allows, as [holds] decides: what an interface inferred from
+    its implementation writes it as ([_ : Copy]). *)
 val ability
   :  Fresh.t
   -> Program_env.t
