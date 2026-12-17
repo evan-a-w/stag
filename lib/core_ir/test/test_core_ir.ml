@@ -2326,3 +2326,44 @@ let%expect_test "check" =
     (Map.length prog.globals);
   [%expect {| verified: functions=12 globals=0 |}]
 ;;
+
+let%expect_test "core_ir lower cleanly rejects reachable js externals" =
+  let show label source =
+    match lower_source source with
+    | Ok _ -> print_s [%message label "unexpected ok"]
+    | Error err -> print_s [%message label (err : Error.t)]
+  in
+  show
+    "direct_call"
+    {|
+external now : unit -> int = "Date.now" [@@js]
+let%expect_test "run" =
+  let _ = now () in
+  ()
+|};
+  show
+    "first_class_val"
+    {|
+external log : string -> unit = "console.log" [@@js]
+let%expect_test "run" =
+  let _ = log in
+  ()
+|};
+  show
+    "zero_arg_val"
+    {|
+external doc : string = "document" [@@js]
+let%expect_test "run" =
+  let _ = doc in
+  ()
+|};
+  [%expect
+    {|
+    (direct_call
+     (err ("Cannot compile JS external to native code" (symbol Date.now))))
+    (first_class_val
+     (err ("Cannot compile JS external to native code" (symbol console.log))))
+    (zero_arg_val
+     (err ("Cannot compile JS external to native code" (symbol document))))
+    |}]
+;;

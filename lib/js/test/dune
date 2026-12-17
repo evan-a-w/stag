@@ -1,0 +1,12 @@
+(library
+ (name test_js)
+ (preprocess
+  (pps ppx_jane))
+ (inline_tests)
+ (libraries
+  core
+  core_unix
+  core_unix.sys_unix
+  core_unix.filename_unix
+  stag_types
+  stag_js))

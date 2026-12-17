@@ -263,8 +263,7 @@ type t =
       }
   | External of
       { symbol : string
-      ; signature : C_signature.t
-      ; at_compile_time : Compile_time_c_calls.Policy.t
+      ; kind : External_kind.t
       ; applied : t list
       }
   | Intrinsic of

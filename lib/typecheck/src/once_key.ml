@@ -337,6 +337,7 @@ module Error_key = struct
           ; problem : C_problem_key.t
           }
       | Invalid_external_symbol of string
+      | Invalid_js_attribute
       | Invalid_export of
           { symbol : string
           ; reason : string
@@ -627,6 +628,7 @@ module Error_key = struct
       | Invalid_external { symbol; problem } ->
         Invalid_external { symbol; problem = C_problem_key.of_problem problem }
       | Invalid_external_symbol s -> Invalid_external_symbol s
+      | Invalid_js_attribute -> Invalid_js_attribute
       | Invalid_export { symbol; reason } -> Invalid_export { symbol; reason }
       | Duplicate_export { symbol; first_loc } ->
         Duplicate_export { symbol; first_loc }

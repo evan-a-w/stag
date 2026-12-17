@@ -7,7 +7,7 @@ module Policy = struct
         { external_ : Canonical_name.t
         ; library : string option
         }
-  [@@deriving sexp_of, equal]
+  [@@deriving sexp_of, equal, compare, hash]
 
   let denial ~external_ ~library =
     match library with

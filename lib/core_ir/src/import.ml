@@ -23,6 +23,7 @@ module Prim = Stag_ir.Prim
 module Intrinsic = Stag_ir.Intrinsic
 module Typed = Stag_ir.Typed
 module C_signature = Stag_ir.C_signature
+module External_kind = Stag_ir.External_kind
 module C_int = Stag_ir.C_int
 module Memory = Stag_runtime.Memory
 module Bitmap = Stag_runtime.Bitmap

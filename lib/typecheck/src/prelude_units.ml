@@ -162,8 +162,13 @@ let create toplevels ~const_toplevels ~interpreter ~id_block:id_block_override =
     Queue.enqueue
       (Hashtbl.find_or_add items unit ~default:Queue.create)
       (module_, toplevel);
-    (match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-     | External { symbol; _ } -> Queue.enqueue externals (symbol.txt, symbol.loc)
+    (let inner, attrs = Syntax.Toplevel.unattributed toplevel in
+     match inner.txt with
+     | External { symbol; _ }
+       when not
+              (List.exists attrs ~f:(fun (attr : Syntax.Attribute.t) ->
+                 String.equal attr.name.txt "js")) ->
+       Queue.enqueue externals (symbol.txt, symbol.loc)
      | _ -> ());
     fun () -> ()
   in

@@ -794,7 +794,7 @@ module Expr = struct
         [%message
           "Source.generated_view: a frame's synthesised operation is not code"
             (op : Typed.Frame_op.t)]
-    | External { symbol; signature = _; at_compile_time = _ } ->
+    | External { symbol; kind = _ } ->
       raise_s
         [%message
           "Source.generated_view: an external is not code" (symbol : string)]
