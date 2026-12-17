@@ -1151,6 +1151,39 @@ and bind_specialised_implicits_into_scope
   in
   Scope.push_local_implicits cur_scope (List.rev rev_local_imps)
 
+(* [ty] with each sealed frame in it replaced by what it stands for, its seal
+   matched first if it has not been; one whose seal can't be matched yet (of the
+   recursive component being inferred) is kept. *)
+and see_through_sealed_frames t (scope : Scope.t) ty =
+  let matched_new = ref false in
+  let (_ : Type.ty) =
+    Type.rewrite_frames
+      ty
+      ~id:(fun () -> Fresh.id t)
+      ~needs_rewrite:(fun frame ->
+        (match frame with
+         | Sealed _
+           when Option.is_none (Frames.find_sealed scope.program.frames frame)
+           ->
+           (match
+              Program_env.match_frame_seal
+                scope.program
+                ~viewpoint:scope.module_
+                frame
+            with
+            | `Ready ->
+              if Option.is_some (Frames.find_sealed scope.program.frames frame)
+              then matched_new := true
+            | `Not_ready -> ())
+         | Sealed _ | Literal _ -> ());
+        false)
+      ~rewrite_frame:(fun id args -> TFrame { id; args })
+  in
+  let resolved =
+    Frames.resolve_deep scope.program.frames ~id:(fun () -> Fresh.id t) ty
+  in
+  if !matched_new then see_through_sealed_frames t scope resolved else resolved
+
 and wrap_implicit_sigs (isigs : Type.Implicit_sig.t list) (inner_ty : Type.ty) =
   List.fold_right isigs ~init:inner_ty ~f:(fun param body ->
     Type.TImplicit { param; body })
@@ -5696,12 +5729,14 @@ and instantiate_and_defer_implicit
                  resolved_args
                  ~f:Implicit_resolve.Resolved.contains_open_row
           in
+          let holds_unfinished =
+            List.exists resolved_args ~f:(holds_unfinished_frame scope)
+          in
           let has_local =
             row_uses_local
             || List.exists resolved_args ~f:(fun resolved ->
               Implicit_resolve.Resolved.contains_local resolved
-              || applies_type_parameterised t scope resolved
-              || holds_unfinished_frame scope resolved)
+              || applies_type_parameterised t scope resolved)
           in
           let row_keys, bound_row_scheme =
             if List.is_empty closed_overrides
@@ -5785,7 +5820,9 @@ and instantiate_and_defer_implicit
                 in
                 (* What the caller knows of its own sealed types holds there
                    too: the call's type and the specialisation's are compared
-                   with both views' equations, the caller's first. *)
+                   with both views' equations, the caller's first. A sealed
+                   frame is compared as what it stands for: the specialisation's
+                   frames are of its own coroutine literals. *)
                 let open_at_caller ty =
                   match viewpoint with
                   | None -> ty
@@ -5794,7 +5831,7 @@ and instantiate_and_defer_implicit
                       t
                       scope.program.type_env
                       ~viewpoint:scope.module_
-                      ty
+                      (see_through_sealed_frames t scope ty)
                 in
                 let open_at_viewpoint ty =
                   match viewpoint with
@@ -5805,6 +5842,56 @@ and instantiate_and_defer_implicit
                       scope.program.type_env
                       ~viewpoint
                       (open_at_caller ty)
+                in
+                (* Matched now, before the specialisation's code is checked: its
+                   coroutine literals that a sealed frame of the result stands
+                   for keep their frame types ([Frames.is_sealed_literal]). *)
+                ignore (open_at_caller call_ty : Type.ty);
+                let static_call () =
+                  match
+                    Implicit_specialize.specialize_toplevel_static
+                      ~row_keys
+                      ?bound_row_scheme
+                      scope.program
+                      ~viewpoint:scope.module_
+                      ~loc
+                      ~template:toplevel
+                      resolved_args
+                  with
+                  | Error err -> expr_fail scope ~loc err
+                  | Ok spec_tl ->
+                    (match
+                       seen_toplevel_entry t scope spec_tl ~seals:[] ~loc
+                     with
+                     | Error err -> expr_fail scope ~loc err
+                     | Ok entry ->
+                       (match
+                          Uses.resolution_type
+                            t
+                            scope
+                            ~at
+                            ~name:(Toplevel_binding.shown_name spec_tl)
+                            ~loc
+                            (Resolution.of_entry
+                               scope
+                               ~name:
+                                 (Toplevel
+                                    (Typed.Toplevel_ident.name spec_tl.ident))
+                               (Some entry))
+                        with
+                        | Error err -> expr_fail scope ~loc err
+                        | Ok (spec_ty, var_ref) ->
+                          let upper = open_at_viewpoint call_ty in
+                          ignore
+                            (Scope.subtypes
+                               ?viewpoint
+                               t
+                               scope
+                               ~lower:(open_at_caller spec_ty)
+                               ~upper
+                               ~loc
+                             : bool);
+                          node (Var (var_ref, [])) call_ty))
                 in
                 if toplevel.Toplevel_binding.declared
                 then (
@@ -5885,51 +5972,22 @@ and instantiate_and_defer_implicit
                   if List.is_empty seals
                   then spec_expr
                   else { spec_expr with ty = call_ty })
-                else (
-                  match
-                    Implicit_specialize.specialize_toplevel_static
-                      ~row_keys
-                      ?bound_row_scheme
-                      scope.program
-                      ~viewpoint:scope.module_
-                      ~loc
-                      ~template:toplevel
-                      resolved_args
-                  with
-                  | Error err -> expr_fail scope ~loc err
-                  | Ok spec_tl ->
-                    (match
-                       seen_toplevel_entry t scope spec_tl ~seals:[] ~loc
-                     with
-                     | Error err -> expr_fail scope ~loc err
-                     | Ok entry ->
-                       (match
-                          Uses.resolution_type
-                            t
-                            scope
-                            ~at
-                            ~name:(Toplevel_binding.shown_name spec_tl)
-                            ~loc
-                            (Resolution.of_entry
-                               scope
-                               ~name:
-                                 (Toplevel
-                                    (Typed.Toplevel_ident.name spec_tl.ident))
-                               (Some entry))
-                        with
-                        | Error err -> expr_fail scope ~loc err
-                        | Ok (spec_ty, var_ref) ->
-                          let upper = open_at_viewpoint call_ty in
-                          ignore
-                            (Scope.subtypes
-                               ?viewpoint
-                               t
-                               scope
-                               ~lower:(open_at_caller spec_ty)
-                               ~upper
-                               ~loc
-                             : bool);
-                          node (Var (var_ref, [])) call_ty)))
+                else if holds_unfinished
+                        && Option.is_some
+                             (Program_env.innermost_open_check scope.program)
+                then
+                  (* An instance of a frame still being inferred: static once
+                     its component finishes, when the hole is filled. Inline,
+                     the instance would be a local of the caller, which a
+                     coroutine in the body would capture. *)
+                  defer_instance
+                    t
+                    scope.program
+                    ~viewpoint:scope.module_
+                    ~loc
+                    ~fn_ty:call_ty
+                    static_call
+                else static_call ()
               in
               match callee with
               | `Toplevel (toplevel, seals, views, name) ->
@@ -7910,10 +7968,24 @@ and coroutine_type
   =
   let modes = Scope.modes scope in
   let mark = Program_env.mark scope.program in
-  let id =
-    match literal with
-    | Some id -> id
-    | None -> Fresh.coroutine_id t ~loc
+  (* A literal checked again (a specialisation of the code around it) makes
+     frames of its first check's literal if a sealed frame stands for that: the
+     call's type has the sealed frame, whose instances are of that literal's
+     layout ([Frames.record_copy] checks it is the same). *)
+  let id, of_checked_literal =
+    match literal, (body : Source.Expr.t) with
+    | Some id, _ -> id, true
+    | None, Syntax syntax_body ->
+      (match Program_env.literal_of_body scope.program syntax_body with
+       | Some id when Frames.is_sealed_literal scope.program.frames id ->
+         id, true
+       | Some _ -> Fresh.coroutine_id t ~loc, false
+       | None ->
+         let id = Fresh.coroutine_id t ~loc in
+         Program_env.record_literal_body scope.program syntax_body id;
+         id, false)
+    | None, (Generated _ | Decoded _ | Within_viewpoint _) ->
+      Fresh.coroutine_id t ~loc, false
   in
   Option.iter
     arg_annot.ty

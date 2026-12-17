@@ -337,6 +337,30 @@ let%expect_test "Eq, Ord and Show take read_only arguments" =
     prelude equal: ok
     compare and show: ok
     a list of pointers: ok
-    an instance that writes its arguments: The value equal has type ptr[int] @ local -> ptr[int] @ local -> bool, which is not as general as the type ptr[int] @ local read_only borrowed -> ptr[int] @ local read_only borrowed -> bool of the signature
+    an instance that writes its arguments: The value equal has type ptr[int] @ local -> ptr[int] @ local -> bool, which is not as general as the type ptr[int] @ local read_only -> ptr[int] @ local read_only -> bool of the signature
+    |}]
+;;
+
+let%expect_test "a module of the wrong modes passed as an implicit argument is \
+                 reported at the argument"
+  =
+  let source =
+    {|module W = struct
+  type t = ptr[int]
+  let equal (a : t @ local) (b : t @ local) = (a.* <- 0; Int.equal a.* b.*)
+end
+let same {E : Eq} (a : E.t) (b : E.t) = E.equal a b
+let f (p : ptr[int]) = same {W} p p
+|}
+  in
+  match Mode_helpers.located_errors source with
+  | Ok () -> print_endline "ok"
+  | Error errors ->
+    List.iter errors ~f:(fun (loc, error) ->
+      print_s [%message error (loc : Loc.t)]);
+    [%expect
+      {|
+    ("The value equal has type ptr[int] @ local -> ptr[int] @ local -> bool, which is not as general as the type ptr[int] @ local read_only -> ptr[int] @ local read_only -> bool of the signature"
+     (loc t.stag:6:29-30))
     |}]
 ;;

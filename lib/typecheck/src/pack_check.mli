@@ -147,7 +147,8 @@ val check_local_struct
   -> Typed.Expr.t
 
 (** Checks whether [source] satisfies [compiled_sig], reporting any mismatches
-    through [Scope.report] and returning whether it succeeded. *)
+    through [Scope.report] at [loc] (the module's definition is a note) and
+    returning whether it succeeded. *)
 val check_local_matches_sig
   :  Callbacks.t
   -> Fresh.t

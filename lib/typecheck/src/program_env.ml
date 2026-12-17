@@ -234,6 +234,7 @@ type t =
   ; mutable next_self_id : int
   ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
   ; frames : Frames.t
+  ; literal_bodies : (Syntax.Expr.t * Coroutine_id.t) list Loc.Table.t
   ; polymorphic_reaches : Typed.Ident.t list Typed.Ident.Table.t
   ; compiling_module_types : Canonical_name.Hash_set.t
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
@@ -848,6 +849,7 @@ let create
       ; next_self_id = 0
       ; compiled_module_types = Canonical_name.Table.create ()
       ; frames
+      ; literal_bodies = Loc.Table.create ()
       ; polymorphic_reaches = Typed.Ident.Table.create ()
       ; compiling_module_types = Canonical_name.Hash_set.create ()
       ; compiled_seals = Module_path.Table.create ()
@@ -1478,3 +1480,15 @@ let collect_emission_deps t ~f =
 ;;
 
 let find_emission_deps t name = Hashtbl.find t.emission_deps name
+
+let literal_of_body t (body : Syntax.Expr.t) =
+  Hashtbl.find t.literal_bodies body.loc
+  |> Option.bind
+       ~f:
+         (List.find_map ~f:(fun (checked, id) ->
+            Option.some_if (phys_equal checked body) id))
+;;
+
+let record_literal_body t (body : Syntax.Expr.t) id =
+  Hashtbl.add_multi t.literal_bodies ~key:body.loc ~data:(body, id)
+;;

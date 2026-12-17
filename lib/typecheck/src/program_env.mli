@@ -225,6 +225,9 @@ type t = private
   ; frames : Frames.t
   (** What each frame type of the program stands for, shared with [interpreter],
       which lays frames out. *)
+  ; literal_bodies : (Syntax.Expr.t * Coroutine_id.t) list Loc.Table.t
+  (** The literal each coroutine body (the node itself) was first checked as, by
+      its body's location. *)
   ; polymorphic_reaches : Typed.Ident.t list Typed.Ident.Table.t
   (** Of each generalised local in scope, what its definition refers to
       ([Suspension_plan.definition_reaches]). *)
@@ -754,3 +757,8 @@ val demand_emission_dep
 val collect_emission_deps : t -> f:(unit -> 'a) -> 'a * Emission_dep.t list
 
 val find_emission_deps : t -> Canonical_name.t -> Emission_dep.t Queue.t option
+
+(** The literal [body] (this node) was first checked as. *)
+val literal_of_body : t -> Syntax.Expr.t -> Coroutine_id.t option
+
+val record_literal_body : t -> Syntax.Expr.t -> Coroutine_id.t -> unit
