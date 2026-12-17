@@ -3,10 +3,12 @@ open! Import
 let tests_dir = "../../../tests"
 let bench_dir = "../../../bench/programs"
 
+(* Deterministic limits only: a wall-clock limit fails whenever the machine is
+   loaded, and fuel bounds a runaway evaluation as surely. *)
 let corpus_limits =
   { Limits.fuel = Some 100_000_000
   ; max_depth = Some 100_000
-  ; time_limit = Some (Time_ns.Span.of_int_sec 180)
+  ; time_limit = None
   }
 ;;
 

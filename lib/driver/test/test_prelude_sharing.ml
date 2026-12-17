@@ -57,10 +57,12 @@ let y = prelude_nope
   ]
 ;;
 
+(* Deterministic limits only: a wall-clock limit fails whenever the machine is
+   loaded, and fuel bounds a runaway evaluation as surely. *)
 let limits =
   { Limits.fuel = Some 100_000_000
   ; max_depth = Some 100_000
-  ; time_limit = Some (Time_ns.Span.of_int_sec 120)
+  ; time_limit = None
   }
 ;;
 

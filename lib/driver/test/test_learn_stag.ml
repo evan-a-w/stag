@@ -10,11 +10,10 @@ let document_contents = lazy (In_channel.read_all ("../../../docs/" ^ document))
 (* Each block is the file [doc.stag], whose lines are the document's. *)
 let file = "doc.stag"
 
+(* Deterministic limits only: a wall-clock limit fails whenever the machine is
+   loaded, and fuel bounds a runaway evaluation as surely. *)
 let limits =
-  { Limits.fuel = Some 10_000_000
-  ; max_depth = Some 100_000
-  ; time_limit = Some (Time_ns.Span.of_int_sec 120)
-  }
+  { Limits.fuel = Some 10_000_000; max_depth = Some 100_000; time_limit = None }
 ;;
 
 module Transcript = struct
