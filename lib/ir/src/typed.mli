@@ -708,6 +708,12 @@ module Expr : sig
               polymorphic locals it captures (as their bodies do, at any depth):
               its frame holds them, as their instances in it are made apart from
               where it is. *)
+          ; instances : Ident.t list
+          (** Locals holding the values of the implicit arguments of the
+              functions around it (members without type variables of their own),
+              which its frame holds first, by reference, in every check of the
+              functions (generic or specialised), so that its frame's layout
+              does not depend on the arguments. *)
           }
       (** [fun p => e], of type [TCoroutine], its frame [TFrame (Literal id)]:
           an unboxed value holding what [body] captures. *)

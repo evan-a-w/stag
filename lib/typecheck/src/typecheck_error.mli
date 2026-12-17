@@ -586,6 +586,14 @@ module Kind : sig
         }
     (** [error], for a path through the program's module [module_], declared at
         [shadowed_by], which the prelude's has. *)
+    | In_implicit_argument of
+        { error : t
+        ; param : string
+        ; declared_at : Loc.t
+        }
+    (** [error], of the argument to the implicit parameter [param], located
+        where it is passed: [declared_at] is where [error] was, in the
+        parameter's signature. *)
     | In_generated_declaration of
         { declaration : string (** Eg. [let f], [type t]. *)
         ; generated : Syntax.Toplevel.t option
@@ -623,6 +631,10 @@ module Kind : sig
         ; recorded : Loc.t option
         }
     | Coroutine_late_capture of { captures : string list }
+    | Specialised_coroutine_layout of
+        { literal_loc : Loc.t
+        ; held_apart : string list
+        }
     (** A copy in code of the coroutine literal at [literal_loc] holds other
         values than the literal ([Frames.Copy_mismatch.Other_shape]), or the
         literal's identity is that of the one at [recorded], of another program

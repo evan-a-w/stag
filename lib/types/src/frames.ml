@@ -18,14 +18,12 @@ type t =
   { literals : (Coroutine_id.t * Frame_decl.t) Coroutine_id.Table.t
   ; sealed : Sealed.t Frame_id.Table.t
   ; not_by_type : Coroutine_id.Hash_set.t
-  ; sealed_literals : Coroutine_id.Hash_set.t
   }
 
 let create () =
   { literals = Coroutine_id.Table.create ()
   ; sealed = Frame_id.Table.create ()
   ; not_by_type = Coroutine_id.Hash_set.create ()
-  ; sealed_literals = Coroutine_id.Hash_set.create ()
   }
 ;;
 
@@ -51,19 +49,14 @@ let record_copy t (id : Coroutine_id.t) decl =
 
 let find_literal t id = Option.map (Hashtbl.find t.literals id) ~f:snd
 let mark_site_dependent t id = Hash_set.add t.not_by_type id
+let mark_shared_type t id = Hash_set.add t.not_by_type id
 let resumes_by_type t id = not (Hash_set.mem t.not_by_type id)
 
 let record_sealed t id (sealed : Sealed.t) =
   match Hashtbl.add t.sealed ~key:id ~data:sealed with
-  | `Duplicate -> ()
-  | `Ok ->
-    (match Type.canonical_ty sealed.witness.definition with
-     | TFrame { id = Literal literal; args = _ } ->
-       Hash_set.add t.sealed_literals literal
-     | _ -> ())
+  | `Duplicate | `Ok -> ()
 ;;
 
-let is_sealed_literal t id = Hash_set.mem t.sealed_literals id
 let find_sealed t id = Hashtbl.find t.sealed id
 let sealed t = Hashtbl.to_alist t.sealed
 

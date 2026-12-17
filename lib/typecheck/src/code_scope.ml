@@ -47,6 +47,7 @@ let toplevel_scope
       Type_env.Annotation_vars.create program.type_env ~module_ ~rank
   ; in_expect_test
   ; in_generic_implicit_body = false
+  ; instance_params = []
   ; in_functor_specialization = false
   ; generated
   ; syntax_splice = None

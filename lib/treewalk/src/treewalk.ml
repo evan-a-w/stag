@@ -1900,9 +1900,19 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   : Value.t Eval_result.t @ local
   = exclave_
   match expr.desc with
-  | Coroutine { id; arg; body; unboxed_closure; reached; _ } ->
+  | Coroutine { id; arg; body; unboxed_closure; reached; instances; _ } ->
     let plan =
-      coroutine_plan t ~env ~id ~level expr ~arg ~body ~reached ~unboxed_closure
+      coroutine_plan
+        t
+        ~env
+        ~id
+        ~level
+        expr
+        ~arg
+        ~body
+        ~reached
+        ~instances
+        ~unboxed_closure
     in
     let captures =
       Typed.Ident.Hash_set.of_list (Suspension_plan.captures plan)
@@ -2556,6 +2566,7 @@ and coroutine_plan
   ~arg
   ~body
   ~reached
+  ~instances
   ~unboxed_closure
   =
   let plans = Hashtbl.find t.coroutine_plans id |> Option.value ~default:[] in
@@ -2568,6 +2579,7 @@ and coroutine_plan
         ~arg
         ~body
         ~reached
+        ~instances
         ~unboxed_closure
         ~stamps:t.stamps
         ~level
@@ -2698,8 +2710,42 @@ and coroutine_frame_op
             ~loc
             (Construct (prelude_exception "Coroutine_running", []))))
   | Coroutine co ->
-    let%bind captured =
-      zip "captures" (Suspension_plan.captures co.plan) captures
+    (* What the frame's own literal stores, which another literal laid out
+       alike, whose instances these are, stores alike. *)
+    let%bind decl =
+      let id = Suspension_plan.coroutine_id co.plan in
+      match Frames.find_literal (Runtime_types.frames t.runtime_types) id with
+      | Some decl -> Ok decl
+      | None ->
+        Or_error.error_s
+          [%message "A frame's literal is unknown" (id : Coroutine_id.t)]
+    in
+    let held = Array.of_list decl.held in
+    let is_stored index =
+      match held.(index).storage with
+      | Value | Cell | Instance -> true
+      | Static -> false
+    in
+    let stored pairs =
+      List.filter_map pairs ~f:(fun (index, ident) ->
+        Option.some_if (is_stored index) ident)
+    in
+    let%bind plan_captures =
+      match
+        List.zip decl.layout.captures (Suspension_plan.captures co.plan)
+      with
+      | Ok pairs -> Ok pairs
+      | Unequal_lengths ->
+        Or_error.error_s [%message "A frame's captures do not fit its literal"]
+    in
+    let%bind captured = zip "captures" (stored plan_captures) captures in
+    let%bind static =
+      List.filter_map plan_captures ~f:(fun (index, ident) ->
+        Option.some_if (not (is_stored index)) ident)
+      |> List.map ~f:(fun ident ->
+        let%map value = Env.lookup co.env ~fallback:t.env ~ident in
+        ident, value)
+      |> Or_error.all
     in
     let%bind captured =
       List.map captured ~f:(fun (ident, instance) ->
@@ -2713,19 +2759,40 @@ and coroutine_frame_op
       | (Start | Done | Running) as state -> Ok state
       | Suspended { resume; live = slots } ->
         let suspension = Suspension_plan.suspension co.plan ~resume in
-        let%bind slots =
-          zip "live" slots (List.nth_exn live suspension.index)
+        let%bind indexed =
+          match
+            List.zip (List.nth_exn decl.layout.live suspension.index) slots
+          with
+          | Ok pairs -> Ok pairs
+          | Unequal_lengths ->
+            Or_error.error_s
+              [%message "A frame's live locals do not fit its literal"]
+        in
+        let%bind instances =
+          let stored_count =
+            List.count indexed ~f:(fun (index, _) -> is_stored index)
+          in
+          let instances = List.nth_exn live suspension.index in
+          if List.length instances = stored_count
+          then Ok (Queue.of_list instances)
+          else
+            Or_error.error_s
+              [%message "A frame's instances do not fit its plan" "live"]
         in
         let%map live =
-          List.map slots ~f:(fun ((ident, (slot : _ Env.Slot.t)), instance) ->
-            match slot.value with
-            | Null ->
-              Or_error.error_s
-                [%message
-                  "A frame's live local is unset" (ident : Typed.Ident.t)]
-            | This value ->
-              let%map value = through instance value in
-              ident, { Env.Slot.value = This value })
+          List.map indexed ~f:(fun (index, (ident, (slot : _ Env.Slot.t))) ->
+            if not (is_stored index)
+            then Ok (ident, slot)
+            else (
+              let instance = Queue.dequeue_exn instances in
+              match slot.value with
+              | Null ->
+                Or_error.error_s
+                  [%message
+                    "A frame's live local is unset" (ident : Typed.Ident.t)]
+              | This value ->
+                let%map value = through instance value in
+                ident, { Env.Slot.value = This value }))
           |> Or_error.all
         in
         Value.Suspended { resume; live }
@@ -2734,7 +2801,8 @@ and coroutine_frame_op
      | Free -> Ok Value.Unit
      | Copy ->
        let env = Env.create ~scope:(Env.scope co.env) in
-       List.iter captured ~f:(fun (ident, value) -> Env.set env ~ident ~value);
+       List.iter (static @ captured) ~f:(fun (ident, value) ->
+         Env.set env ~ident ~value);
        Ok (Value.Coroutine { co with env; state }))
   | _ ->
     Or_error.error_s [%message "Copied or freed a non-frame" (frame : Value.t)]

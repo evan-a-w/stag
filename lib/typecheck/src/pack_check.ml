@@ -619,7 +619,7 @@ let elaborate_local_mty t (scope : Scope.t) (mty : Syntax.Module_type.t)
 
 let make_match_callbacks
   ?(on_error = fun () -> ())
-  ?reported_at
+  ?reported_at_argument
   (cb : Callbacks.t)
   t
   (scope : Scope.t)
@@ -644,8 +644,12 @@ let make_match_callbacks
   let report (err : Typecheck_error.t) =
     on_error ();
     let err =
-      match reported_at with
-      | Some loc -> { err with loc }
+      match reported_at_argument with
+      | Some (loc, param) ->
+        Typecheck_error.create
+          ~loc
+          (In_implicit_argument
+             { error = err.kind; param; declared_at = err.loc })
       | None -> err
     in
     ignore (Scope.report scope err : Error_sink.Reported.t)
@@ -2015,7 +2019,7 @@ let check_local_matches_sig
   let match_cb =
     make_match_callbacks
       ~on_error:(fun () -> failed := true)
-      ~reported_at:loc
+      ~reported_at_argument:(loc, name)
       cb
       t
       scope

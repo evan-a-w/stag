@@ -843,6 +843,7 @@ module Expr = struct
           ; unboxed_closure : bool [@sexp.bool]
           ; body : 'e
           ; reached : Ident.t list [@sexp.list]
+          ; instances : Ident.t list [@sexp.list]
           }
       | Yield of 'e
       | Coroutine_frame of
@@ -1501,8 +1502,9 @@ module Expr = struct
     | Match { cases; exception_cases; scrutinee = _ } ->
       case_patterns cases;
       case_patterns exception_cases [@nontail]
-    | Coroutine { arg; reached; _ } ->
+    | Coroutine { arg; reached; instances; _ } ->
       List.iter reached ~f:(fun ident -> f (Ref.Binder (Local ident)));
+      List.iter instances ~f:(fun ident -> f (Ref.Binder (Local ident)));
       pattern arg [@nontail]
     | _ -> ()
   ;;

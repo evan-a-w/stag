@@ -324,6 +324,7 @@ module Error_key = struct
           ; recorded : Loc.t option
           }
       | Coroutine_late_capture of string list
+      | Specialised_coroutine_layout of Loc.t * string list
       | Not_callable of Type_key.t
       | Callable_not_mutable of
           { name : string
@@ -404,6 +405,11 @@ module Error_key = struct
           { error : t
           ; module_ : string
           ; shadowed_by : Loc.t
+          }
+      | In_implicit_argument of
+          { error : t
+          ; param : string
+          ; declared_at : Loc.t
           }
       | In_generated_declaration of
           { declaration : string
@@ -634,6 +640,8 @@ module Error_key = struct
       | Coroutine_copy_mismatch { literal_loc; recorded } ->
         Coroutine_copy_mismatch { literal_loc; recorded }
       | Coroutine_late_capture { captures } -> Coroutine_late_capture captures
+      | Specialised_coroutine_layout { literal_loc; held_apart } ->
+        Specialised_coroutine_layout (literal_loc, held_apart)
       | Not_callable ty -> Not_callable (Type_key.of_ty ty)
       | Callable_not_mutable { name; ty } ->
         Callable_not_mutable { name; ty = Type_key.of_ty ty }
@@ -681,6 +689,8 @@ module Error_key = struct
         Hidden_by_signature { error = of_kind error; module_; erroneous }
       | Shadowed_prelude_module { error; module_; shadowed_by } ->
         Shadowed_prelude_module { error = of_kind error; module_; shadowed_by }
+      | In_implicit_argument { error; param; declared_at } ->
+        In_implicit_argument { error = of_kind error; param; declared_at }
       | In_generated_declaration { declaration; generated = _; error } ->
         In_generated_declaration { declaration; error = of_kind error }
       | Writable_modality -> Writable_modality

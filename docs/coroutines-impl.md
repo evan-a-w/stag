@@ -231,12 +231,26 @@ trivial. `Copy` is refused for a frame capturing a `let mut` from outside (a
 copy would share its cell). The frame frees its captures in every state,
 `Done` included, by convention owning them: a body must not free, return, yield
 or store a capture with a non-trivial `Free` (it hands out `copy t`), which
-the checker doesn't enforce (docs/uniqueness.md is the planned design). A
-literal checked again (a specialisation of the function around it) makes frames
-of its first check's literal when a sealed frame stands for that
-(`Frames.is_sealed_literal`), its layout checked the same (`Frames.record_copy`);
-its resumes are then not by type. A sealed frame is abstract: it has none (see
-plans.md). Treewalk and Milestone B's backends run the same table.
+the checker doesn't enforce (docs/uniqueness.md is the planned design). Treewalk and Milestone B's
+backends run the same table.
+
+A literal in a function with implicit parameters holds, first, the values of
+the implicit arguments (each `val` of the parameter's signature without type
+variables of its own: `Instance_param`), by reference (`Instance` storage), in
+every check of the function: the generic one, a static specialisation (where
+each is bound by a `let` around the literal) and an inline one with a local
+instance (where the frame holds the instance's own local). Its layout so
+doesn't depend on the argument. A call's specialisation gives out frames of
+its own literal where the function's type has the generic check's literal (or
+a sealed frame standing for it): `subtypes_specialisation` checks the two are
+laid out alike (`Frame_decl.same_shape`), unifies their arguments, and records
+both as sharing a type (`Frames.mark_shared_type`), so their resumes are
+through the frame, not by type. A local instance's `val` with type variables
+of its own is instantiated at each use, so a coroutine holds what it refers
+to apart (`Frame_decl.held_apart`): a specialisation to such an instance is
+laid out otherwise, an error (`Specialised_coroutine_layout`) naming the
+value. A sealed frame is abstract: it is not resumed by type either (see
+plans.md).
 
 ## Packages' existential types
 

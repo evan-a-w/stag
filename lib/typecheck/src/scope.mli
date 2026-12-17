@@ -30,6 +30,7 @@ module Local_implicit_fun : sig
     ; def_module : Module_scope.t
     ; def_functor_body_binding : string
     ; def_functor_body_sites : (Syntax.Expr.t -> int list option) option
+    ; def_instance_params : Instance_param.t list
     }
 end
 
@@ -100,6 +101,8 @@ type t =
   ; in_expect_test : bool
   ; in_generic_implicit_body : bool
   ; in_functor_specialization : bool
+  ; instance_params : Instance_param.t list
+  (** Of the functions around the code, outermost first. *)
   ; generated : Generated.t option
   ; syntax_splice : Syntax_splice.t option
   ; macro_depth : int

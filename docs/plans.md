@@ -1217,17 +1217,15 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   nothing checks it. The future design is docs/uniqueness.md's design B (a
   coherent implicit `Drop`, move-only types, scoped borrows), for when Stag
   gets real resource types; the convention holds until then.
-- A function with implicit parameters returning a coroutine literal can't be
-  called unless its result is a sealed frame: each call's specialisation
-  checks the literal again as a fresh literal, whose frame isn't the call's
-  (`<coroutine at …>` against itself). For a sealed result the specialisation
-  keeps the literal (`Frames.is_sealed_literal`), but a `let implicit module`
-  instance closing over locals then fails to lower ("captures do not fit"):
-  the checker's suspension plan misses the instance's values, which the
-  lowering's captures. The redesign: every check of a literal makes frames of
-  it, laid out alike, holding an implicit parameter's instance as an
-  `Instance` slot in every specialisation (static or local), so that layout
-  doesn't depend on the instance.
+- A coroutine literal in a function with implicit parameters holds every
+  `val` of each parameter (without type variables of its own), whether it
+  uses it or not, so that every specialisation's frame is laid out alike
+  (coroutines-impl.md): a static specialisation pays a word or two per value
+  and a store at each literal. Holding only what the literal uses would need
+  the set to be the same in every check, which the code's references don't
+  give (a static instance's value is a toplevel, not a capture): a redesign
+  would record, while checking the body, which parameter values are reached
+  through the parameter, the same in every check.
 - A partial application of a toplevel function held across a suspension makes
   the frame uncopyable: it is held as a closure, since its arity and whether
   it is a `let mut` are not known when the suspension plan is made. Partial

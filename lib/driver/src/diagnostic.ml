@@ -160,6 +160,15 @@ let of_typecheck_error ?warning (error : Typecheck_error.t) =
           ; message = sprintf "The program's module %s is here" module_
           }
         ]
+    | In_implicit_argument { error; param; declared_at } ->
+      notes error
+      @ [ { Note.loc = declared_at
+          ; message =
+              sprintf
+                "The signature of the implicit parameter %s declares it here"
+                param
+          }
+        ]
     | In_type_splice { generated; error } ->
       notes error
       @ [ { Note.loc = Loc.none

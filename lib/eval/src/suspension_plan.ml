@@ -1108,6 +1108,7 @@ let create
   ~(arg : Typed.Pattern.t)
   ~body
   ~reached
+  ~instances
   ~unboxed_closure
   ~stamps
   ~level
@@ -1165,12 +1166,17 @@ let create
       })
   in
   let captures =
-    Captures.run_time_free_locals
-      ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents arg))
-      ~in_scope:(fun _ -> true)
-      body
-    @ reached
+    instances
+    @ List.filter
+        (Captures.run_time_free_locals
+           ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents arg))
+           ~in_scope:(fun _ -> true)
+           body
+         @ reached)
+        ~f:(fun ident ->
+          not (List.mem instances ident ~equal:Typed.Ident.equal))
   in
+  List.iter instances ~f:(Hash_set.add b.instances);
   let captured = Typed.Ident.Set.of_list captures in
   let live_in = liveness blocks in
   let order = binding_order blocks in

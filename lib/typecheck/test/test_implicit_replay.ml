@@ -59,7 +59,7 @@ let test _ =
   tag {Lift(I)} [1]
 |};
   [%expect
-    {| ERROR: The implicit module C of the signature is not defined by the module |}]
+    {| ERROR: The implicit module C of the signature is not defined by the module (of the argument to the implicit parameter E) |}]
 ;;
 
 let%expect_test "an explicit instance cannot recover a hidden richer signature" =
@@ -78,7 +78,7 @@ let tag {T : Rich} (_x : T.t) = T.tag
 let test = tag {M.I} 1
 |};
   [%expect
-    {| ERROR: The value extra of the signature is not defined by the module |}]
+    {| ERROR: The value extra of the signature is not defined by the module (of the argument to the implicit parameter T) |}]
 ;;
 
 let%expect_test "fallback introduction follows the functor body" =
@@ -160,9 +160,9 @@ let%expect_test "nested explicit applications check arguments before \
     tag {Lift(Lift(I))} [[1]]
     accepted
     tag {Lift(Ints(B))} [[1]]
-    ERROR: The type t does not match its declaration in the signature
+    ERROR: The type t does not match its declaration in the signature (of the argument to the implicit parameter E)
     tag {Ints(Lift(I))} [1]
-    ERROR: The type t does not match its declaration in the signature
+    ERROR: The type t does not match its declaration in the signature (of the argument to the implicit parameter E)
     tag {Lift(Ordinary(I))} [[1]]
     ERROR: Explicit implicit module argument `Lift(Ordinary(I))` for parameter `T` does not match its signature: expected an implicit functor
     tag {Lift(Lift(I)(I))} [[1]]
@@ -172,7 +172,7 @@ let%expect_test "nested explicit applications check arguments before \
     tag {Same(Lift(I))(Lift(I))} [[1]]
     accepted
     tag {Same(Lift(I))(Lift(B))} [[1]]
-    ERROR: The type t does not match its declaration in the signature
+    ERROR: The type t does not match its declaration in the signature (of the argument to the implicit parameter B)
     |}]
 ;;
 
@@ -185,9 +185,9 @@ let%expect_test "explicit applications through a local functor alias" =
     let implicit module F = Ints in tag {F(I)} [1]
     accepted
     let implicit module F = Ints in tag {F(B)} [1]
-    ERROR: The type t does not match its declaration in the signature
+    ERROR: The type t does not match its declaration in the signature (of the argument to the implicit parameter E)
     let implicit module A = B in tag {Ints(A)} [1]
-    ERROR: The type t does not match its declaration in the signature
+    ERROR: The type t does not match its declaration in the signature (of the argument to the implicit parameter E)
     |}]
 ;;
 

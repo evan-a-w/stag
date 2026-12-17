@@ -658,6 +658,12 @@ val iter_cons_ty
   -> f:(Canonical_name.t -> (unit, 'e) Result.t)
   -> (unit, 'e) Result.t
 
+(** As [iter_cons_ty], visiting the id of every [TFrame]. *)
+val iter_frames_ty
+  :  ty
+  -> f:(Frame_id.t -> (unit, 'e) Result.t)
+  -> (unit, 'e) Result.t
+
 (** Rewrites constructors in [ty], preserving sharing and cycles through
     [TVar]/[RVar] [Link]s and [TRecord]/[TVariant] nodes. Subgraphs that reach
     no constructor satisfying [needs_rewrite] are returned [phys_equal], as is

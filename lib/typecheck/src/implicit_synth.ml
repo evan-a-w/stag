@@ -436,7 +436,7 @@ let create_fallback
                            None, sprintf "what the frame holds (%d)" (i + 1), ty))
                         ~build:(fun ops ->
                           Coroutine_frame
-                            { layout = info.layout
+                            { layout = Frame_decl.stored_layout info
                             ; held = List.zip_exn held ops
                             }))))
            | _ -> `Refused "the coroutine's frame is not known here"

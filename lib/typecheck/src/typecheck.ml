@@ -101,13 +101,17 @@ let expr_node ~loc ?(made = Typed.Expr.Made.none) desc ty =
 ;;
 
 (* A hole of type [fn_ty], filled ([fill]) once the component being inferred
-   (the innermost) is: if it is filled before the seal can be matched, of values
-   of a component enclosing that one, [fill] defers again. *)
-let defer_instance t (program : Program_env.t) ~viewpoint ~loc
+   [into] (by default the innermost) is: if it is filled before the seal can be
+   matched, of values of a component enclosing that one, [fill] defers again. *)
+let defer_instance ?into t (program : Program_env.t) ~viewpoint ~loc
   : Implicit_synth.defer
   =
   fun ~fn_ty fill ->
-  match Program_env.innermost_open_check program with
+  match
+    match into with
+    | Some scc -> Some scc
+    | None -> Program_env.innermost_open_check program
+  with
   | None ->
     ignore
       (Program_env.report program (Implicit_synth.frame_not_ready ~loc)
@@ -1025,7 +1029,17 @@ and elaborate_implicit_params_into_scope
             ; loc = pmty.loc
             }
           in
-          let next_scope = Scope.add_local_module cur_scope pname.txt lm in
+          let next_scope =
+            { (Scope.add_local_module cur_scope pname.txt lm) with
+              instance_params =
+                cur_scope.instance_params
+                @ [ Instance_param.create
+                      ~name:pname.txt
+                      ~sig_:compiled
+                      ~argument:lm
+                  ]
+            }
+          in
           next_scope, isig :: rev_isigs, local_imp :: rev_imps)
   in
   let extended_scope =
@@ -1146,7 +1160,17 @@ and bind_specialised_implicits_into_scope
           ; loc = pmty.loc
           }
         in
-        let next_scope = Scope.add_local_module cur_scope pname.txt lm in
+        let next_scope =
+          { (Scope.add_local_module cur_scope pname.txt lm) with
+            instance_params =
+              cur_scope.instance_params
+              @ [ Instance_param.create
+                    ~name:pname.txt
+                    ~sig_:sig_for_resolve
+                    ~argument:lm
+                ]
+          }
+        in
         next_scope, local_imp :: rev_imps)
   in
   Scope.push_local_implicits cur_scope (List.rev rev_local_imps)
@@ -1155,34 +1179,36 @@ and bind_specialised_implicits_into_scope
    matched first if it has not been; one whose seal can't be matched yet (of the
    recursive component being inferred) is kept. *)
 and see_through_sealed_frames t (scope : Scope.t) ty =
-  let matched_new = ref false in
-  let (_ : Type.ty) =
-    Type.rewrite_frames
-      ty
-      ~id:(fun () -> Fresh.id t)
-      ~needs_rewrite:(fun frame ->
-        (match frame with
-         | Sealed _
-           when Option.is_none (Frames.find_sealed scope.program.frames frame)
-           ->
-           (match
-              Program_env.match_frame_seal
-                scope.program
-                ~viewpoint:scope.module_
-                frame
-            with
-            | `Ready ->
-              if Option.is_some (Frames.find_sealed scope.program.frames frame)
-              then matched_new := true
-            | `Not_ready -> ())
-         | Sealed _ | Literal _ -> ());
-        false)
-      ~rewrite_frame:(fun id args -> TFrame { id; args })
-  in
   let resolved =
     Frames.resolve_deep scope.program.frames ~id:(fun () -> Fresh.id t) ty
   in
-  if !matched_new then see_through_sealed_frames t scope resolved else resolved
+  if match_frame_seals scope resolved
+  then see_through_sealed_frames t scope resolved
+  else resolved
+
+(* Matches the seals of the sealed frames of [ty] not matched yet, where they
+   can be: whether any was. *)
+and match_frame_seals (scope : Scope.t) ty =
+  let frames = scope.program.frames in
+  let matched = ref false in
+  let (Ok () : (unit, Nothing.t) Result.t) =
+    Type.iter_frames_ty ty ~f:(fun frame ->
+      (match frame with
+       | Sealed _ when Option.is_none (Frames.find_sealed frames frame) ->
+         (match
+            Program_env.match_frame_seal
+              scope.program
+              ~viewpoint:scope.module_
+              frame
+          with
+          | `Ready ->
+            if Option.is_some (Frames.find_sealed frames frame)
+            then matched := true
+          | `Not_ready -> ())
+       | Sealed _ | Literal _ -> ());
+      Ok ())
+  in
+  !matched
 
 and wrap_implicit_sigs (isigs : Type.Implicit_sig.t list) (inner_ty : Type.ty) =
   List.fold_right isigs ~init:inner_ty ~f:(fun param body ->
@@ -1298,6 +1324,7 @@ and check_toplevel_in
           ; in_expect_test = false
           ; in_generic_implicit_body =
               Toplevel_binding.has_implicit_params toplevel
+          ; instance_params = []
           ; in_functor_specialization =
               toplevel.of_module_code
               && Module_scope.in_instance toplevel.module_
@@ -3606,6 +3633,7 @@ and let_type_k
       ; def_module = scope.module_
       ; def_functor_body_binding = scope.functor_body_binding
       ; def_functor_body_sites = scope.functor_body_sites
+      ; def_instance_params = scope.instance_params
       }
     in
     in_scope (fun () -> k_lif lif)
@@ -3925,16 +3953,30 @@ and resolve_explicit_implicit_arg
        in
        `Resolved (Implicit_resolve.Resolved.Static mpath))
 
-(* Whether [resolved] is of a frame whose code is still being inferred: of a
-   component being checked, or of the code [scope] is in and those it is within
-   (code outside toplevels, as an expect test's, is not on the stack). *)
-and holds_unfinished_frame
+(* The component being checked that finishes inferring a frame [resolved] is of,
+   if any: the one whose code (or code within it) has the frame. Code outside
+   toplevels (an expect test's, a splice's) has its frames as they are once
+   checked: [None]. *)
+and unfinished_frame_owner
   (scope : Scope.t)
   (resolved : Implicit_resolve.Resolved.t)
   =
+  (* Code within other code has its frames finished with that code's. *)
+  let rec finishing (scc : Scc_frame.t) =
+    match scc.kind with
+    | Code { within = Some within } -> finishing within
+    | Code { within = None } -> None
+    | Toplevel _ -> Some scc
+  in
   let add_frames acc scc =
-    List.fold (Scc_frame.frame_checks scc) ~init:acc ~f:(fun acc pending ->
-      Set.add acc (Frame_recursion.Pending.coroutine_id pending))
+    match finishing scc with
+    | None -> acc
+    | Some owner ->
+      List.fold (Scc_frame.frame_checks scc) ~init:acc ~f:(fun acc pending ->
+        Map.set
+          acc
+          ~key:(Frame_recursion.Pending.coroutine_id pending)
+          ~data:owner)
   in
   let rec add_code acc (scc : Scc_frame.t) =
     let acc = add_frames acc scc in
@@ -3945,22 +3987,27 @@ and holds_unfinished_frame
   let unfinished =
     Stack.fold
       scope.program.checking
-      ~init:(add_code Coroutine_id.Set.empty scope.scc)
+      ~init:(add_code Coroutine_id.Map.empty scope.scc)
       ~f:add_frames
   in
-  let rec go : Implicit_resolve.Resolved.t -> bool = function
-    | Static _ | Local _ -> false
-    | Apply_implicit { args; _ } -> List.exists args ~f:go
+  let rec go : Implicit_resolve.Resolved.t -> Scc_frame.t option = function
+    | Static _ | Local _ -> None
+    | Apply_implicit { args; _ } -> List.find_map args ~f:go
     | Synthesized { plan; target_ty; _ } ->
-      (match plan, Type.canonical_ty target_ty with
-       | Coroutine_frame _, TCoroutine { frame; _ } ->
-         (match Type.canonical_ty frame with
-          | TFrame { id = Literal id; _ } -> Set.mem unfinished id
-          | _ -> false)
-       | _ -> false)
-      || List.exists (Implicit_resolve.Resolved.synth_sub_resolved plan) ~f:go
+      let own =
+        match plan, Type.canonical_ty target_ty with
+        | Coroutine_frame _, TCoroutine { frame; _ } ->
+          (match Type.canonical_ty frame with
+           | TFrame { id = Literal id; _ } -> Map.find unfinished id
+           | _ -> None)
+        | _ -> None
+      in
+      (match own with
+       | Some _ -> own
+       | None ->
+         List.find_map (Implicit_resolve.Resolved.synth_sub_resolved plan) ~f:go)
   in
-  (not (Set.is_empty unfinished)) && go resolved
+  if Map.is_empty unfinished then None else go resolved
 
 (* An application of the implicit module [owner], of type and mode parameters
    [params]: each instantiated afresh, as what its arguments are determines. *)
@@ -4098,6 +4145,7 @@ and sealed_frame_instance t (scope : Scope.t) ~loc synth kind =
         ~def_local_implicits:[]
         ~def_row_args:Int.Map.empty
         ~def_local_implicit_funs:String.Map.empty
+        ~def_instance_params:[]
         ~functor_body_binding:""
         ~functor_body_sites:None
         ~implicit_params:template.implicit_params
@@ -4301,7 +4349,7 @@ and materialize_resolved_as_local
     in
     if (not (Implicit_resolve.Resolved.contains_local resolved))
        && (not (Implicit_resolve.Resolved.contains_open_row resolved))
-       && (not (holds_unfinished_frame scope resolved))
+       && Option.is_none (unfinished_frame_owner scope resolved)
        && Hashtbl.is_empty self_entries
     then (
       match
@@ -5183,6 +5231,7 @@ and specialize_inline_expr
   ~(def_local_implicits : Implicit_resolve.Local_implicit.t list list)
   ~(def_row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t)
   ~(def_local_implicit_funs : Scope.Local_implicit_fun.t String.Map.t)
+  ~(def_instance_params : Instance_param.t list)
   ~(functor_body_binding : string)
   ~(functor_body_sites : (Syntax.Expr.t -> int list option) option)
   ~(implicit_params : Syntax.Implicit_param.t list)
@@ -5278,6 +5327,7 @@ and specialize_inline_expr
                     def_row_args
                     (Row_argument.environment bound_row_scheme ~f:Fn.id)
               ; local_implicit_funs = def_local_implicit_funs
+              ; instance_params = def_instance_params
               ; annotation_vars =
                   Type_env.Annotation_vars.create
                     after_scope.program.type_env
@@ -5729,8 +5779,8 @@ and instantiate_and_defer_implicit
                  resolved_args
                  ~f:Implicit_resolve.Resolved.contains_open_row
           in
-          let holds_unfinished =
-            List.exists resolved_args ~f:(holds_unfinished_frame scope)
+          let unfinished_owner =
+            List.find_map resolved_args ~f:(unfinished_frame_owner scope)
           in
           let has_local =
             row_uses_local
@@ -5843,10 +5893,6 @@ and instantiate_and_defer_implicit
                       ~viewpoint
                       (open_at_caller ty)
                 in
-                (* Matched now, before the specialisation's code is checked: its
-                   coroutine literals that a sealed frame of the result stands
-                   for keep their frame types ([Frames.is_sealed_literal]). *)
-                ignore (open_at_caller call_ty : Type.ty);
                 let static_call () =
                   match
                     Implicit_specialize.specialize_toplevel_static
@@ -5883,7 +5929,7 @@ and instantiate_and_defer_implicit
                         | Ok (spec_ty, var_ref) ->
                           let upper = open_at_viewpoint call_ty in
                           ignore
-                            (Scope.subtypes
+                            (subtypes_specialisation
                                ?viewpoint
                                t
                                scope
@@ -5946,6 +5992,7 @@ and instantiate_and_defer_implicit
                       ~def_local_implicits:[]
                       ~def_row_args:Int.Map.empty
                       ~def_local_implicit_funs:String.Map.empty
+                      ~def_instance_params:[]
                       ~functor_body_binding
                       ~functor_body_sites
                       ~implicit_params:toplevel.implicit_params
@@ -5961,7 +6008,7 @@ and instantiate_and_defer_implicit
                   in
                   let upper = open_at_viewpoint call_ty in
                   ignore
-                    (Scope.subtypes
+                    (subtypes_specialisation
                        ?viewpoint
                        t
                        scope
@@ -5972,15 +6019,14 @@ and instantiate_and_defer_implicit
                   if List.is_empty seals
                   then spec_expr
                   else { spec_expr with ty = call_ty })
-                else if holds_unfinished
-                        && Option.is_some
-                             (Program_env.innermost_open_check scope.program)
+                else if Option.is_some unfinished_owner
                 then
                   (* An instance of a frame still being inferred: static once
                      its component finishes, when the hole is filled. Inline,
                      the instance would be a local of the caller, which a
                      coroutine in the body would capture. *)
                   defer_instance
+                    ?into:unfinished_owner
                     t
                     scope.program
                     ~viewpoint:scope.module_
@@ -6018,6 +6064,7 @@ and instantiate_and_defer_implicit
                            lif.def_local_implicit_funs
                            ~key:lif.name
                            ~data:lif)
+                    ~def_instance_params:lif.def_instance_params
                     ~functor_body_binding:lif.def_functor_body_binding
                     ~functor_body_sites:lif.def_functor_body_sites
                     ~implicit_params:lif.implicit_params
@@ -6029,7 +6076,7 @@ and instantiate_and_defer_implicit
                     ~resolved_args
                 in
                 ignore
-                  (Scope.subtypes
+                  (subtypes_specialisation
                      t
                      scope
                      ~lower:spec_expr.ty
@@ -6056,6 +6103,7 @@ and instantiate_and_defer_implicit
                     ~def_local_implicits:scope.local_implicits
                     ~def_row_args:scope.row_args
                     ~def_local_implicit_funs:scope.local_implicit_funs
+                    ~def_instance_params:scope.instance_params
                     ~functor_body_binding:scope.functor_body_binding
                     ~functor_body_sites:scope.functor_body_sites
                     ~implicit_params:iparams
@@ -6067,7 +6115,7 @@ and instantiate_and_defer_implicit
                     ~resolved_args
                 in
                 ignore
-                  (Scope.subtypes
+                  (subtypes_specialisation
                      t
                      scope
                      ~lower:spec_expr.ty
@@ -6385,6 +6433,7 @@ and check_local_implicit_let
       ; def_module = scope.module_
       ; def_functor_body_binding = scope.functor_body_binding
       ; def_functor_body_sites = scope.functor_body_sites
+      ; def_instance_params = scope.instance_params
       })
   in
   let body_check_scope =
@@ -7968,24 +8017,10 @@ and coroutine_type
   =
   let modes = Scope.modes scope in
   let mark = Program_env.mark scope.program in
-  (* A literal checked again (a specialisation of the code around it) makes
-     frames of its first check's literal if a sealed frame stands for that: the
-     call's type has the sealed frame, whose instances are of that literal's
-     layout ([Frames.record_copy] checks it is the same). *)
   let id, of_checked_literal =
-    match literal, (body : Source.Expr.t) with
-    | Some id, _ -> id, true
-    | None, Syntax syntax_body ->
-      (match Program_env.literal_of_body scope.program syntax_body with
-       | Some id when Frames.is_sealed_literal scope.program.frames id ->
-         id, true
-       | Some _ -> Fresh.coroutine_id t ~loc, false
-       | None ->
-         let id = Fresh.coroutine_id t ~loc in
-         Program_env.record_literal_body scope.program syntax_body id;
-         id, false)
-    | None, (Generated _ | Decoded _ | Within_viewpoint _) ->
-      Fresh.coroutine_id t ~loc, false
+    match literal with
+    | Some id -> id, true
+    | None -> Fresh.coroutine_id t ~loc, false
   in
   Option.iter
     arg_annot.ty
@@ -8033,7 +8068,7 @@ and coroutine_type
      where their types are, as what they resolve to may be captured (a local
      instance); the others are the enclosing definition's. *)
   let body_implicits = Pending_implicits.create () in
-  let pattern, body =
+  let pattern_body =
     Mode_rules.Coroutine.frame modes at ~loc (fun frame ->
       let inner =
         { (Scope.enter_closure t scope frame) with
@@ -8127,8 +8162,10 @@ and coroutine_type
       in
       ( pattern
       , Yielding_lets.check body ~report:(fun error ->
-          ignore (Scope.report scope error : Error_sink.Reported.t)) ))
+          ignore (Scope.report scope error : Error_sink.Reported.t))
+      , instance_uses t inner ~loc ))
   in
+  let pattern, body, instance_uses = pattern_body in
   settle_body_implicits scope body_implicits;
   let captures_of body =
     Captures.run_time_free_locals
@@ -8157,6 +8194,7 @@ and coroutine_type
       ~captures:body_captures
       ~reaches:(Hashtbl.find scope.program.polymorphic_reaches)
   in
+  let instances, instance_lets = instance_slots scope instance_uses in
   let plan =
     if Option.is_none (Program_env.reported_since scope.program ~since:mark)
     then
@@ -8166,6 +8204,7 @@ and coroutine_type
            ~arg:pattern
            ~body
            ~reached
+           ~instances
            ~unboxed_closure
            ~stamps:scope.program.stamps
            ~level:scope.level)
@@ -8175,13 +8214,17 @@ and coroutine_type
      is used, not the frame's. *)
   let frame_ty ident =
     if Suspension_plan.is_polymorphic ident
+       && not (List.mem instances ident ~equal:Typed.Ident.equal)
     then None
     else Option.map (Typed.Ident.find_info ident) ~f:(fun info -> info.ty)
   in
   let captured =
     match plan with
     | Some plan -> Suspension_plan.captures plan
-    | None -> body_captures @ reached
+    | None ->
+      instances
+      @ List.filter (body_captures @ reached) ~f:(fun ident ->
+        not (List.mem instances ident ~equal:Typed.Ident.equal))
   in
   let base_args =
     [ arg_ty; yield_ty; ret_ty ] @ List.filter_map captured ~f:frame_ty
@@ -8217,6 +8260,7 @@ and coroutine_type
          ; unboxed_closure
          ; body
          ; reached
+         ; instances
          })
       ty
   in
@@ -8233,7 +8277,158 @@ and coroutine_type
          ~extension
          ~arg:pattern
          ~body));
-  node
+  List.fold_right instance_lets ~init:node ~f:(fun (ident, value) in_ ->
+    expr_node
+      ~loc
+      (Let
+         { ident
+         ; args = []
+         ; annots = []
+         ; result_annot = None
+         ; mode = None
+         ; generalized = false
+         ; yielding = false
+         ; body = value
+         ; in_
+         })
+      in_.ty)
+
+(* [lower], the type of a specialisation of code to implicit arguments, is a
+   subtype of [upper], the code's type at the call. The frame of a coroutine
+   literal of the specialisation is of the code's own literal's type where
+   [upper] has that: the two are laid out alike ([Frame_decl.same_shape]), as
+   the literal's frame holds the arguments' values alike in every check
+   ([instance_uses]), and frames of both are resumed through the frame
+   ([Frames.mark_shared_type]). *)
+and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
+  let literals = Queue.create () in
+  let in_upper = Coroutine_id.Hash_set.create () in
+  let (Ok () : (unit, Nothing.t) Result.t) =
+    Type.iter_frames_ty upper ~f:(fun frame ->
+      (match frame with
+       | Literal id -> Hash_set.add in_upper id
+       | Sealed _ -> ());
+      Ok ())
+  in
+  let lower =
+    Type.rewrite_frames
+      lower
+      ~id:(fun () -> Fresh.id t)
+      ~needs_rewrite:(function
+        | Literal id -> not (Hash_set.mem in_upper id)
+        | Sealed _ -> false)
+      ~rewrite_frame:(fun id args ->
+        match id with
+        | Literal literal ->
+          let var = Scope.fresh_ty t scope in
+          Queue.enqueue literals (var, literal, args);
+          var
+        | Sealed _ -> TFrame { id; args })
+  in
+  let subtypes = Scope.subtypes ?viewpoint t scope ~lower ~upper ~loc in
+  Queue.iter literals ~f:(fun (var, literal, args) ->
+    let own = Type.TFrame { id = Literal literal; args } in
+    match Type.canonical_ty var with
+    | TFrame { id = Literal code; args = code_args }
+      when not (Coroutine_id.equal code literal) ->
+      let frames = scope.program.frames in
+      let share () =
+        match
+          Frames.find_literal frames code, Frames.find_literal frames literal
+        with
+        | Some code_decl, Some decl when Frame_decl.same_shape code_decl decl ->
+          Frames.mark_shared_type frames code;
+          Frames.mark_shared_type frames literal;
+          ignore
+            (Scope.subtypes
+               ?viewpoint
+               t
+               scope
+               ~lower:(TFrame { id = Literal code; args })
+               ~upper:var
+               ~loc
+             : bool)
+        | Some code_decl, Some decl ->
+          ignore
+            (Scope.report
+               scope
+               (Typecheck_error.create
+                  ~loc
+                  (Specialised_coroutine_layout
+                     { literal_loc = code.loc
+                     ; held_apart =
+                         List.dedup_and_sort
+                           ~compare:String.compare
+                           (code_decl.held_apart @ decl.held_apart)
+                     }))
+             : Error_sink.Reported.t)
+        | None, _ | _, None -> ()
+      in
+      (match
+         Frames.find_literal frames code, Frames.find_literal frames literal
+       with
+       | Some _, Some _ -> share ()
+       | None, _ | _, None -> Scope.add_pending_check scope share)
+    | _ ->
+      ignore
+        (Scope.subtypes ?viewpoint t scope ~lower:own ~upper:var ~loc : bool));
+  subtypes
+
+(* [Frame_decl.held_apart] of a literal that captures [captures]. *)
+and held_apart (scope : Scope.t) ~captures =
+  List.concat_map scope.instance_params ~f:(fun (param : Instance_param.t) ->
+    List.filter_map param.apart ~f:(fun path ->
+      match Local_module.find_value scope.program param.argument path with
+      | Some (Local { entry = { binder = Local ident; _ }; _ })
+        when List.mem captures ident ~equal:Typed.Ident.equal
+             && Suspension_plan.is_polymorphic ident ->
+        Some (String.concat ~sep:"." (param.name :: path))
+      | Some (Local _ | Package_slot _ | Toplevel _) | None -> None))
+
+(* A use, where a coroutine's body is checked, of each value of the implicit
+   arguments of the functions around it that its frame holds
+   ([Typed.Expr.Desc.Coroutine]'s [instances]), as its body's own uses are: a
+   local it captures, or what to bind outside it for it to capture. *)
+and instance_uses t (inner : Scope.t) ~loc =
+  List.concat_map inner.instance_params ~f:(fun (param : Instance_param.t) ->
+    List.filter_map param.members ~f:(fun path ->
+      let name = String.concat ~sep:"." (param.name :: path) in
+      match Local_module.find_value inner.program param.argument path with
+      | None -> None
+      | Some binding ->
+        (match
+           Pack_check.local_value_expr
+             (pack_callbacks ())
+             t
+             inner
+             ~at:(Mode_rules.Expected.fresh (Scope.modes inner))
+             ~loc
+             ~name
+             binding
+         with
+         | Ok expr -> Some (name, expr)
+         | Error error ->
+           ignore (Scope.report inner error : Error_sink.Reported.t);
+           None)))
+
+(* The locals a coroutine's frame holds for [instance_uses], and the [let]s
+   binding those that are not locals already, outermost first. *)
+and instance_slots (scope : Scope.t) uses =
+  List.fold_right
+    uses
+    ~init:([], [])
+    ~f:(fun (name, (expr : Typed.Expr.t)) (idents, lets) ->
+      match expr.desc with
+      | Var (Bound (Local ident), []) -> ident :: idents, lets
+      | _ ->
+        let ident =
+          Program_env.bind
+            scope.program
+            (Source.Binder.Name (Located.create ~loc:expr.loc name))
+            expr.ty
+            ~level:scope.level
+        in
+        ident :: idents, (ident, expr) :: lets)
 
 (* Settles the obligations of a coroutine's body whose types are known, before
    its frame is laid out; forwards the others to [scope]'s. *)
@@ -8287,10 +8482,10 @@ and record_frame_info (scope : Scope.t) plan ~frame_args ~copy ~loc =
                 (ident : Typed.Ident.t)]
       in
       let storage : Frame_decl.Held.Storage.t =
-        if Suspension_plan.is_polymorphic ident
-        then Static
-        else if Suspension_plan.is_instance plan ident
+        if Suspension_plan.is_instance plan ident
         then Instance
+        else if Suspension_plan.is_polymorphic ident
+        then Static
         else if (captured && captured_cell ident)
                 || Suspension_plan.is_shared_cell plan ident
         then Cell
@@ -8308,7 +8503,11 @@ and record_frame_info (scope : Scope.t) plan ~frame_args ~copy ~loc =
   in
   let id = Suspension_plan.coroutine_id plan in
   let decl =
-    { Frame_decl.args = frame_args; held = Queue.to_list held; layout }
+    { Frame_decl.args = frame_args
+    ; held = Queue.to_list held
+    ; layout
+    ; held_apart = held_apart scope ~captures
+    }
   in
   if not copy
   then Frames.record_literal scope.program.frames id decl

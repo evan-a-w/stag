@@ -2365,7 +2365,7 @@ let iter_scoped_paths_row row ~f =
   iter_scoped_paths ~f (stack_ Iter_start.Row row) [@nontail]
 ;;
 
-let iter_cons_ty ty ~f =
+let iter_nominals_ty ty ~con ~frame =
   let visited = stack_ { Visited.unremembered = 64; table = Null } in
   let rec iter_ty ty =
     match ty with
@@ -2375,7 +2375,7 @@ let iter_cons_ty ty ~f =
       else Ok ()
     | TVar _ -> Ok ()
     | TCon (cn, args) ->
-      (match f cn with
+      (match con cn with
        | Error _ as err -> err
        | Ok () -> iter_args args)
     | TArrow (ty1, ty2, _) ->
@@ -2385,7 +2385,10 @@ let iter_cons_ty ty ~f =
     | TTuple tys -> iter_tys tys
     | TCoroutine { arg; yield; ret; frame; modes = _ } ->
       iter_tys [ arg; yield; ret; frame ]
-    | TFrame { id = _; args } -> iter_tys args
+    | TFrame { id; args } ->
+      (match frame id with
+       | Error _ as err -> err
+       | Ok () -> iter_tys args)
     | TCode { inner; context; mode = _ } ->
       (match iter_ty inner with
        | Ok () -> iter_row context
@@ -2472,6 +2475,9 @@ let iter_cons_ty ty ~f =
   in
   iter_ty ty [@nontail]
 ;;
+
+let iter_cons_ty ty ~f = iter_nominals_ty ty ~con:f ~frame:(fun _ -> Ok ())
+let iter_frames_ty ty ~f = iter_nominals_ty ty ~con:(fun _ -> Ok ()) ~frame:f
 
 let has_weak_variable ty =
   let visited = stack_ { Visited.unremembered = 64; table = Null } in

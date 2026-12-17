@@ -29,18 +29,9 @@ type t =
   { args : Type.ty list
   ; held : Held.t list
   ; layout : Layout.t
+  ; held_apart : string list
   }
 [@@deriving sexp_of]
-
-let same_shape a b =
-  List.length a.args = List.length b.args
-  && List.equal
-       Held.Storage.equal
-       (List.map a.held ~f:(fun (held : Held.t) -> held.storage))
-       (List.map b.held ~f:(fun (held : Held.t) -> held.storage))
-  && List.equal Int.equal a.layout.captures b.layout.captures
-  && List.equal (List.equal Int.equal) a.layout.live b.layout.live
-;;
 
 module Case = struct
   type t =
@@ -71,6 +62,32 @@ let cases { held; layout = { captures; live }; _ } =
    :: List.mapi live ~f:(fun i live ->
      Case.Suspended i, stored (captures @ live)))
   @ [ Done, stored captures; Running, [] ]
+;;
+
+let stored_layout { held; layout = { captures; live }; _ } =
+  let held = Array.of_list held in
+  let stored =
+    List.filter ~f:(fun index ->
+      match held.(index).storage with
+      | Value | Cell | Instance -> true
+      | Static -> false)
+  in
+  { Layout.captures = stored captures; live = List.map live ~f:stored }
+;;
+
+(* What a frame of each case holds, by storage: [Static] values are not in it. *)
+let stored t =
+  let held = Array.of_list t.held in
+  List.map (cases t) ~f:(fun (case, indices) ->
+    case, List.map indices ~f:(fun index -> held.(index).storage))
+;;
+
+let same_shape a b =
+  List.length a.args = List.length b.args
+  && List.equal
+       (Tuple2.equal ~eq1:Case.equal ~eq2:(List.equal Held.Storage.equal))
+       (stored a)
+       (stored b)
 ;;
 
 module Resume = struct

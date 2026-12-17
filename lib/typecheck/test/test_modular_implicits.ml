@@ -1729,7 +1729,7 @@ let bad_local_struct_implicit_fun =
     {|
     ERROR: This expression has type int but an expression was expected of type bool
     ERROR: This expression has type int but an expression was expected of type bool
-    ERROR: The value show of the signature is not defined by the module
+    ERROR: The value show of the signature is not defined by the module (of the argument to the implicit parameter E)
     ERROR: Implicit function declarations is not supported inside a local module
     |}]
 ;;

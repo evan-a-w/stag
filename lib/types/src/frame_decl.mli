@@ -18,9 +18,10 @@ module Held : sig
       (** A polymorphic local, which each use instantiates anew: the frame holds
           nothing of it. *)
       | Instance
-      (** The [Coroutine] instance a [yield_from] of a user coroutine resumes it
-          through ([Suspension_plan.is_instance]): held by reference, as what
-          the frame's copies share and none frees. *)
+      (** Held by reference, as what the frame's copies share and none frees
+          ([Suspension_plan.is_instance]): a value of an implicit argument of
+          the code around the literal, or the [Coroutine] instance a
+          [yield_from] of a user coroutine resumes it through. *)
     [@@deriving sexp_of, compare, equal]
   end
 
@@ -47,13 +48,23 @@ type t =
       [held] is in them, so matching them to an instance's gives its held types. *)
   ; held : Held.t list
   ; layout : Layout.t
+  ; held_apart : string list
+  (** The values of implicit arguments with type variables of their own (named
+      as the code refers to them) that the literal refers to, so holds what they
+      refer to: other checks of its code (to other arguments) may hold
+      otherwise. *)
   }
 [@@deriving sexp_of]
 
-(** Whether [a] and [b] hold the same, as copies of one literal: as many
-    arguments, the same storage for each held value, and the same layout. The
-    types they hold are then the same at the same arguments, as every variable
-    of them is among the arguments. *)
+(** [t]'s layout without its [Static] values, which are not in the frame: what a
+    [Copy] or [Free] of the frame goes through, alike for every literal laid out
+    alike ([same_shape]). *)
+val stored_layout : t -> Layout.t
+
+(** Whether frames of [a] and [b] are laid out alike: as many arguments, and in
+    each case the same storage for each value in the frame ([Static] ones are
+    not). The types they hold are then the same at the same arguments, as every
+    variable of them is among the arguments. *)
 val same_shape : t -> t -> bool
 
 (** The cases of the frame's union, in order: [Start] holds the captures, the

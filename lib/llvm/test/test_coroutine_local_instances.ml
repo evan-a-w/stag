@@ -32,5 +32,5 @@ let _ =
   report r
 |}
     );
-  [%expect {| |}]
+  [%expect {| 11, copies, 1 |}]
 ;;

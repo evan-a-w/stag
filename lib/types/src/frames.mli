@@ -39,10 +39,17 @@ val find_literal : t -> Coroutine_id.t -> Frame_decl.t option
     the same arguments may run differently. *)
 val mark_site_dependent : t -> Coroutine_id.t -> unit
 
+(** Records that frames of the literal [id] may be of another literal's type, or
+    of a type other literals' frames are of (a specialisation's literal of the
+    code it specialises): such a frame is resumed through the frame, which runs
+    the code of the literal that made it. *)
+val mark_shared_type : t -> Coroutine_id.t -> unit
+
 (** Whether every frame of the literal [id] at the same arguments runs the same
     code, so that a resume knowing its frame's type can call its resume
     function: [id] is not site dependent, and has no copy (a copy's spliced code
-    may differ). Once false, it stays false. *)
+    may differ), and frames of it share no type ([mark_shared_type]). Once
+    false, it stays false. *)
 val resumes_by_type : t -> Coroutine_id.t -> bool
 
 module Sealed : sig
@@ -68,11 +75,6 @@ end
 val record_sealed : t -> Frame_id.t -> Sealed.t -> unit
 
 val find_sealed : t -> Frame_id.t -> Sealed.t option
-
-(** Whether a sealed frame stands for the frame of the literal [id]: each check
-    of its code (a specialisation) makes a frame of [id] itself, laid out as
-    recorded ([record_copy]). *)
-val is_sealed_literal : t -> Coroutine_id.t -> bool
 
 (** Every sealed frame recorded, in no particular order. *)
 val sealed : t -> (Frame_id.t * Sealed.t) list

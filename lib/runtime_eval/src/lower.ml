@@ -5151,6 +5151,7 @@ and coroutine_plan
   ~arg
   ~body
   ~reached
+  ~instances
   ~unboxed_closure
   ~level
   =
@@ -5164,6 +5165,7 @@ and coroutine_plan
         ~arg
         ~body
         ~reached
+        ~instances
         ~unboxed_closure
         ~stamps:t.stamps
         ~level
@@ -5229,6 +5231,7 @@ and lower_coroutine
   ~arg
   ~body
   ~reached
+  ~instances
   ~unboxed_closure
   =
   let plan =
@@ -5239,6 +5242,7 @@ and lower_coroutine
       ~arg
       ~body
       ~reached
+      ~instances
       ~unboxed_closure
       ~level:ctx.level
   in
@@ -5376,7 +5380,8 @@ and lower_coroutine_frame
   let resume_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
   let%bind () =
     match
-      List.zip (decl.layout.captures :: decl.layout.live) (captures :: live)
+      let stored = Frame_decl.stored_layout decl in
+      List.zip (stored.captures :: stored.live) (captures :: live)
     with
     | Unequal_lengths ->
       Or_error.error_s
@@ -5632,7 +5637,8 @@ and resume_by_type t (ctx : Frame_ctx.t) coroutine_ty =
        | None ->
          let%bind plan =
            match literal.expr.desc with
-           | Coroutine { id; arg; body; reached; unboxed_closure; _ } ->
+           | Coroutine { id; arg; body; reached; instances; unboxed_closure; _ }
+             ->
              Ok
                (coroutine_plan
                   t
@@ -5641,6 +5647,7 @@ and resume_by_type t (ctx : Frame_ctx.t) coroutine_ty =
                   ~arg
                   ~body
                   ~reached
+                  ~instances
                   ~unboxed_closure
                   ~level:literal.level)
            | _ ->
@@ -7595,8 +7602,18 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Expect expected -> Ok (Compiled.Expr.Expect expected)
   | External { symbol; signature; at_compile_time } ->
     Ok (Compiled.Expr.External_val { symbol; signature; at_compile_time })
-  | Coroutine { id; arg; body; unboxed_closure; reached; _ } ->
-    lower_coroutine t ctx env expr ~id ~arg ~body ~reached ~unboxed_closure
+  | Coroutine { id; arg; body; unboxed_closure; reached; instances; _ } ->
+    lower_coroutine
+      t
+      ctx
+      env
+      expr
+      ~id
+      ~arg
+      ~body
+      ~reached
+      ~instances
+      ~unboxed_closure
   | Coroutine_frame { op; frame; captures; live } ->
     lower_coroutine_frame t ctx env expr ~op ~frame ~captures ~live
   | Yield _ | Yield_from _ ->
