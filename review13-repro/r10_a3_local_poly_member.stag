@@ -1,0 +1,26 @@
+module type P = sig
+  type t
+  val wrap : 'b -> t
+  val get : t -> int
+end
+
+let go {K : P} (_ : unit) =
+  fun (_ : unit) => (yield 0; K.get (K.wrap ()))
+
+let f (k : int) =
+  let implicit module L : P with type t = int = struct
+    type t = int
+    let wrap (_ : 'b) = k
+    let get (x : t) = x
+  end in
+  let mut a = go {L} () in
+  let _ = resume (&a) () in
+  match resume (&a) () with Return v -> v | Yield n -> n
+
+module Glob = struct
+  type t = int
+  let wrap (_ : 'b) = 9
+  let get (x : t) = x
+end
+
+let _ = print_int (f 3); print_int (let mut a = go {Glob} () in let _ = resume (&a) () in match resume (&a) () with Return v -> v | Yield n -> n); print_endline ""

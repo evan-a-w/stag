@@ -1,0 +1,6 @@
+run.sh FILE.stag  -> interpreter, LLVM, JS (built from /tmp/review10-stag @ de6f7fef)
+Old binaries for comparison: /tmp/review-prereqs (5b454d7e), /tmp/review10-preg3 (2a853086, before G3)
+F1 a7_copy_abstract_sealed, a5_unused_param_copy, a6_unused_param_nocopy: sealed coroutine in {C : S} fn rejected "not as general"
+F2 a9_abstract_nosig_nocopy, a1_live_abstract, a1b_live_abstract_nosig: accepted, then "Lower: cannot compute layout (Abstract_type #selfN.t)" (interp+LLVM); JS runs
+F3 order_a vs order_b: G3 makes the callee's specialisation re-resolve implicits under caller's view -> ambiguity
+prev_*: previous reviewer's repros, all consistent on 3 backends

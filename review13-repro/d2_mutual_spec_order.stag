@@ -1,0 +1,22 @@
+module type Show = sig
+  type t
+  val show : t -> string
+end
+implicit module Any_show ['a] : Show with type t = 'a = struct
+  type t = 'a
+  let show (_ : t) = "any"
+end
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : t) = String.append "int " (Int.to_string x)
+end
+module IC = struct
+  type t = int
+  let free (_ : t @ local) = ()
+  let copy (x : t) = x
+end
+let g (n : int) : string = match Int.equal n 0 with | true -> "" | false -> f {IC} n 3
+let f {C : Copy} (n : int) (x : C.t) : string =
+  let show {S : Show with type t = 'b} (y : 'b) = S.show y in
+  String.append (show x) (g (Int.sub n 1))
+let _ = print_endline (f {IC} 2 2)

@@ -1,0 +1,20 @@
+module M : sig
+  val hold : {C : Copy with type t = 'a} -> 'a -> (unit =[int]=> 'a)[_ : Copy]
+end = struct
+  let hold {C : Copy with type t = 'a} (x : 'a) : (unit =[int]=> 'a)[_] =
+    fun (_ : unit) => (yield 0; copy x)
+end
+
+let f (k : int) =
+  let implicit module L : Copy with type t = int = struct
+    type t = int
+    let free (_ : t @ local) = ()
+    let copy (x : t) = Int.add x k
+  end in
+  let mut a = M.hold 1 in
+  let _ = resume (&a) () in
+  let r = match resume (&a) () with Return v -> v | Yield n -> n in
+  free a;
+  r
+
+let _ = print_endline (Int.to_string (f 5))

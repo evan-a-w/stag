@@ -1,0 +1,29 @@
+module type Mk = sig
+  type t
+  val make : int -> t
+  val get : t -> int
+end
+
+module Big = struct
+  type t = { a : int; b : int; c : int; d : int; e : int }
+  let make (x : int) = { a = x; b = 2; c = 3; d = 4; e = 5 }
+  let get (x : t) = Int.add x.a (Int.add x.b (Int.add x.c (Int.add x.d x.e)))
+end
+
+module Small = struct
+  type t = int
+  let make (x : int) = x
+  let get (x : t) = x
+end
+
+let go {K : Mk} (_ : unit) =
+  fun (_ : unit) => (let y = K.make 1 in yield 0; K.get y)
+
+let _ =
+  let mut a = go {Big} () in
+  let mut b = go {Small} () in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])

@@ -1,0 +1,5 @@
+let%expect_test "unfinished frame in an expect test" =
+  let co = fun (_ : unit) => (yield 1; 2) in
+  print_int (P.Drv.run co);
+  free co;
+  [%expect {| 2 |}]

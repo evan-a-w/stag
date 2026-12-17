@@ -1,0 +1,2 @@
+let hold {C : Copy with type t = 'a} (x : 'a) : (unit =[int]=> 'a)[_] =
+  fun (_ : unit) => (yield 0; copy x)

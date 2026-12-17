@@ -1,0 +1,6 @@
+run.sh FILE.stag -> interp, LLVM, JS (binary from /tmp/review13-stag @ 5c458cd5)
+e2_inside_call   : REGRESSION (accepted at de6f7fef): valid call f {CT} inside sealed M rejected (argument_view misses M.t)
+c1_goto_loop     : `stag run -fuel 1000000 -time-limit none` hangs (Runtime_eval Machine/Goto loop consumes no fuel)
+f1_masked_error  : real result-type mismatch reported as Sealed_frame_holds_instance_type
+b1_param_abstract: parameterised abstract K.t['a] held in frame -> rejected with misleading "local instance" message
+b2,b3,b4,d1,d2,r10_*: consistent on all three backends

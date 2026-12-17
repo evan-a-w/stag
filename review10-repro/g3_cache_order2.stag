@@ -1,0 +1,22 @@
+module G = struct
+  let f {C : Copy} (x : C.t) : C.t * C.t = (C.copy x, x)
+end
+
+module M : sig
+  type t
+  implicit module CT : Copy with type t = t
+  val mk : int -> t
+  val get : t -> int
+end = struct
+  type t = int
+  implicit module CT : Copy with type t = int = struct
+    type t = int
+    let free (_ : t @ local) = ()
+    let copy (x : t) = Int.add x 1
+  end
+  let mk (x : int) = x
+  let get (x : t) = x
+  let _ = match G.f {CT} 3 with (a, b) -> print_int (Int.add a b)
+end
+
+let _ = match G.f {M.CT} (M.mk 1) with (a, b) -> print_int (Int.add (M.get a) (M.get b)); print_endline ""

@@ -1,0 +1,14 @@
+let f {C : Copy} (x : C.t) : C.t = C.copy x
+module M : sig
+  type t
+  val inner : unit -> int
+end = struct
+  type t = int
+  implicit module CT : Copy with type t = int = struct
+    type t = int
+    let free (_ : t @ local) = ()
+    let copy (x : t) = x
+  end
+  let inner (_ : unit) = f {CT} 1
+end
+let _ = print_int (M.inner ())

@@ -1,0 +1,7 @@
+let%expect_test "cross-unit sealed implicit result" =
+  let mut a = P.M.hold 3 in
+  let _ = resume (&a) () in
+  let r = match resume (&a) () with Return v -> v | Yield n -> n in
+  free a;
+  print_int r;
+  [%expect {| 3 |}]

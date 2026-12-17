@@ -1,0 +1,24 @@
+let run2 {C : Copy with type t = (unit =[int]=> int)['k]} (c : C.t) (y : 'b) : int * 'b =
+  let mut co = C.copy c in
+  let _ = resume (&co) () in
+  let r = match resume (&co) () with Return v -> v | Yield n -> n in
+  free co;
+  (r, y)
+
+let f (x : 'a) : int * 'a =
+  let co = fun (_ : unit) => (yield 0; 5) in
+  let r = run2 co x in
+  free co;
+  r
+
+let g (x : 'a) =
+  let co = fun (_ : unit) => (yield 0; 6) in
+  let r = run2 co x in
+  free co;
+  r
+
+let _ =
+  (match f "s" with (n, s) -> print_endline (Core.String.concat " " [Int.to_string n; s]));
+  (match f 3 with (n, m) -> print_endline (Int.to_string (Int.add n m)));
+  (match g "t" with (n, s) -> print_endline (Core.String.concat " " [Int.to_string n; s]));
+  (match g 4 with (n, m) -> print_endline (Int.to_string (Int.add n m)))

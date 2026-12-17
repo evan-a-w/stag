@@ -1,0 +1,35 @@
+module M : sig
+  val hold : {C : Copy with type t = 'a} -> 'a -> (unit =[int]=> 'a)[_ : Copy]
+end = struct
+  let hold {C : Copy with type t = 'a} (x : 'a) : (unit =[int]=> 'a)[_] =
+    fun (_ : unit) => (yield 0; copy x)
+end
+
+module C1 = struct
+  type t = int
+  let free (_ : t @ local) = ()
+  let copy (x : t) = Int.add x 100
+end
+
+module C2 = struct
+  type t = int
+  let free (_ : t @ local) = ()
+  let copy (x : t) = Int.add x 200
+end
+
+let first (_ : unit) =
+  let mut a = M.hold {C1} 1 in
+  let _ = resume (&a) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  free a;
+  ra
+
+let second (_ : unit) =
+  let mut b = M.hold {C2} 1 in
+  let _ = resume (&b) () in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+  free b;
+  rb
+
+let _ =
+  print_endline (Core.String.concat ", " [Int.to_string (first ()); Int.to_string (second ())])

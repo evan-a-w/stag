@@ -1,0 +1,34 @@
+module type Mk = sig
+  type t
+  val make : 'b -> t
+  val get : 'b -> t -> int
+end
+
+module Big = struct
+  type t = { a : int; b : int; c : int; d : int; e : int }
+  let make (_ : 'b) = { a = 1; b = 2; c = 3; d = 4; e = 5 }
+  let get (_ : 'b) (x : t) = Int.add x.a (Int.add x.b (Int.add x.c (Int.add x.d x.e)))
+end
+
+module Small = struct
+  type t = int
+  let make (_ : 'b) = 7
+  let get (_ : 'b) (x : t) = x
+end
+
+let go {K : Mk} {L : Mk} (_ : unit) =
+  fun (_ : unit) => (let y = K.make () in let z = L.make () in yield 0; Int.add (K.get () y) (L.get () z))
+
+let outer {J : Mk} (_ : unit) = go {J} {Small} ()
+
+let _ =
+  let mut a = outer {Big} () in
+  let mut b = outer {Small} () in
+  let mut c = go {Small} {Big} () in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let _ = resume (&c) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+  let rc = match resume (&c) () with Return v -> v | Yield n -> n in
+  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb; Int.to_string rc])

@@ -1,0 +1,6 @@
+let run {C : Copy with type t = (unit =[int]=> int)['k]} (c : C.t) : int =
+  let mut co = C.copy c in
+  let _ = resume (&co) () in
+  let r = match resume (&co) () with Return v -> v | Yield n -> n in
+  free co;
+  r

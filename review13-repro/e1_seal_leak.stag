@@ -1,0 +1,25 @@
+module type Show = sig
+  type t
+  val show : t -> string
+end
+let f {C : Copy} (x : C.t) : C.t = C.copy x
+module M : sig
+  type t
+  implicit module CT : Copy with type t = t
+  val mk : int -> t
+  val inner : unit -> int
+  val get : t -> int
+end = struct
+  type t = int
+  implicit module CT : Copy with type t = int = struct
+    type t = int
+    let free (_ : t @ local) = ()
+    let copy (x : t) = x
+  end
+  let mk (x : int) = x
+  let get (x : t) = x
+  let inner (_ : unit) = f {CT} (mk 1)
+end
+let _ = print_int (M.inner ()); print_int (M.get (f {M.CT} (M.mk 2)))
+let bad : int = f {M.CT} (M.mk 3)
+let _ = print_int bad

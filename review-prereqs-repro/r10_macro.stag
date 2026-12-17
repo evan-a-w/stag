@@ -1,0 +1,19 @@
+let ident (e : Stag.Expr.t) : Stag.Expr.t = e
+
+module M : sig
+  val hold : {C : Copy with type t = 'a} -> 'a -> (unit =[int]=> 'a)[_ : Copy]
+end = struct
+  let hold {C : Copy with type t = 'a} (x : 'a) : (unit =[int]=> 'a)[_] =
+    let%apply.ident co = fun (_ : unit) => (yield 0; copy x) in
+    co
+end
+
+let _ =
+  let mut a = M.hold 3 in
+  let mut b = M.hold "s" in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield _ -> "y" in
+  free a; free b;
+  print_endline (Core.String.concat ", " [Int.to_string ra; rb])

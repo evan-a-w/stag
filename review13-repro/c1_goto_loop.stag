@@ -1,0 +1,19 @@
+let mk (n : int) : (unit =[int]=> int)[_] =
+  fun (_ : unit) =>
+    let loop (i : int) : int =
+      match Int.equal i 0 with
+      | true -> loop 0
+      | false -> (yield i; loop (Int.sub i 1))
+    in
+    loop n
+
+let _ =
+  let mut c = mk 2 in
+  let show _ =
+    match resume (&c) () with
+    | Yield v -> print_endline (String.append "yield " (Int.to_string v))
+    | Return v -> print_endline (String.append "return " (Int.to_string v))
+  in
+  show ();
+  show ();
+  show ()

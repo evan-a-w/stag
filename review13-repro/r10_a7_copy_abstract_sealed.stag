@@ -1,0 +1,12 @@
+module IC = struct type t = int let free (_ : t @ local) = () let copy (x : t) = x end
+module M : sig
+  val go : {C : Copy} -> int -> (unit =[int]=> int)[_]
+end = struct
+  let go {C : Copy} (n : int) : (unit =[int]=> int)[_] =
+    fun (_ : unit) => (yield n; Int.add n 1)
+end
+
+let _ =
+  let mut a = M.go {IC} 3 in
+  let _ = resume (&a) () in
+  match resume (&a) () with Return v -> print_int v | Yield _ -> ()

@@ -1,0 +1,38 @@
+module type P = sig
+  type t
+  val wrap : 'b -> t
+  val get : t -> int
+end
+
+type counted = { id : int }
+implicit module Counted : Copy with type t = counted = struct
+  type t = counted
+  let free (x : t @ local) = print_endline (String.append "free " (Int.to_string x.id))
+  let copy (x : t) = print_endline (String.append "copy " (Int.to_string x.id)); { id = Int.add x.id 10 }
+end
+
+module M : sig
+  val go : {K : P} -> counted -> (unit =[int]=> int)[_ : Copy]
+end = struct
+  let go {K : P} (c : counted) : (unit =[int]=> int)[_] =
+    fun (_ : unit) => (let d = copy c in yield (K.get (K.wrap ())); Int.add d.id c.id)
+end
+
+module Glob = struct
+  type t = int
+  let wrap (_ : 'b) = 9
+  let get (x : t) = x
+end
+
+let show (s : step[int, int]) =
+  match s with
+  | Yield n -> print_endline (String.append "yield " (Int.to_string n))
+  | Return n -> print_endline (String.append "return " (Int.to_string n))
+
+let _ =
+  let mut a = M.go {Glob} { id = 1 } in
+  show (resume (&a) ());
+  let mut b = copy a in
+  show (resume (&b) ());
+  show (resume (&a) ());
+  free a; free b

@@ -1,0 +1,10 @@
+module IC = struct type t = int let free (_ : t @ local) = () let copy (x : t) = Int.add x 100 end
+let go {C : Copy} (x : C.t) (n : int) =
+  fun (_ : unit) => (yield n; let y = C.copy x in Int.add n 1)
+let _ =
+  let mut a = go {IC} 1 3 in
+  let _ = resume (&a) () in
+  let mut b = copy a in
+  (match resume (&a) () with Return v -> print_int v | Yield _ -> ());
+  (match resume (&b) () with Return v -> print_int v | Yield _ -> ());
+  free a; free b; print_endline ""

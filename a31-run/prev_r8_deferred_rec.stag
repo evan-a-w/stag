@@ -1,0 +1,29 @@
+let run {C : Copy with type t = (unit =[int]=> int)['k]} (c : C.t) : int =
+  let mut co = C.copy c in
+  let _ = resume (&co) () in
+  let r = match resume (&co) () with Return v -> v | Yield n -> n in
+  free co;
+  r
+
+let f (n : int) : int =
+  match Int.equal n 0 with
+  | true -> 0
+  | false ->
+    let co = fun (_ : unit) => (yield n; Int.add (g (Int.sub n 1)) n) in
+    let r = run co in
+    free co;
+    r
+let g (n : int) : int =
+  let co = fun (_ : unit) => (yield n; f n) in
+  let r = run co in
+  free co;
+  r
+
+let outer (n : int) =
+  let co = fun (_ : unit) => (yield 0; n) in
+  let inner (_ : unit) = run co in
+  let r = inner () in
+  free co;
+  r
+
+let _ = print_endline (Int.to_string (f 4)); print_endline (Int.to_string (outer 7))

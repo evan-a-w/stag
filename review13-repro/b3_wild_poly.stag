@@ -1,0 +1,20 @@
+let mk (n : int) : (unit =[int]=> int)[_] =
+  fun (_ : unit) =>
+    let x = n in
+    yield x;
+    let _ = None in
+    let _ = [] in
+    let _ = fun y -> y in
+    yield (Int.add x 1);
+    x
+
+let _ =
+  let mut c = mk 5 in
+  let show _ =
+    match resume (&c) () with
+    | Yield v -> print_endline (String.append "yield " (Int.to_string v))
+    | Return v -> print_endline (String.append "return " (Int.to_string v))
+  in
+  show ();
+  show ();
+  show ()

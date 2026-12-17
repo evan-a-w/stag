@@ -1,0 +1,43 @@
+module Tracked = struct
+  type t = {id : int; frees : ptr[int]}
+  implicit module Copy : Copy with type t = t = struct
+    type nonrec t = t
+    let free (t : t @ local) = t.frees.* <- Int.add t.frees.* 1
+    let copy (t : t) = {id = Int.add t.id 1; frees = Ptr.make 0}
+  end
+end
+
+module M : sig
+  val hold : {C : Copy with type t = 'a} -> 'a -> (unit =[int]=> 'a)[_ : Free]
+  val hold2 : {C : Copy with type t = 'a} -> 'a -> (unit =[int]=> 'a)[_ : Copy]
+end = struct
+  let hold {C : Copy with type t = 'a} (x : 'a) : (unit =[int]=> 'a)[_] =
+    let dup (y : 'a) = copy y in
+    fun (_ : unit) => (yield 0; dup x)
+  let hold2 {C : Copy with type t = 'a} (x : 'a) : (unit =[int]=> 'a)[_] =
+    let y = C.copy x in
+    fun (_ : unit) => (yield 0; copy y)
+end
+
+let report (t : Tracked.t) (what : string) =
+  print_endline (Core.String.concat "" [what; ": id "; Int.to_string t.id; " frees "; Int.to_string t.frees.*])
+
+let _ =
+  let t = {Tracked.id = 1; frees = Ptr.make 0} in
+  let mut h = M.hold (copy t) in
+  let _ = resume (&h) () in
+  let hr = match resume (&h) () with Return v -> v | Yield _ -> copy t in
+  free h;
+  report hr "hold returned";
+  free hr;
+  let mut a = M.hold2 t in
+  let mut b = copy a in
+  let _ = resume (&a) () in
+  let r = match resume (&a) () with Return v -> v | Yield _ -> copy t in
+  let _ = resume (&b) () in
+  free a;
+  report t "after free a";
+  free b;
+  report t "after free b";
+  report r "returned";
+  free r

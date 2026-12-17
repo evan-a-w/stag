@@ -1,0 +1,22 @@
+module type K = sig
+  val k : int
+end
+
+module F (X : K) : sig
+  val g : unit -> (unit =[int]=> int)[_ : Copy]
+end = struct
+  let g (_ : unit) : (unit =[int]=> int)[_] = fun (_ : unit) => (yield X.k; Int.add X.k 10)
+end
+
+module A = F (struct let k = 1 end)
+module B = F (struct let k = 2 end)
+
+let _ =
+  let mut a = A.g () in
+  let mut b = B.g () in
+  let ya = match resume (&a) () with Yield n -> n | Return n -> n in
+  let yb = match resume (&b) () with Yield n -> n | Return n -> n in
+  let ra = match resume (&a) () with Yield n -> n | Return n -> n in
+  let rb = match resume (&b) () with Yield n -> n | Return n -> n in
+  free a; free b;
+  print_endline (Core.String.concat ", " [Int.to_string ya; Int.to_string ra; Int.to_string yb; Int.to_string rb])
