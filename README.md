@@ -102,7 +102,9 @@ The field `(runtime_codegen)` lets the target's compiled binary (`test
 The field `(compiled_only)` runs the target's tests only compiled: `test`
 (and `test -differential`) typechecks the target but skips running its tests,
 saying so, and `test -compiled` runs them. It suits tests too slow to
-interpret.
+interpret. It concerns only how `test` runs expect tests: `compile
+--target=js` compiles executables, whose expect tests never run, so the field
+changes nothing there.
 
 ```
 stag-build build [-explain]  # typecheck every stanza

@@ -310,6 +310,7 @@ module Intrinsic_emit = struct
     | Box_make, [ a ] -> call "$box" [ a ]
     | Assume_global, [ a ] | Opaque_identity, [ a ] -> [], a
     | Array_length, [ a ] -> call "$arrLen" [ a ]
+    | Array_capacity, [ a ] -> call "$arrCap" [ a ]
     | Array_get, [ a; b ] -> call "$arrGet" [ a; b ]
     | Array_set, [ a; b; c ] -> call "$arrSet" [ a; b; c ]
     | Array_make, [ a; b ] -> call "$arrMake" [ a; b ]
@@ -2244,6 +2245,38 @@ and emit_closure_expr
     List.fold rest_rev ~init:inner ~f:(fun acc p ->
       Expr.Arrow { params = [ p ]; body = Arrow_body.Expr acc })
 
+(* Which values of a frame of the literal [id] are in it, if some are not (are
+   [Static]): the [Copy] and [Free] instances of a frame are of its stored ones,
+   in order. Kept on the literal's step function, which every frame of it refers
+   to. *)
+and stored_mask (env : Env.t) id : Expr.t option Or_error.t =
+  match Frames.find_literal (Runtime_types.frames env.runtime_types) id with
+  | None ->
+    Or_error.error_s
+      [%message "A coroutine's literal is unknown" (id : Coroutine_id.t)]
+  | Some (decl : Frame_decl.t) ->
+    let held = Array.of_list decl.held in
+    let is_stored index =
+      match held.(index).storage with
+      | Value | Cell | Instance -> true
+      | Static -> false
+    in
+    let all_stored =
+      List.for_all decl.layout.captures ~f:is_stored
+      && List.for_all decl.layout.live ~f:(List.for_all ~f:is_stored)
+    in
+    let mask indices =
+      Expr.Array
+        (List.map indices ~f:(fun index -> Expr.Bool (is_stored index)))
+    in
+    Ok
+      (Option.some_if
+         (not all_stored)
+         (Expr.Object
+            [ "cap", mask decl.layout.captures
+            ; "live", Expr.Array (List.map decl.layout.live ~f:mask)
+            ]))
+
 and compile_coroutine_plan
   (env : Env.t)
   ~capture_is_cell
@@ -2287,7 +2320,7 @@ and compile_coroutine_plan
             vr)
     }
   in
-  let%map fn_stmt =
+  let%bind fn_stmt =
     Coroutine.compile_plan
       ~hooks
       ~scope:step_scope
@@ -2296,7 +2329,12 @@ and compile_coroutine_plan
       ~capture_is_cell
       plan
   in
+  let%map stored = stored_mask env (Suspension_plan.coroutine_id plan) in
   Queue.enqueue env.extra_top_fns fn_stmt;
+  Option.iter stored ~f:(fun stored ->
+    Queue.enqueue
+      env.extra_top_fns
+      (Stmt.Assign (Expr.Field (Expr.Ident step_name, "$stored"), stored)));
   step_name
 ;;
 

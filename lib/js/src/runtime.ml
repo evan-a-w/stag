@@ -444,6 +444,10 @@ function $arrLen(a) {
   return BigInt(a.$len);
 }
 
+function $arrCap(a) {
+  return BigInt(a.$buf.length);
+}
+
 function $arrGet(a, i) {
   if (i < 0n || i >= BigInt(a.$len)) {
     throw $makeExn($exnInvalidArgument, ["index out of bounds"]);
@@ -549,22 +553,35 @@ function $coFreeVal(v, fn) {
   $run(fn(v instanceof $Cell ? v.$v : v));
 }
 
+// [fns] are of a frame's stored values, in order: [mask], if any, says which
+// of [vals] are stored ([Static] ones are not, and are left as they are).
+function $coStoredFns(vals, fns, mask) {
+  if (!mask || !fns) return fns;
+  const out = new Array(vals.length);
+  let j = 0;
+  for (let i = 0; i < vals.length; i++) {
+    out[i] = mask[i] ? fns[j++] : null;
+  }
+  return out;
+}
+
 function $coCopy(co, capFns, liveFns) {
   if (co.$state === 1) throw $makeExn($exnCoroutineRunning);
-  const cap =
-    co.$cap == null
-      ? null
-      : co.$cap.map((v, i) => {
-          const fn = capFns && capFns[i];
-          return $coCopyVal(v, fn);
-        });
+  const stored = co.$step.$stored;
+  let cap = null;
+  if (co.$cap != null) {
+    const fns = $coStoredFns(co.$cap, capFns, stored && stored.cap);
+    cap = co.$cap.map((v, i) => $coCopyVal(v, fns && fns[i]));
+  }
   let live = null;
   if (co.$live != null && co.$state >= 3) {
-    const fns = liveFns && liveFns[co.$state - 3];
-    live = co.$live.map((v, i) => {
-      const fn = fns && fns[i];
-      return $coCopyVal(v, fn);
-    });
+    const index = co.$state - 3;
+    const fns = $coStoredFns(
+      co.$live,
+      liveFns && liveFns[index],
+      stored && stored.live[index],
+    );
+    live = co.$live.map((v, i) => $coCopyVal(v, fns && fns[i]));
   }
   return {
     $step: co.$step,
@@ -576,17 +593,22 @@ function $coCopy(co, capFns, liveFns) {
 
 function $coFree(co, capFns, liveFns) {
   if (co.$state === 1) throw $makeExn($exnCoroutineRunning);
+  const stored = co.$step.$stored;
   if (co.$cap != null) {
+    const fns = $coStoredFns(co.$cap, capFns, stored && stored.cap);
     for (let i = 0; i < co.$cap.length; i++) {
-      const fn = capFns && capFns[i];
-      $coFreeVal(co.$cap[i], fn);
+      $coFreeVal(co.$cap[i], fns && fns[i]);
     }
   }
   if (co.$live != null && co.$state >= 3) {
-    const fns = liveFns && liveFns[co.$state - 3];
+    const index = co.$state - 3;
+    const fns = $coStoredFns(
+      co.$live,
+      liveFns && liveFns[index],
+      stored && stored.live[index],
+    );
     for (let i = 0; i < co.$live.length; i++) {
-      const fn = fns && fns[i];
-      $coFreeVal(co.$live[i], fn);
+      $coFreeVal(co.$live[i], fns && fns[i]);
     }
   }
 }

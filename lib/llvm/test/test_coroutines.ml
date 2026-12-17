@@ -1684,6 +1684,7 @@ let%expect_test "a coroutine holding one of a generic type is copied by its \
                  Copy"
   =
   diff_source
+    ~js:true
     {|
 let use_copy {W : Copy with type t = (unit =[int]=> bool)['w]} (w : W.t) =
   let mut a = copy w in
@@ -1713,6 +1714,7 @@ let%expect_test "an implicit functor's Copy of a record holding a generic \
                  coroutine"
   =
   diff_source
+    ~js:true
     {|
 type wrap['b] = { body : 'b; finished : bool }
 
@@ -1740,6 +1742,7 @@ let _ = main ()
 
 let%expect_test "an obligation of a specialisation within specialisations" =
   diff_source
+    ~js:true
     {|
 let dup {W : Copy with type t = 'w} (w : 'w) = copy w
 let node {C : Copy with type t = 'x} (body : C.t) = dup body
@@ -1757,6 +1760,7 @@ let%expect_test "a partial application of a primitive across a yield_from \
                  keeps the frame copyable"
   =
   diff_source
+    ~js:true
     {|
 let child = fun (_ : unit) =>
   yield 1;
@@ -1790,6 +1794,7 @@ let%expect_test "yield_from of a hand-written Coroutine keeps the frame \
                  copyable"
   =
   diff_source
+    ~js:true
     {|
 type once = { started : bool }
 
@@ -1840,6 +1845,7 @@ let%expect_test "a match on a never-returning generic coroutine's step needs \
                  no Return arm"
   =
   diff_source
+    ~js:true
     {|
 let f {F : Free with type t = (unit =[int]=> never)['k]} (p : ptr[F.t] @ local) : int =
   match resume p () with
@@ -1865,6 +1871,7 @@ let _ =
 
 let%expect_test "a frame sealed [_ : Copy] copies through its implementation" =
   diff_source
+    ~js:true
     {|
 module Gen : sig
   val count : int -> (unit =[int]=> int)[_ : Copy]

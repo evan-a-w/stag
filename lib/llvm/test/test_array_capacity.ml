@@ -3,6 +3,7 @@ open Test_helpers
 
 let%expect_test "Array.capacity after making, growing, shrinking and copying" =
   diff_source
+    ~js:true
     {|
 let show (what : string) (a : array[int] @ local) =
   print_endline

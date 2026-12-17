@@ -264,11 +264,49 @@ let check_zero_clang_warnings ~opt_level program =
 
 let diff_jit_lib = "../../jit/runner/stag_jit_runner.so"
 
-let diff_source ?(runtime_codegen = false) ?(test_o2 = true) source =
+let run_js_source source =
+  let program =
+    match Parser.program ~file:"test.stag" source with
+    | Ok p -> p
+    | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+  in
+  let driver =
+    match
+      Driver.check ~interpreter:Treewalk.interpreter ~output:ignore program
+    with
+    | Ok d -> d
+    | Error failed ->
+      raise_s
+        [%message
+          "Typecheck error"
+            (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+  in
+  let js = Stag_js.Compile.emit_program driver |> Or_error.ok_exn in
+  with_temp_dir ~f:(fun dir ->
+    let script = Filename.concat dir "test.mjs" in
+    Out_channel.write_all script ~data:js;
+    run_process ~dir ~prog:"node" ~args:[ script ])
+;;
+
+let diff_source
+  ?(runtime_codegen = false)
+  ?(test_o2 = true)
+  ?(js = false)
+  source
+  =
   let tw_out, tw_err = run_treewalk_source source in
   (match tw_err with
    | None -> ()
    | Some err -> raise_s [%message "Treewalk failed" (err : Error.t)]);
+  if js
+  then (
+    let res = run_js_source source in
+    if not
+         (Run_result.equal res { exit_code = 0; stdout = tw_out; stderr = "" })
+    then
+      raise_s
+        [%message
+          "Treewalk vs JS mismatch" (tw_out : string) (res : Run_result.t)]);
   let re_out, re_err = run_runtime_eval_source source in
   (match re_err with
    | None -> ()

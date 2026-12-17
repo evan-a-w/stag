@@ -16,6 +16,7 @@ let report (r : counted) =
 
 let%expect_test "a local instance an implicit argument in the body resolves to" =
   diff_source
+    ~js:true
     (counted
      ^ {|
 let _ =

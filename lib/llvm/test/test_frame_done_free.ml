@@ -7,6 +7,7 @@ open Test_helpers
 
 let%expect_test "a frame freed after it returned" =
   diff_source
+    ~js:true
     {|
 module Tracked = struct
   type t = {id : int; frees : ptr[int]; copies : ptr[int]}

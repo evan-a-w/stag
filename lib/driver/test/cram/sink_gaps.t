@@ -312,3 +312,47 @@ what its caller sees.
   > X
   $ (cd g3 && stag-build test)
   $ (cd g3 && stag-build test -compiled)
+
+The gaps' libraries compiled to JavaScript, each run by an executable:
+
+  $ js () { mkdir -p $1/x && echo "(executable (name main) (libraries $2))" > $1/x/stag && cat > $1/x/main.stag && (cd $1 && stag-build compile main --target=js -o main.mjs && node main.mjs); }
+  $ js g p <<'X'
+  > let _ = print_int (P.Eng.run (fun (_ : unit) => 3)); print_endline ""
+  > X
+  3
+  $ js gf p <<'X'
+  > module A = P.Brand.Make (struct end)
+  > let _ = print_int (A.run (fun (_ : unit) => 3)); print_endline ""
+  > X
+  3
+  $ js gf2 p <<'X'
+  > module A = P.Brand.Make (struct end)
+  > let _ = print_int (A.run (fun (_ : unit) => yield (A.need 1); 3)); print_endline ""
+  > X
+  3
+  $ js e 'g h' <<'X'
+  > let _ =
+  >   let cells = [| {H.Handle.cell = Ptr.make 1}; {H.Handle.cell = Ptr.make 2} |] in
+  >   let co = Ptr.make (G.A.make cells) in
+  >   let loop _ =
+  >     match resume co () with
+  >     | Yield _ -> loop ()
+  >     | Return v -> v
+  >   in
+  >   print_int (loop ()); print_endline ""
+  > X
+  3
+  $ js j p <<'X'
+  > let _ = print_int (P.Sigs.w ()); print_int P.Brand.M.v; print_endline ""
+  > X
+  33
+  $ js g2 p <<'X'
+  > let _ = print_int (P.Eng.run (fun (_ : unit) => (yield P.Eng.need 1; 3))); print_endline ""
+  > X
+  3
+  $ js g3 p <<'X'
+  > let _ =
+  >   P.Eng.run (fun (_ : unit) => (yield P.Eng.need 1; yield P.Eng.need 2; 3));
+  >   print_endline " done"
+  > X
+  12 done

@@ -8,6 +8,7 @@ let%expect_test "copying a suspended frame holding a generic instance's type" =
   (* The held value's instance is called at its type, [once[string]], not its
      generic scheme's (see also [compile.t]). *)
   diff_source
+    ~js:true
     {|
 type once['a] = { started : bool; v : 'a }
 implicit module Once_copy ['a] : Copy with type t = once['a] = struct
@@ -46,6 +47,7 @@ let%expect_test "yield_from a generic hand-written Coroutine of an implicit \
   =
   (* [Once] is made where it is used, at each resume. *)
   diff_source
+    ~js:true
     {|
 type once['a] = { started : bool; v : 'a }
 
@@ -86,6 +88,7 @@ let%expect_test "freeing a copy, made generically, of a frame holding a sealed \
   (* [C.free] of the frame frees the [H.read] frame it holds with the sealed
      frame's [free] instance, not its [copy]. *)
   diff_source
+    ~js:true
     {|
 module H : sig
   type t['a]
@@ -116,4 +119,60 @@ let run {C : Copy with type t = (unit =[int]=> int)['k]} (body : C.t) =
 let _ = run (fun (_ : unit) => (let x = yield_from (H.read h) () in Int.add x 1))
 |};
   [%expect {| 6 |}]
+;;
+
+let%expect_test "copying and freeing frames holding a polymorphic local, which \
+                 they don't store"
+  =
+  (* [pair] is held [Static]: each copy's and free's instances are of the stored
+     values only, [n] and [s] here, before and after a yield. *)
+  diff_source
+    ~js:true
+    {|
+type counted = { id : int }
+implicit module Counted : Copy with type t = counted = struct
+  type t = counted
+  let free (x : t @ local) = print_endline (String.append "free " (Int.to_string x.id))
+  let copy (x : t) = print_endline (String.append "copy " (Int.to_string x.id)); { id = Int.add x.id 10 }
+end
+let show (s : step[int, int]) =
+  match s with
+  | Yield n -> print_endline (String.append "yield " (Int.to_string n))
+  | Return n -> print_endline (String.append "return " (Int.to_string n))
+let _ =
+  let pair x = (x, x) in
+  let n = { id = 1 } in
+  let mut a = fun (_ : unit) =>
+    match pair 5 with
+    | (i, _) ->
+      match pair "s" with
+      | (t, _) ->
+        let s = { id = 2 } in
+        yield (Int.add i n.id);
+        print_endline t;
+        Int.add s.id n.id
+  in
+  let mut b = copy a in
+  show (resume (&b) ());
+  let mut c = copy b in
+  show (resume (&c) ());
+  show (resume (&b) ());
+  free a;
+  free b;
+  free c
+|};
+  [%expect
+    {|
+    copy 1
+    yield 16
+    copy 11
+    copy 2
+    s
+    return 33
+    s
+    return 13
+    free 1
+    free 11
+    free 21
+    |}]
 ;;

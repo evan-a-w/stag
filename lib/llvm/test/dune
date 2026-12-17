@@ -29,6 +29,7 @@
   stag_llvm
   stag_runtime_archive
   stag_jit
+  stag_js
   stag_code_wire
   stag_mode))
 

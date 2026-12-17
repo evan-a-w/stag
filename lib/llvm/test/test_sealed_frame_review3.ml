@@ -8,6 +8,7 @@ let%expect_test "a copy of a frame whose local instance closes over the \
                  coroutine's own [let mut]"
   =
   diff_source
+    ~js:true
     {|
 type once = { v : string }
 let mk (prefix : string) =

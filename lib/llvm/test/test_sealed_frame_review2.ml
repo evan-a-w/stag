@@ -7,6 +7,7 @@ open Test_helpers
 
 let%expect_test "a nested functor's sealed frame, copied" =
   diff_source
+    ~js:true
     {|
 module type S = sig
   val make : int -> (unit =[int]=> int)[_ : Copy]
@@ -48,6 +49,7 @@ let _ =
 
 let%expect_test "a sealed frame generic in what it holds, copied at two types" =
   diff_source
+    ~js:true
     {|
 module H : sig
   val hold : 'a -> (unit =[int]=> int)[_ : Copy]
@@ -93,6 +95,7 @@ let%expect_test "yield_from of a local instance closing over a local, the \
                  coroutine escaping its scope"
   =
   diff_source
+    ~js:true
     {|
 type once = { v : string }
 let mk (prefix : string) =
@@ -138,6 +141,7 @@ let%expect_test "a copy of a frame in [yield_from] of a static instance with \
                  module state: the copies share the instance"
   =
   diff_source
+    ~js:true
     {|
 type once = { v : box[int] }
 let free_box (b : box[int] @ local) = free b

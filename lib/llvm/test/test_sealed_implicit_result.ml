@@ -17,6 +17,7 @@ end
 
 let%expect_test "called with a global instance, copied and resumed" =
   diff_source
+    ~js:true
     (sealed_hold
      ^ {|
 let _ =
@@ -38,6 +39,7 @@ let _ =
 
 let%expect_test "called from generic code, with the caller's instance" =
   diff_source
+    ~js:true
     (sealed_hold
      ^ {|
 type counted = {n : int; copies : ptr[int]}
@@ -75,6 +77,7 @@ let _ =
 
 let%expect_test "with a local instance that closes over a local" =
   diff_source
+    ~js:true
     (sealed_hold
      ^ {|
 let f (k : int) =
@@ -101,6 +104,7 @@ let _ = print_endline (f 5)
 
 let%expect_test "the body calls the parameter's own value" =
   diff_source
+    ~js:true
     {|
 module M : sig
   val hold : {C : Copy with type t = 'a} -> 'a -> (unit =[int]=> 'a)[_ : Copy]
@@ -130,6 +134,7 @@ let _ =
 
 let%expect_test "two instances of one type give different code" =
   diff_source
+    ~js:true
     (sealed_hold
      ^ {|
 module C1 = struct
@@ -161,6 +166,7 @@ let _ =
 
 let%expect_test "a literal made by a macro" =
   diff_source
+    ~js:true
     {|
 let ident (e : Stag.Expr.t) : Stag.Expr.t = e
 
@@ -188,6 +194,7 @@ let _ =
 
 let%expect_test "unsealed: the specialisation's frame type" =
   diff_source
+    ~js:true
     {|
 let hold {C : Copy with type t = 'a} (x : 'a) = fun (_ : unit) => (yield 0; copy x)
 
@@ -232,6 +239,7 @@ let%expect_test "a module-level instance with a value of type variables of its \
                  own"
   =
   diff_source
+    ~js:true
     {|
 module type Picky = sig
   type t

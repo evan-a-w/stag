@@ -21,3 +21,6 @@ module Layout = Stag_runtime.Layout
 module Runtime_types = Stag_runtime_types
 module Treewalk = Stag_treewalk
 module Driver = Stag_driver.Driver
+module Coroutine_id = Stag_types.Coroutine_id
+module Frames = Stag_types.Frames
+module Frame_decl = Stag_types.Frame_decl

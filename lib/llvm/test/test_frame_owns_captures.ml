@@ -31,6 +31,7 @@ let new_tracked (_ : unit) = {Tracked.id = 1; frees = Ptr.make 0}
 
 let%expect_test "freeing a finished frame frees its captures" =
   diff_source
+    ~js:true
     (tracked
      ^ {|
 let main =
@@ -52,6 +53,7 @@ let main =
 
 let%expect_test "a coroutine returns and yields copies of its capture" =
   diff_source
+    ~js:true
     (tracked
      ^ {|
 let main =
@@ -77,6 +79,7 @@ let main =
 
 let%expect_test "freeing a frame an exception left frees its captures" =
   diff_source
+    ~js:true
     (tracked
      ^ {|
 exception Boom
@@ -98,6 +101,7 @@ let main =
 
 let%expect_test "a copy of a finished frame owns copies of its captures" =
   diff_source
+    ~js:true
     (tracked
      ^ {|
 let main =
@@ -124,6 +128,7 @@ let%expect_test "a body that breaks the convention by returning its capture" =
      check). The caller and the frame both own [t], so it is freed twice: this
      pins that, for the check to change. *)
   diff_source
+    ~js:true
     (tracked
      ^ {|
 let main =
