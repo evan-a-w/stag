@@ -198,6 +198,7 @@ let%expect_test "the prelude's signature" =
     end
     module Array : sig
       val length : array['a] @ local external read_only -> int
+      val capacity : array['a] @ local external read_only -> int
       val get : array['a] -> int @ local -> 'a
       val set : array['a] -> int @ local -> ('a -> unit) @ global
       val make : int @ local -> ('a -> array['a]) @ global
