@@ -134,7 +134,10 @@ module Opened = struct
       List.fold (frames_at t ~got) ~init:Int.Map.empty ~f:(fun map (id, other) ->
         match literal_of other with
         | Some literal when List.mem literals literal ~equal:Coroutine_id.equal
-          -> Map.set map ~key:id ~data:other
+          ->
+          (* Not [other] itself, nor a variable: it names [got]'s own implicit
+             parameters' types, which [t]'s are not. *)
+          Map.set map ~key:id ~data:Type.error
         | Some _ | None -> map)
     in
     Type_match.Matched.apply

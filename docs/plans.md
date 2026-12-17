@@ -1306,6 +1306,26 @@ on cache hits. Neither capability should depend on recognising a function
 by name. Specify aliasing across suspension, observable allocation identity,
 exceptions and nondeterminism before using this mode to justify replay.
 
+### Gap: frames hold every member of the implicit parameters around them
+
+A coroutine literal inside a function with implicit parameters holds every
+value member of each parameter (`instance_uses`), whether its body uses it or
+not. Holding only the members the body uses can't be decided where the frame
+is laid out today: in the generic check, the body's implicit arguments whose
+types involve the function's type variables are still unsettled splices there
+(they settle when the toplevel generalises), while a specialisation settles
+them before its frame is laid out. Deciding by what each check's body refers
+to then lays the generic's frame and its specialisations' out differently, and
+`subtypes_specialisation` rejects the call (`Specialised_coroutine_layout`).
+
+Design: lay out the instance part of a literal's plan once its generic
+check's body implicits have settled (a pending check, as
+`Coroutine_late_capture` is), record the members it holds alongside the
+toplevel's `Implicit_choices`, and have specialisations replay that record
+rather than decide from their own body, so every check of the code holds the
+same members by construction. The first attempt (deciding structurally per
+check) is in the history of `fix/incr-prereqs`.
+
 ## 4. Running generated code at run time
 
 `Stag.Code.run` works in compiled binaries built with `-runtime-codegen`, by
@@ -2531,19 +2551,6 @@ location that is never cleared, rather than carried with the application
 from the scope that made it (`Scope.syntax_splice`): applications are made
 in `Module_scope`, which has no expression scope. Recording the splice in
 the application record when it is made would remove the table.
-
-## JavaScript backend: gaps
-
-- `Stag.Layout.size_of` of a type the JS program doesn't know statically (a
-  type variable of polymorphic code, eg. `size_of (type 'a ...)` in a
-  function over `ptr['a]`) is 8 (`Emit`'s `Type _` default and
-  `Layout_size_of`'s `$bytes`), where Treewalk substitutes the type passed at
-  run time and the compiled engines monomorphise. Code deciding by sizes so
-  runs otherwise on JS: sink's checkpoint limit by frame bytes makes its
-  sweeps' counts differ (`stag-build test -js`). The fix is to pass the
-  layouts polymorphic code needs at run time (as Treewalk's type
-  substitution does), or to specialise such code per instance; until then
-  the default should be an error rather than a guess.
 
 ## Open questions
 

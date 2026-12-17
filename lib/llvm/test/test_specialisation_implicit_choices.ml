@@ -152,7 +152,7 @@ end = struct
 end
 let _ = print_int (M.inner ())
 |};
-  [%expect {| |}]
+  [%expect {| 1 |}]
 ;;
 
 let%expect_test "a call outside the sealing module still sees its result \
@@ -183,7 +183,7 @@ end = struct
 end
 let _ = print_int (M.inner ()); print_int (M.get (f {M.CT} (M.mk 2)))
 let bad : int = f {M.CT} (M.mk 3)
-let _ = print_int bad
+let printed = print_int bad
 |};
-  [%expect {| |}]
+  [%expect {| This expression has type M.t but an expression was expected of type int |}]
 ;;

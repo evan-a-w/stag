@@ -1,7 +1,7 @@
 open! Import
 
 (** [Stag.Layout.size_of] on the JavaScript backend: the bytes of a value as
-    this backend represents it (see "Sizes on JavaScript" in
+    this backend represents it (see "Sizes" in
     docs/semantics.md).
 
     Each value is a slot of 8 bytes: a JS primitive ([int] a BigInt, [bool], a

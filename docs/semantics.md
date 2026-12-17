@@ -66,6 +66,33 @@ is rejected by the backend (the interpreter supports everything).
   locality, as does changing the modes of what a `ptr` holds. Treewalk,
   whose values have no layout, doesn't support it.
 
+### Sizes
+
+`Stag.Layout.size_of` gives the bytes of a value of a type as the backend
+running the program represents it, so code deciding by sizes (a budget of
+bytes) decides by what that backend actually spends:
+
+- Treewalk, Runtime_eval and native code: the native layout above.
+- JavaScript (`Stag_js.Js_size`): each value is a slot of 8 bytes, a JS
+  primitive (`int` a BigInt, `bool`, a `char` number, `unit` `undefined`, a
+  string) or a reference to what it doesn't hold (`ptr`, `box`, `array`,
+  closures, exceptions, packages, meta values). What native code holds inline
+  is an object or array the backend allocates for it, held by reference: a
+  slot for the reference, and 16 bytes of header plus a slot per property or
+  element of what it points to. A tuple is an array of its components, a
+  record an object of its fields, a constructor an object of its tag and
+  arguments (as large as the variant's largest), a structural variant an
+  object of its tag and payload, and a coroutine frame an object of its step,
+  state, captures and live values (each an array, the live values as large as
+  the largest suspension's; cells, polymorphic locals and implicit arguments'
+  values by reference).
+
+JavaScript doesn't monomorphise, so a toplevel function whose code sizes a
+type of its type variables (itself, or through a function it calls at them)
+is emitted once per instance of its type variables. Its size is never a
+guess: where the type isn't known (a reference to such a function without its
+type), compiling to JavaScript fails.
+
 ## Recursive types
 
 Nothing is boxed implicitly: a type whose by-value layout would be infinite

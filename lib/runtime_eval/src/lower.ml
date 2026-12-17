@@ -506,6 +506,15 @@ module Local_uses = struct
         List.iter args ~f:(fun arg ->
           Hashtbl.set bind_depth ~key:arg ~data:child_depth);
         let bound = List.fold args ~init:bound ~f:Set.add in
+        Typed.Expr.iter_own_refs expr ~f:(function
+          | Free _ | Binder (Toplevel _) -> ()
+          | Binder (Local ident) ->
+            visit_ident
+              ~bound
+              ~subst_ident
+              ~closure_depth:child_depth
+              ~use:Value
+              ident);
         scan ~bound ~subst_ident ~closure_depth:child_depth body
       | Let { ident; args = _ :: _ as args; body; in_; _ } ->
         Hashtbl.set bind_depth ~key:ident ~data:closure_depth;

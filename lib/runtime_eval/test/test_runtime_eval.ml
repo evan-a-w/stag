@@ -378,7 +378,7 @@ let res =
     |> format_eval_error
   in
   print_endline err;
-  [%expect {| |}]
+  [%expect {| Out of fuel: evaluation took more than 10000 steps |}]
 ;;
 
 let%expect_test "closures, partials, mutable locals/cells/globals, and nested \

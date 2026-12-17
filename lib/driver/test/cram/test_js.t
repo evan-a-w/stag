@@ -186,6 +186,14 @@ test, said without the engine's stack trace, and the tests after it still run.
   >   [%expect {| still runs |}]
   > EOF
   $ stag test -js so.stag
+  File "so.stag", line 5, characters 16-27:
+  5 | let%expect_test "overflows" =
+                      ^^^^^^^^^^^
+  Error: Expect test "overflows" failed: Stack overflow
+  Output since the last [%expect]:
+    before
+  1 of 2 test(s) failed
+  [1]
 
 A toplevel that fails fails the run.
 
