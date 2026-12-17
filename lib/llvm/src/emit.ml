@@ -15,7 +15,7 @@ let sanitize_sym s =
     if Char.is_alphanum c || Char.(c = '_') then c else '_')
 ;;
 
-let mangled_fn_name (fn : Core_ir.Fn.t) =
+let fn_symbol (fn : Core_ir.Fn.t) =
   sprintf "stag_fn_%d_%s" (Core_ir.Fn_id.to_int fn.id) (sanitize_sym fn.name)
 ;;
 
@@ -336,7 +336,10 @@ module Make (B : Ir_builder_intf.S) = struct
   module Frame = struct
     type t =
       | No_frame
-      | Local_frame of B.value
+      | Local_frame of
+          { base : B.value
+          ; desc : B.value
+          }
       | Shadow_frame of
           { frame : B.value (** Its header, for popping it. *)
           ; base : B.value
@@ -346,7 +349,8 @@ module Make (B : Ir_builder_intf.S) = struct
 
   let frame_base : Frame.t -> B.value = function
     | No_frame -> failwith "Stag_llvm.Emit: frame address without a frame"
-    | Local_frame base | Shadow_frame { frame = _; base; desc = _ } -> base
+    | Local_frame { base; desc = _ }
+    | Shadow_frame { frame = _; base; desc = _ } -> base
   ;;
 
   let llvm_ty b : Core_ir.Ty.t -> B.ty = function
@@ -376,6 +380,7 @@ module Make (B : Ir_builder_intf.S) = struct
   let emit
     ?(freestanding = false)
     ?(linking = Linking.Program)
+    ?(gc_debug = Gc_debug.enabled ())
     (program : Core_ir.Program.t)
     : B.result Or_error.t
     =
@@ -517,7 +522,7 @@ module Make (B : Ir_builder_intf.S) = struct
         B.declare_fn
           b
           ~call_conv:Tail
-          ~name:(mangled_fn_name fn)
+          ~name:(fn_symbol fn)
           ~linkage:(internal_linkage Internal ~extern:(fn_is_extern fn.id))
           ~params
           ~ret
@@ -971,13 +976,27 @@ module Make (B : Ir_builder_intf.S) = struct
     let i64_const n = B.const_value (B.const_int b ty_i64 (Int64.of_int n)) in
     (* Only the traced words need initialising: the GC reads no others, and
        lowering initialises the rest before reading them. *)
-    let zero_ptr_words ~base ~ptr_bitmap =
+    let init_frame_words ~base ~size_words ~ptr_bitmap =
+      let junk = gc_debug in
+      let fill ~first ~count ~byte =
+        if count > 0
+        then
+          B.build_memset
+            b
+            ~volatile:false
+            ~dst:(shadow_field base (first * 8) ~name:"words")
+            ~byte
+            ~bytes:(i64_const (count * 8))
+      in
+      let next = ref 0 in
       Bitmap.iter_set_runs ptr_bitmap ~f:(fun ~first ~count ->
-        B.build_memset_zero
-          b
-          ~volatile:false
-          ~dst:(shadow_field base (first * 8) ~name:"ptrs")
-          ~bytes:(i64_const (count * 8)))
+        if junk
+        then fill ~first:!next ~count:(first - !next) ~byte:Gc_debug.junk_byte;
+        fill ~first ~count ~byte:0;
+        next := first + count);
+      if junk
+      then
+        fill ~first:!next ~count:(size_words - !next) ~byte:Gc_debug.junk_byte
     in
     let emit_shadow_push ~llvm_fn ~bytes ~ptr_bitmap =
       let size_words = (bytes + 7) / 8 in
@@ -1078,7 +1097,7 @@ module Make (B : Ir_builder_intf.S) = struct
           Stag_runtime.Abi.shadow_frame_header_bytes
           ~name:"frame_base"
       in
-      zero_ptr_words ~base ~ptr_bitmap;
+      init_frame_words ~base ~size_words ~ptr_bitmap;
       Frame.Shadow_frame { frame; base; desc }, pushed
     in
     let emit_shadow_pop_inline ~llvm_fn ~frame =
@@ -1169,22 +1188,19 @@ module Make (B : Ir_builder_intf.S) = struct
         | Some { bytes; ptr_bitmap } ->
           if not (fn_can_collect fn)
           then (
-            (* The frame is unused as roots, but must still be one the GC could
-               scan. *)
-            ignore
-              (Runtime_block.Repr.fixed_words
-                 ~size_words:((bytes + 7) / 8)
-                 ~ptr_bitmap
-               : Runtime_block.Repr.t);
+            let size_words = (bytes + 7) / 8 in
+            let desc =
+              emit_local_fixed_desc_i64 ~size_words ~ptr_bitmap ~color:Unmarked
+            in
             let base =
               B.build_alloca
                 b
-                (B.array_ty b ty_i8 (Int.max 1 bytes))
+                (B.array_ty b ty_i8 (Int.max 8 (size_words * 8)))
                 ~align:8
                 ~name:"frame_base"
             in
-            zero_ptr_words ~base ~ptr_bitmap;
-            Frame.Local_frame base, prologue)
+            init_frame_words ~base ~size_words ~ptr_bitmap;
+            Frame.Local_frame { base; desc }, prologue)
           else emit_shadow_push ~llvm_fn ~bytes ~ptr_bitmap
       in
       let reachable, rpo = compute_rpo fn in
@@ -1480,7 +1496,8 @@ module Make (B : Ir_builder_intf.S) = struct
             B.build_memset_zero b ~volatile ~dst:sp ~bytes)
         | Clear_all_dead_region_ptrs ->
           (match frame with
-           | No_frame | Local_frame _ -> ()
+           | No_frame -> ()
+           | Local_frame { base; desc = desc_v }
            | Shadow_frame { frame = _; base; desc = desc_v } ->
              ignore
                (B.build_call
@@ -2319,7 +2336,7 @@ end
 
 module Text_emitter = Make (Text_builder)
 
-let emit_text ?freestanding ?linking program =
+let emit_text ?freestanding ?linking ?gc_debug program =
   Timings.record Llvm (fun () ->
-    Text_emitter.emit ?freestanding ?linking program)
+    Text_emitter.emit ?freestanding ?linking ?gc_debug program)
 ;;

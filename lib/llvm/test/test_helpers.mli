@@ -51,3 +51,6 @@ val check_zero_clang_warnings
     [Stag.Code.run] linked in), raising unless all print the same; then prints
     what they print. *)
 val diff_source : ?runtime_codegen:bool -> ?test_o2:bool -> string -> unit
+
+(** The function definitions of LLVM IR text, by symbol. *)
+val ir_definitions : string -> string String.Map.t

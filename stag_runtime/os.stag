@@ -7,6 +7,7 @@ external c_realloc : C.ptr -> C.size_t -> C.ptr = "realloc"
 external c_free : C.ptr -> unit = "free"
 external c_memcmp : C.ptr -> C.ptr -> C.size_t -> C.int = "memcmp"
 external c_memmove : C.ptr -> C.ptr -> C.size_t -> C.ptr = "memmove"
+external c_memset : C.ptr -> C.int -> C.size_t -> C.ptr = "memset"
 external c_memchr : C.ptr -> C.int -> C.size_t -> C.ptr = "memchr"
 external c_strlen : C.ptr -> C.size_t = "strlen"
 

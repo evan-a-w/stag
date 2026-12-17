@@ -499,11 +499,16 @@ let should_collect (words : int) : bool =
   | true -> true
   | false -> Int.ugt g_allocated_words (Int.sub threshold words)
 
+let wants_collect (words : int) : bool =
+  match State.g_debug with
+  | true -> true
+  | false -> should_collect words
+
 let alloc (header : int) : Unsafe.Raw_ptr.t =
   State.require_init ();
   Heap.validate_alloc_header header;
   let fp = Heap.footprint_words header in
-  (match should_collect fp with
+  (match wants_collect fp with
    | true -> collect ()
    | false -> ());
   let block = Heap.alloc header in
@@ -515,7 +520,7 @@ let alloc_array (desc : Unsafe.Raw_ptr.t) (capacity : int) : Unsafe.Raw_ptr.t =
   State.require_init ();
   let words = Heap.array_alloc_size_words desc capacity in
   let fp = Heap.footprint_words_for_size words in
-  (match should_collect fp with
+  (match wants_collect fp with
    | true -> collect ()
    | false -> ());
   let block = Heap.alloc_array desc capacity in

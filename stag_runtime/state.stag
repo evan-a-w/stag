@@ -2,6 +2,12 @@
    allocation wrappers. *)
 
 let mut g_initialized = false
+
+(* Opt-in checks for testing, from the environment variable STAG_GC_DEBUG, as
+   in the C runtime: collect at every allocation, and fill freed heap blocks
+   with junk_byte. *)
+let mut g_debug = false
+let junk_byte = 165 (* 0xA5 *)
 let mut g_argc = 0
 let mut g_argv = Unsafe.Raw_ptr.null
 let mut g_pending_exn = Unsafe.Raw_ptr.null

@@ -40,29 +40,12 @@ _Static_assert(offsetof(stag_gc_stats_t, collections) == 0 &&
 
 extern void stag_gc_fill_stats(stag_gc_stats_t *out);
 
-/* The shadow stack state compiled code pushes on (see stack.stag). */
-typedef struct stag_shadow_stack {
-  char *top;
-  char *limit;
-  void *frame;
-  char *chunk_start;
-} stag_os_shadow_stack_t;
+/* The shadow stack state compiled code pushes on (see stack.stag). Before
+   initialisation, top = limit = NULL sends a push to the slow path, which
+   fails. */
+static struct stag_shadow_stack_abi stag_os_shadow_stack_state;
 
-_Static_assert(offsetof(stag_os_shadow_stack_t, top) ==
-                       STAG_SHADOW_STACK_OFF_TOP &&
-                   offsetof(stag_os_shadow_stack_t, limit) ==
-                       STAG_SHADOW_STACK_OFF_LIMIT &&
-                   offsetof(stag_os_shadow_stack_t, frame) ==
-                       STAG_SHADOW_STACK_OFF_FRAME &&
-                   offsetof(stag_os_shadow_stack_t, chunk_start) ==
-                       STAG_SHADOW_STACK_OFF_CHUNK_START,
-               "shadow stack offsets must match stag_abi.h");
-
-static stag_os_shadow_stack_t stag_os_shadow_stack_state;
-
-/* Before initialisation, top = limit = NULL sends a push to the slow path,
-   which fails. */
-struct stag_shadow_stack *stag_shadow_current = &stag_os_shadow_stack_state;
+struct stag_shadow_stack_abi *stag_shadow_current = &stag_os_shadow_stack_state;
 
 void *stag_os_shadow_stack(void) {
   return &stag_os_shadow_stack_state;

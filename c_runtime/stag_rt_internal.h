@@ -132,13 +132,10 @@ typedef struct {
   uint64_t *generations;
 } stag_data_stack_t;
 
-/* Shadow stack (layout shared with compiled code through stag_abi.h: compiled
- * code pushes and pops frames inline, see docs/perf-calls.md). */
-typedef struct stag_shadow_frame {
-  struct stag_shadow_frame *prev;
-  uint64_t desc;
-  uint64_t data[];
-} stag_shadow_frame_t;
+/* Shadow stack: the part compiled code pushes and pops on inline, and its
+ * frames, are structs generated from lib/runtime/gen/gen_abi.ml (see
+ * docs/perf-calls.md). */
+typedef struct stag_shadow_frame stag_shadow_frame_t;
 
 /* Frames live in a chain of chunks. A chunk records the state of the
  * previous one to restore when its first frame is popped. */
@@ -152,19 +149,11 @@ typedef struct stag_ss_chunk {
   char frames[];
 } stag_ss_chunk_t;
 
-typedef struct stag_shadow_stack {
-  char *top;
-  char *limit;
-  stag_shadow_frame_t *frame;
-  /* The first frame of the current chunk, or NULL in the bottom chunk:
-   * popping it leaves the chunk. */
-  char *chunk_start;
+typedef struct {
+  struct stag_shadow_stack_abi abi;
   stag_ss_chunk_t *chunk;
   stag_ss_chunk_t *bottom;
 } stag_shadow_stack_t;
-
-/* Makes [rt] (or none, if NULL) the runtime compiled code pushes on. */
-void stag_shadow_set_current_rt(stag_rt_t *rt);
 
 typedef struct {
   void *base;
@@ -219,8 +208,19 @@ typedef struct {
   size_t free_cap;
 } stag_capture_pool_t;
 
+/* Opt-in checks for testing, from the environment variable STAG_GC_DEBUG
+ * (see lib/llvm/src/gc_debug.mli): collect at every allocation, and fill
+ * freed heap blocks with junk so reads through a dangling pointer show. */
+typedef struct {
+  bool collect_every_alloc;
+  bool junk_freed;
+} stag_rt_debug_t;
+
+#define STAG_RT_DEBUG_JUNK_BYTE 0xA5
+
 struct stag_rt {
   bool initialized;
+  stag_rt_debug_t debug;
   stag_heap_state_t heap;
   stag_static_state_t static_data;
   stag_desc_pool_t desc_pool;
@@ -239,6 +239,11 @@ static inline void stag_rt_require(const stag_rt_t *rt, const char *fn_name) {
     stag_rt_fatal("%s: runtime not initialized", fn_name);
   }
 }
+
+/* Makes [rt] (or none, if NULL) the default runtime, which compiled code
+ * pushes on: the only writer of stag_rt_default_instance and
+ * stag_shadow_current. */
+void stag_rt_set_default(stag_rt_t *rt);
 
 /* Returns the default runtime instance, or aborts if uninitialized. */
 static inline stag_rt_t *stag_rt_require_default(const char *fn_name) {

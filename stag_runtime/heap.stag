@@ -807,6 +807,13 @@ let mut g_sw_kept_words = 0
 let mut g_sw_kept_footprint_words = 0
 let mut g_sw_freed_any_region = false
 
+let junk_freed (block : Unsafe.Raw_ptr.t) (words : int) : unit =
+  match State.g_debug with
+  | true ->
+    let _ = Os.c_memset block State.junk_byte (Int.mul words 8) in
+    ()
+  | false -> ()
+
 let sweep_scan_slots
     (r : Unsafe.Raw_ptr.t)
     (cw : int)
@@ -840,6 +847,7 @@ let sweep_scan_slots
             | false -> ());
            g_sw_freed_blocks <- Int.add g_sw_freed_blocks 1;
            g_sw_freed_words <- Int.add g_sw_freed_words (Header.block_size_words block h);
+           junk_freed block cw;
            Header.store block free_hdr;
            kept
          | false ->
@@ -908,6 +916,7 @@ let sweep_walk_regions (prev : Unsafe.Raw_ptr.t) (r : Unsafe.Raw_ptr.t) : unit =
            | false -> ());
           g_sw_freed_blocks <- Int.add g_sw_freed_blocks 1;
           g_sw_freed_words <- Int.add g_sw_freed_words (Header.block_size_words block h);
+          junk_freed block (Header.block_size_words block h);
           (match Unsafe.Raw_ptr.is_null prev with
            | true -> g_regions <- next
            | false -> reg_set_next prev next);

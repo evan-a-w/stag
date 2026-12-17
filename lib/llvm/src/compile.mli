@@ -7,6 +7,7 @@ open! Import
 val emit_llvm_ir
   :  ?freestanding:bool
   -> ?runtime_codegen:bool
+  -> ?gc_debug:bool
   -> Core_ir.Program.t
   -> string Or_error.t
 

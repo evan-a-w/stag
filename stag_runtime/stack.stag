@@ -412,9 +412,11 @@ let ss_chunk_hdr_bytes = 48
 let mut g_ss_chunk = Unsafe.Raw_ptr.null
 let mut g_ss_bottom = Unsafe.Raw_ptr.null
 
-let ss_state (_ : unit) : Unsafe.Raw_ptr.t = Os.os_shadow_stack ()
-let ss_get (off : int) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr (ss_state ()) off
-let ss_set (off : int) (p : Unsafe.Raw_ptr.t) : unit = Unsafe.Raw_ptr.store_ptr (ss_state ()) off p
+(* stag_os_shadow_stack (), cached by ss_init. *)
+let mut g_ss_state = Unsafe.Raw_ptr.null
+
+let ss_get (off : int) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr g_ss_state off
+let ss_set (off : int) (p : Unsafe.Raw_ptr.t) : unit = Unsafe.Raw_ptr.store_ptr g_ss_state off p
 
 let ss_frame_prev (f : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
   Unsafe.Raw_ptr.load_ptr f Abi.shadow_frame_off_prev
@@ -443,6 +445,7 @@ let new_chunk (frame_bytes : int) : Unsafe.Raw_ptr.t =
   c
 
 let ss_init (_ : unit) : unit =
+  g_ss_state <- Os.os_shadow_stack ();
   let c = new_chunk 0 in
   g_ss_chunk <- c;
   g_ss_bottom <- c;

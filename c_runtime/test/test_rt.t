@@ -6,7 +6,6 @@ Core unit and stress tests for libstag_rt.a:
   gc & invariants: ok
   data stack: ok
   shadow stack: ok
-  compiled shadow frames: ok
   exceptions: ok
   primitives: ok
   multi-instance: ok

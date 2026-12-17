@@ -30,4 +30,4 @@
   (run cc %{deps} -lm -o %{target})))
 
 (cram
- (deps test_gc_c.exe test_gc_stag.exe))
+ (deps test_gc_c.exe test_gc_stag.exe ../stag_rt_stag.o))

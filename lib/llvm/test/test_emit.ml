@@ -1280,6 +1280,8 @@ let%expect_test "shadow frames: pushed inline, only pointer words zeroed; none \
       else Builder.null_ptr b Gc
     in
     Builder.store_frame_ptr b (off + 8) v;
+    (* A frame without roots still clears its pointers into exited regions. *)
+    if not collects then Builder.emit_void b Clear_all_dead_region_ptrs;
     Builder.terminate b (Return None);
     Builder.finalize b ~entry
   in
@@ -1296,18 +1298,19 @@ let%expect_test "shadow frames: pushed inline, only pointer words zeroed; none \
       ~entry_fn:(Some collects.id)
   in
   print_s [%sexp (collects.frame : Fn.Frame_desc.t option)];
-  let ir = Llvm.Compile.emit_llvm_ir program |> Or_error.ok_exn in
-  let lines = String.split_lines ir in
-  let print_fn name =
-    let in_fn = ref false in
-    List.iter lines ~f:(fun line ->
-      if String.is_prefix line ~prefix:"define"
-      then in_fn := String.is_substring line ~substring:name;
-      if !in_fn then print_endline line;
-      if String.equal line "}" then in_fn := false)
+  let ir =
+    Llvm.Compile.emit_llvm_ir ~gc_debug:false program |> Or_error.ok_exn
   in
-  print_fn "collects";
-  print_fn "leaf";
+  let print_fn fn =
+    print_endline (Map.find_exn (ir_definitions ir) (Llvm.Emit.fn_symbol fn))
+  in
+  print_fn collects;
+  print_fn leaf;
+  print_endline "With Gc_debug, the other words are filled with junk:";
+  let ir =
+    Llvm.Compile.emit_llvm_ir ~gc_debug:true program |> Or_error.ok_exn
+  in
+  print_endline (Map.find_exn (ir_definitions ir) (Llvm.Emit.fn_symbol leaf));
   [%expect
     {|
     (((bytes 48) (ptr_bitmap (1 2 4))))
@@ -1340,10 +1343,10 @@ let%expect_test "shadow frames: pushed inline, only pointer words zeroed; none \
       store i64 362000, ptr %desc_p_15
       store ptr %frame_11, ptr %ss_frame_p_12
       %frame_base_16 = getelementptr i8, ptr %frame_11, i64 16
-      %ptrs_17 = getelementptr i8, ptr %frame_base_16, i64 8
-      call void @llvm.memset.p0.i64(ptr %ptrs_17, i8 0, i64 16, i1 false)
-      %ptrs_18 = getelementptr i8, ptr %frame_base_16, i64 32
-      call void @llvm.memset.p0.i64(ptr %ptrs_18, i8 0, i64 8, i1 false)
+      %words_17 = getelementptr i8, ptr %frame_base_16, i64 8
+      call void @llvm.memset.p0.i64(ptr %words_17, i8 0, i64 16, i1 false)
+      %words_18 = getelementptr i8, ptr %frame_base_16, i64 32
+      call void @llvm.memset.p0.i64(ptr %words_18, i8 0, i64 8, i1 false)
       br label %bb0_4
     bb0_4:
       %gca_19 = call ptr @stag_gc_alloc(i64 256)
@@ -1372,14 +1375,36 @@ let%expect_test "shadow frames: pushed inline, only pointer words zeroed; none \
     define internal tailcc void @stag_fn_1_leaf() {
     prologue_0:
       %frame_base_0 = alloca [48 x i8], align 8
-      %ptrs_1 = getelementptr i8, ptr %frame_base_0, i64 8
-      call void @llvm.memset.p0.i64(ptr %ptrs_1, i8 0, i64 16, i1 false)
-      %ptrs_2 = getelementptr i8, ptr %frame_base_0, i64 32
-      call void @llvm.memset.p0.i64(ptr %ptrs_2, i8 0, i64 8, i1 false)
+      %words_1 = getelementptr i8, ptr %frame_base_0, i64 8
+      call void @llvm.memset.p0.i64(ptr %words_1, i8 0, i64 16, i1 false)
+      %words_2 = getelementptr i8, ptr %frame_base_0, i64 32
+      call void @llvm.memset.p0.i64(ptr %words_2, i8 0, i64 8, i1 false)
       br label %bb0_1
     bb0_1:
       %sp_3 = getelementptr i8, ptr %frame_base_0, i64 8
       store ptr addrspace(1) null, ptr %sp_3
+      call void @stag_clear_dead_region_ptrs_frame(ptr %frame_base_0, i64 362000)
+      ret void
+    }
+    With Gc_debug, the other words are filled with junk:
+    define internal tailcc void @stag_fn_1_leaf() {
+    prologue_0:
+      %frame_base_0 = alloca [48 x i8], align 8
+      %words_1 = getelementptr i8, ptr %frame_base_0, i64 0
+      call void @llvm.memset.p0.i64(ptr %words_1, i8 -91, i64 8, i1 false)
+      %words_2 = getelementptr i8, ptr %frame_base_0, i64 8
+      call void @llvm.memset.p0.i64(ptr %words_2, i8 0, i64 16, i1 false)
+      %words_3 = getelementptr i8, ptr %frame_base_0, i64 24
+      call void @llvm.memset.p0.i64(ptr %words_3, i8 -91, i64 8, i1 false)
+      %words_4 = getelementptr i8, ptr %frame_base_0, i64 32
+      call void @llvm.memset.p0.i64(ptr %words_4, i8 0, i64 8, i1 false)
+      %words_5 = getelementptr i8, ptr %frame_base_0, i64 40
+      call void @llvm.memset.p0.i64(ptr %words_5, i8 -91, i64 8, i1 false)
+      br label %bb0_1
+    bb0_1:
+      %sp_6 = getelementptr i8, ptr %frame_base_0, i64 8
+      store ptr addrspace(1) null, ptr %sp_6
+      call void @stag_clear_dead_region_ptrs_frame(ptr %frame_base_0, i64 362000)
       ret void
     }
     |}]

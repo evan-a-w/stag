@@ -545,12 +545,10 @@ void **stag_shadow_push(size_t n_slots);
 void stag_shadow_pop(size_t n_slots);
 size_t stag_shadow_depth(void);
 /* The shadow stack compiled code pushes frames on, inline (see
- * docs/perf-calls.md): its fields at STAG_SHADOW_STACK_OFF_*, its frames'
- * at STAG_SHADOW_FRAME_OFF_*. The slow paths move to the next chunk with
- * [bytes] allocated at its start, and back to the previous chunk when its
- * first frame is popped. */
-struct stag_shadow_stack;
-extern struct stag_shadow_stack *stag_shadow_current;
+ * docs/perf-calls.md). The slow paths move to the next chunk with [bytes]
+ * allocated at its start, and back to the previous chunk when its first frame
+ * is popped. */
+extern struct stag_shadow_stack_abi *stag_shadow_current;
 void *stag_shadow_enter_chunk(uint64_t bytes);
 void stag_shadow_leave_chunk(void);
 void stag_register_global_roots_desc(void *base, uint64_t desc);
