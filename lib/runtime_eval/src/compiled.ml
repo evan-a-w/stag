@@ -622,6 +622,7 @@ module Expr = struct
     | Machine of
         { entry : t
         ; blocks : t array
+        ; loc : Loc.t
         }
     | Goto of int
     | Match of
@@ -867,7 +868,7 @@ module Expr_children = struct
       sub first;
       f ~tail:true second
     | Region { body; _ } | Exclave body -> sub body
-    | Machine { entry; blocks } ->
+    | Machine { entry; blocks; loc = _ } ->
       sub entry;
       subs blocks
     | Match { scrutinee; cases = normal; exception_cases; _ } ->
@@ -899,7 +900,7 @@ module Expr_children = struct
   ;;
 end
 
-let machine ~entry ~blocks =
+let machine ~entry ~blocks ~loc =
   let errors = Queue.create () in
   let rec check ~tail (e : Expr.t) =
     match e with
@@ -919,7 +920,7 @@ let machine ~entry ~blocks =
   check ~tail:true entry;
   Array.iter blocks ~f:(check ~tail:true);
   if Queue.is_empty errors
-  then Ok (Expr.Machine { entry; blocks })
+  then Ok (Expr.Machine { entry; blocks; loc })
   else
     Or_error.error_s
       [%message

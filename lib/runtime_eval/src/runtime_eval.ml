@@ -1670,10 +1670,14 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
       ~f:(fun () ->
         ignore (eval_expr t frame body ~tail:false ~dst : Step_result.t));
     Done
-  | Machine { entry; blocks } ->
+  | Machine { entry; blocks; loc } ->
     let rec run expr : Step_result.t =
       match eval_expr t frame expr ~tail:false ~dst with
-      | Goto block -> run blocks.(block)
+      | Goto block ->
+        (* A loop of the coroutine's body: as a tail call would be. *)
+        (match Budget.tail_step t.budget ~loc with
+         | Ok () -> run blocks.(block)
+         | Error err -> raise (Eval_failed err))
       | (Done | Tail_call) as result -> result
     in
     run entry

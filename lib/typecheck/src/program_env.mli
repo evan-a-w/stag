@@ -289,7 +289,7 @@ type t = private
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
   ; implicit_body_choices :
-      Functor_body_implicit_val.t Implicit_body_key.Table.t
+      Implicit_evidence.Decision.t Implicit_body_key.Table.t
   (** What the generic check of a toplevel's code chose for its implicit
       arguments, which its specialisations replay. *)
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t

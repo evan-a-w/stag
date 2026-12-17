@@ -172,12 +172,14 @@ and specialize_toplevel_static
           ~ident
           ~module_:
             (Module_scope.with_viewer_of ~viewer:viewpoint template.module_
-             |> Module_scope.with_argument_view
-                  (Type_env.argument_view
-                     program.type_env
-                     ~viewpoint
-                     (arg_paths @ List.map row_args ~f:(fun (_, _, _, p) -> p)))
-            )
+             |> fun module_ ->
+             List.fold
+               (arg_path_and_scopes
+                @ List.map2_exn row_args row_scopes ~f:(fun (_, _, _, p) scope ->
+                  p, scope))
+               ~init:module_
+               ~f:(fun module_ (arg, seen_from) ->
+                 Module_scope.with_argument_view { arg; seen_from } module_))
           ~kind:template.kind
           ~annot:template.annot
           ~mode:template.mode
@@ -277,7 +279,18 @@ let at_site (scope : Scope.t) ~loc ~slot ~search ~replay =
         Option.bind key ~f:(Program_env.find_implicit_body_choice scope.program)
       with
       | Some decision -> replay ~specialized:true (Some decision)
-      | None -> Result.map (search ()) ~f:fst)
+      | None ->
+        (* The generic check made every choice its specialisations make. *)
+        Error
+          (Typecheck_error.create
+             ~loc
+             (Internal_error
+                (Error.create_s
+                   [%message
+                     "a specialisation's implicit argument its generic check \
+                      did not choose"
+                       (template : Canonical_name.t)
+                       (key : Program_env.Implicit_body_key.t option)]))))
     else (
       let%map.Result value, decision = search () in
       Option.iter key ~f:(fun key ->

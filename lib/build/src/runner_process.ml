@@ -34,7 +34,7 @@ let install_fds child_fds =
   |> List.iter ~f:(fun (src, dst) -> Core_unix.dup2 ~src ~dst ())
 ;;
 
-let spawn ~prog ~args ~env ~stdin_pipe ~stdout ~stderr =
+let spawn ~prog ~use_path ~args ~env ~stdin_pipe ~stdout ~stderr =
   let replies_r, replies_w = Core_unix.pipe ~close_on_exec:true () in
   let stdin_r, stdin_w =
     if stdin_pipe
@@ -64,7 +64,7 @@ let spawn ~prog ~args ~env ~stdin_pipe ~stdout ~stderr =
            (Core_unix.exec
               ~prog
               ~argv:(prog :: args)
-              ~use_path:true
+              ~use_path
               ~env:(`Extend (("STAG_HOST_FD", Int.to_string host_fd) :: env))
               ())
        with

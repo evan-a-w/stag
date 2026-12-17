@@ -16,6 +16,10 @@ module Error : module type of Shape_error
 (** Where declarations come from. *)
 module Resolver : module type of Resolver
 
+module Repr : module type of struct
+  include Repr
+end
+
 (** The canonical name [ptr] is recognised by, unless [create] says otherwise.
 
     [ptr] is checked before the builtins, so [~ptr_name:"int"] makes [int]
@@ -67,6 +71,10 @@ val frames : t -> Frames.t
       as a tree however much of it is shared, is [Error.Too_large]. Neither
       depends on what earlier calls expanded. *)
 val shape : t -> Type.ty -> (Shape.t, Error.t) Result.t
+
+(** What [shape] describes, before it is laid out in native memory: for engines
+    that represent values otherwise. *)
+val repr : t -> Type.ty -> (Repr.t, Error.t) Result.t
 
 (** A coroutine's frame as [shape] lays it out, by the types of its parts, for
     what walks its values: field 0 is the [resume] closure, field 1 the union of

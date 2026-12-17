@@ -1,8 +1,8 @@
 open! Import
-open Shape
 open Type
 module Error = Shape_error
 module Resolver = Resolver
+module Repr = Repr
 
 let concrete_vars =
   { Type.Iter.ty = (fun ~guarded:_ _ -> Error ())
@@ -173,7 +173,7 @@ module Cache = struct
   module Entry = struct
     type t =
       { args : Type.arg list
-      ; shape : Shape.t
+      ; repr : Repr.t
       ; work : int
       ; depth : int
       }
@@ -314,9 +314,7 @@ let substitute_row context row =
     row
 ;;
 
-let rec struct_ t context tys =
-  let%map.Result fields = map_result tys ~f:(shape t context) in
-  Struct { repr = Repr.Default; fields }
+let rec fields t context tys = map_result tys ~f:(shape t context)
 
 (* The present entries of [row], first of each label (which shadows later ones),
    in row order. *)
@@ -370,14 +368,14 @@ and record t context row =
   let%map.Result fields =
     map_result entries ~f:(fun (_, ty) -> shape t context ty)
   in
-  Struct { repr = Repr.Default; fields }
+  Repr.Record fields
 
 and variant t context row =
   let%bind.Result entries = sorted_entries t context row in
   let%map.Result cases =
-    map_result entries ~f:(fun (_, ty) -> struct_ t context [ ty ])
+    map_result entries ~f:(fun (_, ty) -> shape t context ty)
   in
-  Union { repr = Repr.Default; cases }
+  Repr.Structural_variant cases
 
 (* Whether [step] closes a cycle, or is deeper than [max_expansions]. *)
 and cycle_check context step =
@@ -399,8 +397,8 @@ and arity ~name ~args expected =
 
 (* Builtin types and prelude meta types handled directly as scalars or pointers.
    [bool] is a byte with only 0 and 1, so has [option]'s niche. *)
-and builtin ~name ~args : (Shape.t, Error.t) Result.t option =
-  let scalar scalar = Shape.Scalar { scalar; valid = None } in
+and builtin ~name ~args : (Repr.t, Error.t) Result.t option =
+  let scalar scalar = Repr.Scalar { scalar; valid = None } in
   let with_arity expected shape =
     Some (Result.map (arity ~name ~args expected) ~f:(fun () -> shape))
   in
@@ -410,33 +408,32 @@ and builtin ~name ~args : (Shape.t, Error.t) Result.t option =
         | AMode _ -> false
         | ATy _ | ARow _ -> true)
     in
-    Some (Result.map (arity ~name ~args 1) ~f:(fun () -> Shape.Ptr))
+    Some (Result.map (arity ~name ~args 1) ~f:(fun () -> Repr.Ptr))
   in
   match Builtin_type.find name with
   | Some builtin ->
     (match builtin.kind with
-     | Int -> with_arity 0 (scalar Scalar.I64)
-     | Char -> with_arity 0 (scalar Scalar.I8)
-     | Bool ->
-       with_arity 0 (Shape.Scalar { scalar = Scalar.I8; valid = Some (0, 1) })
-     | Unit -> with_arity 0 (Struct { repr = Repr.Default; fields = [] })
-     | String | Exn -> with_arity 0 Ptr
-     | Exn_tag -> with_arity 0 (scalar Scalar.I64)
-     | Raw_ptr -> with_arity 0 (scalar Scalar.I64)
-     | Offset -> with_arity 3 (scalar Scalar.I64)
+     | Int -> with_arity 0 (scalar I64)
+     | Char -> with_arity 0 (scalar I8)
+     | Bool -> with_arity 0 (Repr.Scalar { scalar = I8; valid = Some (0, 1) })
+     | Unit -> with_arity 0 Repr.Unit
+     | String | Exn -> with_arity 0 Repr.Ptr
+     | Exn_tag -> with_arity 0 (scalar I64)
+     | Raw_ptr -> with_arity 0 (scalar I64)
+     | Offset -> with_arity 3 (scalar I64)
      | Box | Array -> ptr_with_arity ()
      | Ptr -> None
      | Error -> Some (Error Error.Error_type))
   | None ->
     (match Prelude_type.find name with
-     | Some Stag_type -> with_arity 1 Ptr
+     | Some Stag_type -> with_arity 1 Repr.Ptr
      | Some
          ( Type_ref
          | Constructor_ref
          | Field_ref
          | Value_ref
          | Module_ref
-         | Sealed_expr ) -> with_arity 0 Ptr
+         | Sealed_expr ) -> with_arity 0 Repr.Ptr
      | Some (List | Option) | None -> None)
 
 and subst_args context args =
@@ -457,16 +454,16 @@ and declared t context ~name ~args =
           one a fresh expansion gives (it may run out of work first). *)
        let cached =
          match Cache.find t.cache ~name ~args with
-         | Some { shape; work; depth; _ } ->
+         | Some { repr; work; depth; _ } ->
            (match reach context (List.length context.path + depth) with
-            | Ok () -> Some (shape, work)
+            | Ok () -> Some (repr, work)
             | Error _ -> None)
          | None -> None
        in
        (match cached with
-        | Some (shape, work) ->
+        | Some (repr, work) ->
           let%map.Result () = charge context work in
-          shape
+          repr
         | None ->
           let work_before = !(context.work) in
           let length = List.length context.path in
@@ -481,7 +478,7 @@ and declared t context ~name ~args =
           let context =
             { context with path; bindings; resolving = Int.Set.empty }
           in
-          let%bind.Result shape =
+          let%bind.Result repr =
             match declaration.kind with
             | Abstract | Abstract_unsized -> Error (Error.Abstract_type name)
             | Alias body -> shape t context body
@@ -490,26 +487,26 @@ and declared t context ~name ~args =
                 map_result
                   constructors
                   ~f:(fun (constructor : Signature.Constructor.t) ->
-                    struct_ t context constructor.args)
+                    fields t context constructor.args)
               in
-              Union { repr = Repr.Default; cases }
-            | Record fields ->
+              Repr.Variant cases
+            | Record record_fields ->
               let%map.Result fields =
-                map_result fields ~f:(fun (field : Signature.Field.t) ->
+                map_result record_fields ~f:(fun (field : Signature.Field.t) ->
                   shape t context field.ty)
               in
-              Struct { repr = Repr.Default; fields }
+              Repr.Record fields
           in
           Cache.add
             t.cache
             ~name
             { args
-            ; shape
+            ; repr
             ; work = !(context.work) - work_before
             ; depth = !(context.deepest) - length
             };
           context.deepest := Int.max deepest_before !(context.deepest);
-          Ok shape))
+          Ok repr))
 
 (* A parameter is bound to its argument as it stands, which [declared] has
    substituted: a type parameter takes a type, or a row (the record of that
@@ -569,7 +566,7 @@ and shape t context ty =
   let%bind.Result () = charge context 1 in
   expand t context ty
 
-and expand t context (ty : Type.ty) : (Shape.t, Error.t) Result.t =
+and expand t context (ty : Type.ty) : (Repr.t, Error.t) Result.t =
   match Type.canonical_ty ty with
   | TVar { id; _ } ->
     (match Map.find context.Context.bindings id with
@@ -591,15 +588,17 @@ and expand t context (ty : Type.ty) : (Shape.t, Error.t) Result.t =
           | AMode _ -> false
           | ATy _ | ARow _ -> true)
       in
-      Result.map (arity ~name ~args 1) ~f:(fun () -> Ptr))
+      Result.map (arity ~name ~args 1) ~f:(fun () -> Repr.Ptr))
     else (
       match builtin ~name ~args with
       | Some shape -> shape
       | None -> declared t context ~name ~args)
-  | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> Ok Ptr
+  | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> Ok Repr.Ptr
   | TCoroutine { frame; _ } -> shape t context frame
   | TFrame { id; args } -> frame t context ~id ~args
-  | TTuple tys -> struct_ t context tys
+  | TTuple tys ->
+    let%map.Result fields = fields t context tys in
+    Repr.Tuple fields
   | TRecord { id; row } ->
     let row = substitute_row context row in
     (match cycle_check context (Path.Step.Record (id, row)) with
@@ -631,17 +630,24 @@ and frame t context ~id ~args =
     let%bind.Result ty = expand_sealed t ~id ~args in
     shape t context ty
   | Literal literal ->
-    let%bind.Result cases =
-      literal_frame_cases t ~ids:context.ids literal ~args
-    in
+    let%bind.Result decl, held = literal_held t ~ids:context.ids literal ~args in
     let context =
       { context with bindings = Int.Map.empty; resolving = Int.Set.empty }
     in
-    let%map.Result cases = map_result cases ~f:(struct_ t context) in
-    Shape.Struct
-      { repr = Repr.Default
-      ; fields = [ Shape.Ptr; Shape.Union { repr = Repr.Default; cases } ]
-      }
+    let%map.Result held =
+      map_result held ~f:(fun ((storage : Frame_decl.Held.Storage.t), ty) ->
+        match storage with
+        | Value ->
+          let%map.Result repr = shape t context ty in
+          Repr.Frame.Held.Value repr
+        | Instance ->
+          let%map.Result repr = shape t context ty in
+          Repr.Frame.Held.Instance repr
+        | Cell -> Ok Repr.Frame.Held.Cell
+        | Static -> Ok Repr.Frame.Held.Static)
+    in
+    Repr.Frame
+      { held; layout = decl.Frame_decl.layout; cases = Frame_decl.cases decl }
 
 and expand_sealed t ~id ~args =
   match
@@ -650,23 +656,16 @@ and expand_sealed t ~id ~args =
   | Some ty -> Ok ty
   | None -> Error (Error.Unknown_frame id)
 
-(* Of each of [Frame_decl.cases], the types of what it holds at the instance
-   [args] give: a cell is its pointer. *)
-and literal_frame_cases t ~ids literal ~args =
+(* The storage of each of the literal's [held] values, and its type at the
+   instance [args] give. *)
+and literal_held t ~ids literal ~args =
   match Frames.find_literal t.frames literal with
   | None -> Error (Error.Unknown_frame (Literal literal))
   | Some decl ->
     let%map.Result bindings = bind_frame ~ids decl ~args in
-    let held = Array.of_list decl.held in
-    (* [Frame_decl.cases] stores no [Static] value. *)
-    List.map (Frame_decl.cases decl) ~f:(fun (_, indices) ->
-      List.filter_map indices ~f:(fun index ->
-        let ({ ty; storage } : Frame_decl.Held.t) = held.(index) in
-        let ty () = subst_ty ~bindings ~ids ~resolving:Int.Set.empty ty in
-        match storage with
-        | Cell -> Some (Type.ptr (ty ()))
-        | Value | Instance -> Some (ty ())
-        | Static -> None))
+    ( decl
+    , List.map decl.held ~f:(fun ({ ty; storage } : Frame_decl.Held.t) ->
+        storage, subst_ty ~bindings ~ids ~resolving:Int.Set.empty ty) )
 
 (* The variables of the literal's frame arguments, by what [args] have in their
    place. *)
@@ -724,7 +723,8 @@ let guard f =
   | exception Not_a_row id -> Error (Error.Row_expected id)
 ;;
 
-let shape t ty = guard (fun () -> shape t (context t) ty)
+let repr t ty = guard (fun () -> shape t (context t) ty)
+let shape t ty = Result.map (repr t ty) ~f:Repr.to_shape
 
 module Frame_parts = struct
   type t =
@@ -743,7 +743,15 @@ let frame_parts t coroutine =
           let%bind.Result ty = expand_sealed t ~id ~args in
           literal ty
         | TFrame { id = Literal literal; args } ->
-          literal_frame_cases t ~ids:t.ids literal ~args
+          let%map.Result decl, held = literal_held t ~ids:t.ids literal ~args in
+          let held = Array.of_list held in
+          (* [Frame_decl.cases] stores no [Static] value. *)
+          List.map (Frame_decl.cases decl) ~f:(fun (_, indices) ->
+            List.filter_map indices ~f:(fun index ->
+              match held.(index) with
+              | Cell, ty -> Some (Type.ptr ty)
+              | (Value | Instance), ty -> Some ty
+              | Static, _ -> None))
         | _ -> Error Error.Not_a_coroutine
       in
       let%map.Result cases = literal frame in

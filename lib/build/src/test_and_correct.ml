@@ -173,6 +173,7 @@ let run_js ~js_externals ~limits ~toplevel_output ~tests driver =
       Out_channel.write_all output ~data:source;
       Compiled_test_runner.run
         { prog = "node"
+        ; use_path = true
         ; args = [ output ]
         ; expect_points = Array.of_list expect_points
         }

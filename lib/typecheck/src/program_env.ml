@@ -290,7 +290,7 @@ type t =
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
   ; implicit_body_choices :
-      Functor_body_implicit_val.t Implicit_body_key.Table.t
+      Implicit_evidence.Decision.t Implicit_body_key.Table.t
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
   ; emission_owners : Canonical_name.t option Stack.t
   ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t
@@ -1468,11 +1468,13 @@ let record_functor_body_implicit t key resolved =
 
 let find_functor_body_implicit t key = find_choice t.functor_body_implicits key
 
+(* A template's generic check is what its specialisations replay: a later check
+   of it (a recheck) supersedes an earlier one. *)
 let record_implicit_body_choice t key resolved =
-  record_choice t.implicit_body_choices key resolved
+  Hashtbl.set t.implicit_body_choices ~key ~data:resolved
 ;;
 
-let find_implicit_body_choice t key = find_choice t.implicit_body_choices key
+let find_implicit_body_choice t key = Hashtbl.find t.implicit_body_choices key
 
 let with_emission_owner t owner ~f =
   Stack.push t.emission_owners owner;

@@ -187,7 +187,7 @@ and t =
   }
 
 and argument_view =
-  { names : Canonical_name.Set.t Lazy.t
+  { arg : Module_path.t
   ; seen_from : t
   }
 
@@ -4892,7 +4892,19 @@ let param_manifest t (module_ : module_) type_name =
    describing its module, only abstract; [Hidden] past a seal that omits it
    completely (so it can't be named past the seal, though values of it may flow
    out through polymorphism); otherwise [Transparent]. *)
-let type_visibility
+let argument_seen_from t (name : Canonical_name.t) =
+  List.find_map t.argument_views ~f:(fun view ->
+    Option.some_if
+      (Module_path.is_prefix name.module_ ~prefix:view.arg)
+      view.seen_from)
+;;
+
+let rec type_visibility t (name : Canonical_name.t) : Type_visibility.t =
+  match argument_seen_from t name with
+  | Some seen_from -> type_visibility seen_from name
+  | None -> own_type_visibility t name
+
+and own_type_visibility
   t
   ({ Canonical_name.module_; name = type_name } : Canonical_name.t)
   : Type_visibility.t
@@ -4946,7 +4958,14 @@ let type_visibility
          else Transparent))
 ;;
 
-let unview_for_viewpoint (viewpoint : t) (name : Canonical_name.t)
+let rec unview_for_viewpoint (viewpoint : t) (name : Canonical_name.t)
+  : Canonical_name.t option
+  =
+  match argument_seen_from viewpoint name with
+  | Some seen_from -> unview_for_viewpoint seen_from name
+  | None -> own_unview_for_viewpoint viewpoint name
+
+and own_unview_for_viewpoint (viewpoint : t) (name : Canonical_name.t)
   : Canonical_name.t option
   =
   let vp_path = viewpoint.module_.path in
@@ -7215,7 +7234,7 @@ let with_viewer_of ~viewer (target : t) : t =
 
 module Argument_view = struct
   type nonrec t = argument_view =
-    { names : Canonical_name.Set.t Lazy.t
+    { arg : Module_path.t
     ; seen_from : t
     }
 end

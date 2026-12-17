@@ -56,6 +56,13 @@ module Matched : sig
     ; row_map : Type.row Int.Map.t
     ; pres_map : Type.presence Int.Map.t
     }
+
+  val empty : t
+  val is_empty : t -> bool
+
+  (** [ty] with each variable [t] binds replaced by what it is bound to, copied
+      as [Type.map_ty] copies. *)
+  val apply : t -> fresh_id:(unit -> Type.Id.t) -> Type.ty -> Type.ty
 end
 
 (** Matches [Generic] type, row, and presence variables of [scheme] against

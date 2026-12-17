@@ -6225,6 +6225,7 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
            ; loc
            })
       ~blocks:compiled_blocks
+      ~loc
   in
   let fn : Compiled.Fn.t =
     { id = fn_id

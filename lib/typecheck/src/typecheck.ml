@@ -5355,12 +5355,16 @@ and specialize_inline_expr
             in
             let spec_module =
               Module_scope.with_viewer_of ~viewer:after_scope.module_ def_module
-              |> Module_scope.with_argument_view
-                   (Type_env.argument_view
-                      after_scope.program.type_env
-                      ~viewpoint:after_scope.module_
-                      (List.map arg_infos ~f:(fun ((lm : Local_module.t), _) ->
-                         lm.path)))
+              |> fun module_ ->
+              List.fold arg_infos ~init:module_ ~f:(fun module_ ((lm : Local_module.t), _) ->
+                let seen_from =
+                  Option.value
+                    (Module_scope.find_module_at_path after_scope.module_ lm.path)
+                    ~default:after_scope.module_
+                in
+                Module_scope.with_argument_view
+                  { arg = lm.path; seen_from }
+                  module_)
             in
             let spec_base =
               { after_scope with
@@ -5984,13 +5988,23 @@ and instantiate_and_defer_implicit
                         with
                         | Error err -> expr_fail scope ~loc err
                         | Ok (spec_ty, var_ref) ->
-                          let upper = open_at_viewpoint call_ty in
+                          (* The specialisation sees its arguments' types
+                             through their own modules: the call's type is
+                             compared as it does. *)
+                          let at_spec ty =
+                            Type_env.open_type_for_viewpoint
+                              t
+                              scope.program.type_env
+                              ~viewpoint:spec_tl.module_
+                              ty
+                          in
+                          let upper = at_spec (open_at_viewpoint call_ty) in
                           ignore
                             (subtypes_specialisation
                                ?viewpoint
                                t
                                scope
-                               ~lower:(open_at_caller spec_ty)
+                               ~lower:(at_spec (open_at_caller spec_ty))
                                ~upper
                                ~loc
                              : bool);
@@ -8337,7 +8351,8 @@ and coroutine_type
            (List.map
               scope.instance_params
               ~f:(fun (param : Instance_param.t) : Frame_recursion.Instance.t ->
-                { argument = param.argument.path
+                { name = param.name
+                ; argument = param.argument.path
                 ; type_ =
                     (fun (ref : Frames.Instance_type.t) ->
                       Option.map
@@ -8422,14 +8437,17 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
       let frames = scope.program.frames in
       let share () =
         match
-          Frames.find_literal frames code, Frames.find_literal frames literal
+          ( Frames.find_literal frames code
+          , Frames.find_literal frames literal
+          , Frames.instance_types frames code )
         with
-        | Some code_decl, Some decl
+        | _, _, Some Constructors_held -> ()
+        | Some code_decl, Some decl, _
           when Frame_decl.same_shape code_decl decl
                && same_held t scope code_decl ~code_args decl ~args ->
           Frames.mark_resumed_through_frame frames code;
           Frames.mark_resumed_through_frame frames literal
-        | Some code_decl, Some decl ->
+        | Some code_decl, Some decl, _ ->
           ignore
             (Scope.report
                scope
@@ -8443,7 +8461,7 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
                            (code_decl.held_apart @ decl.held_apart)
                      }))
              : Error_sink.Reported.t)
-        | None, _ | _, None -> ()
+        | None, _, _ | _, None, _ -> ()
       in
       (match
          ( Frames.find_literal frames code
@@ -8485,27 +8503,30 @@ and same_held
        | Ok false | Unequal_lengths -> None)
     | _ -> None
   in
-  match held_at code_decl code_args, held_at decl args with
-  | Some code_held, Some held ->
-    (match
-       List.for_all2
-         (Frame_decl.cases code_decl)
-         (Frame_decl.cases decl)
-         ~f:(fun (_, code_indices) (_, indices) ->
-           match
-             List.for_all2 code_indices indices ~f:(fun code_index index ->
-               Result.is_ok
-                 (Unify.unify_ty
-                    t
-                    ~ty1:code_held.(code_index)
-                    ~ty2:held.(index)))
-           with
-           | Ok same -> same
-           | Unequal_lengths -> false)
-     with
-     | Ok same -> same
-     | Unequal_lengths -> false)
-  | None, _ | _, None -> false
+  (* Unifies only if they are the same: otherwise nothing it unified stays. *)
+  Unify.atomically (fun () ->
+    match held_at code_decl code_args, held_at decl args with
+    | Some code_held, Some held ->
+      (match
+         List.for_all2
+           (Frame_decl.cases code_decl)
+           (Frame_decl.cases decl)
+           ~f:(fun (_, code_indices) (_, indices) ->
+             match
+               List.for_all2 code_indices indices ~f:(fun code_index index ->
+                 Result.is_ok
+                   (Unify.unify_ty
+                      t
+                      ~ty1:code_held.(code_index)
+                      ~ty2:held.(index)))
+             with
+             | Ok same -> same
+             | Unequal_lengths -> false)
+       with
+       | Ok true -> Ok ()
+       | Ok false | Unequal_lengths -> Error ())
+    | None, _ | _, None -> Error ())
+  |> Result.is_ok
 
 (* [Frame_decl.held_apart] of a literal that captures [captures]. *)
 and held_apart (scope : Scope.t) ~captures =

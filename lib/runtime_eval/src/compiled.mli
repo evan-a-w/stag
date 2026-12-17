@@ -620,6 +620,7 @@ module Expr : sig
     | Machine of
         { entry : t
         ; blocks : t array
+        ; loc : Loc.t (** Of the coroutine: each [Goto] is a step of it. *)
         }
     (** A coroutine's resume: runs [entry], then each block a [Goto] names, in
         turn, until one ends without a [Goto]: its value is the last one's. *)
@@ -792,7 +793,11 @@ end
     (not in a [Region], an [Exclave], a [Match]'s scrutinee or a non-final part
     of anything), and names one of [blocks]. A nested [Machine] is checked when
     it is made. *)
-val machine : entry:Expr.t -> blocks:Expr.t array -> Expr.t Or_error.t
+val machine
+  :  entry:Expr.t
+  -> blocks:Expr.t array
+  -> loc:Loc.t
+  -> Expr.t Or_error.t
 
 module Match_case : sig
   type t = Expr.match_case =

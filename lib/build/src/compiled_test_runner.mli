@@ -9,6 +9,7 @@ open! Import
 module Program : sig
   type t =
     { prog : string
+    ; use_path : bool (** [prog] is a command found in [PATH]. *)
     ; args : string list
     ; expect_points : string Located.t array
     (** Each [[%expect]], by the index its marker names. *)

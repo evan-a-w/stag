@@ -807,7 +807,8 @@ function $runMain(fn) {
    stdout and stderr when it is written, to STAG_HOST_FD (stderr if unset). */
 function $fdOffset(fd) {
   try {
-    return $fs.fstatSync(fd).size;
+    const st = $fs.fstatSync(fd);
+    return st.isFile() ? st.size : -1;
   } catch (e) {
     return -1;
   }
@@ -816,6 +817,13 @@ function $fdOffset(fd) {
 function $testMarker(text) {
   const host = Number($process.env.STAG_HOST_FD || "2");
   $writeFd(host, $fdOffset(1) + " " + $fdOffset(2) + " " + text + "\n");
+}
+
+function $engineFailure(e) {
+  if (e instanceof RangeError && /call stack/.test(e.message)) {
+    return "Stack overflow";
+  }
+  return e instanceof Error ? e.name + ": " + e.message : String(e);
 }
 
 function $runTests(main, tests) {
@@ -831,7 +839,10 @@ function $runTests(main, tests) {
         $testMarker("exn " + i + " " + $formatUncaughtExn(e).slice(0, -1));
         continue;
       }
-      throw e;
+      /* The engine failed (as a native runner crashes): said without its
+         stack, which names temporary files. */
+      $writeFd(2, $engineFailure(e) + "\n");
+      $process.exit(70);
     }
     $testMarker("end " + i);
   }

@@ -49,8 +49,19 @@ module Opened : sig
       definition. *)
   val ty : t -> Type.ty
 
-  (** Whether the [val] seals any frame. *)
-  val seals_frames : t -> bool
+  (** The coroutine literals whose frames [got] (the implementation's type) has
+      where [t] has a sealed frame, as the two are laid side by side, each with
+      the frame type [got] has there. *)
+  val literals_at_sealed : t -> got:Type.ty -> (Coroutine_id.t * Type.ty) list
+
+  (** [ty t] with the sealed frames where [got] has these [literals] as [got]
+      has them: what is left to check of [got] once they are reported. *)
+  val ty_with_literals
+    :  Fresh.t
+    -> t
+    -> got:Type.ty
+    -> Coroutine_id.t list
+    -> Type.ty
 end
 
 (** Opens the sealed frames [Sealed { value; _ }] and the [abstract_types] of

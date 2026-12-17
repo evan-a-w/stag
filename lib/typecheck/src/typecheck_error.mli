@@ -11,6 +11,19 @@ module Unusable_in_quote : sig
   [@@deriving compare, equal, hash, sexp_of]
 end
 
+(** An abstract type of an implicit parameter, named as the code refers to it:
+    [K.t] is [{ param = "K"; segments = []; name = "t" }]. *)
+module Instance_type_name : sig
+  type t =
+    { param : string
+    ; segments : string list
+    ; name : string
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  val to_string : t -> string
+end
+
 (** Why a quote can't embed a local of an earlier level. *)
 module Not_embeddable_why : sig
   type t =
@@ -460,9 +473,15 @@ module Kind : sig
         }
     (** A signature's [val name] seals the frame of its [index]th coroutine type
         written [_] (from 0), and its implementation gives no one frame there. *)
+    | Coroutine_holds_instance_type_constructor of
+        { types : Instance_type_name.t list }
+    (** A coroutine literal's frame holds values of [types], type constructors
+        with parameters of implicit parameters of the code around it: laid out
+        as each implicit argument has them, while a frame's variables stand only
+        for types. *)
     | Sealed_frame_holds_instance_type of
         { name : string
-        ; types : string list
+        ; types : Instance_type_name.t list
         }
     (** A signature's [val name] seals a frame its implementation gives, which
         holds values of the abstract [types] of its implicit parameters: it is

@@ -94,7 +94,54 @@ module Opened = struct
     }
 
   let ty t = t.ty
-  let seals_frames t = not (List.is_empty t.frames)
+
+  let frames_at t ~got =
+    let found = Queue.create () in
+    Type_match.walk
+      ~expand:(fun _ _ -> None)
+      { Type_match.Handlers.noop with
+        ty_var =
+          (fun var other ->
+            match other with
+            | Some other ->
+              List.iter t.frames ~f:(fun (frame : Frame.t) ->
+                match Type.canonical_ty frame.var with
+                | TVar var' when Type.Id.equal var.id var'.id ->
+                  Queue.enqueue found (var.id, other)
+                | _ -> ())
+            | None -> ())
+      }
+      (ATy t.ty)
+      ~other:(Some (ATy got));
+    Queue.to_list found
+  ;;
+
+  let literal_of ty =
+    match Type.canonical_ty ty with
+    | TFrame { id = Literal id; _ } -> Some id
+    | _ -> None
+  ;;
+
+  let literals_at_sealed t ~got =
+    List.filter_map (frames_at t ~got) ~f:(fun (_, other) ->
+      Option.map (literal_of other) ~f:(fun id -> id, other))
+    |> List.dedup_and_sort ~compare:(fun (a, _) (b, _) ->
+      Coroutine_id.compare a b)
+  ;;
+
+  let ty_with_literals fresh t ~got literals =
+    let ty_map =
+      List.fold (frames_at t ~got) ~init:Int.Map.empty ~f:(fun map (id, other) ->
+        match literal_of other with
+        | Some literal when List.mem literals literal ~equal:Coroutine_id.equal
+          -> Map.set map ~key:id ~data:other
+        | Some _ | None -> map)
+    in
+    Type_match.Matched.apply
+      { Type_match.Matched.empty with ty_map }
+      ~fresh_id:(fun () -> Fresh.id fresh)
+      t.ty
+  ;;
 end
 
 let ty_args (args : Type.arg list) =

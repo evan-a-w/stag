@@ -169,6 +169,24 @@ Tests run coroutines, as the program does.
   > EOF
   $ stag test -js co.stag
 
+An engine failure in a test (here, JavaScript's stack overflowing) fails that
+test, said without the engine's stack trace, and the tests after it still run.
+
+  $ cat > so.stag <<'EOF'
+  > let deep (x : int) : int =
+  >   let go (n : int) : int = Int.add 1 (go (Int.add n 1)) in
+  >   go x
+  > 
+  > let%expect_test "overflows" =
+  >   print_endline "before";
+  >   print_int (deep 0)
+  > 
+  > let%expect_test "after" =
+  >   print_endline "still runs";
+  >   [%expect {| still runs |}]
+  > EOF
+  $ stag test -js so.stag
+
 A toplevel that fails fails the run.
 
   $ cat > toplevel.stag <<'EOF'

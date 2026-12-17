@@ -5,12 +5,13 @@ open! Import
     see [c_runtime/stag_harness.c]. *)
 type t
 
-(** Runs [prog] (searched for in [PATH] if it has no [/]) with [args], in a
+(** Runs [prog] (searched for in [PATH] if [use_path]) with [args], in a
     process group of its own, with [env] added to the environment, its stdout
     and stderr written to those files, and its stdin a pipe written by [write]
     if [stdin_pipe], else empty. *)
 val spawn
   :  prog:string
+  -> use_path:bool
   -> args:string list
   -> env:(string * string) list
   -> stdin_pipe:bool

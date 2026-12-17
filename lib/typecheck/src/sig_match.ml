@@ -298,41 +298,29 @@ module Shown = struct
   ;;
 end
 
-(* A hint at the modality a signature needs to give a value of these modes. *)
-(* The abstract types of the implicit parameters of [ty] that the frames of its
-   coroutine literals hold, as written: [K.t]. *)
-let held_instance_types (program : Program_env.t) ty =
-  let rec params acc : Type.ty -> string list = function
+(* The abstract types of [got]'s implicit parameters that the frames of
+   [literals] hold by value. *)
+let held_instance_types (program : Program_env.t) ~got literals =
+  let rec params acc ty =
+    match Type.canonical_ty ty with
     | TImplicit { param; body } -> params (param.param :: acc) body
-    | ty ->
-      (match Type.canonical_ty ty with
-       | TImplicit _ as ty -> params acc ty
-       | _ -> List.rev acc)
+    | _ -> List.rev acc
   in
-  let params = params [] ty in
-  let found = Queue.create () in
-  let (Ok () : (unit, Nothing.t) Result.t) =
-    Type.iter_frames_ty ty ~f:(fun frame ->
-      (match frame with
-       | Literal id ->
-         Option.iter
-           (Frames.instance_types program.frames id)
-           ~f:
-             (List.iter ~f:(fun (ref : Frames.Instance_type.t) ->
-                Option.iter (List.nth params ref.param) ~f:(fun param ->
-                  Queue.enqueue
-                    found
-                    (String.concat
-                       ~sep:"."
-                       ((param
-                         :: List.map ref.segments ~f:Module_path.Segment.name)
-                        @ [ ref.name ])))))
-       | Sealed _ -> ());
-      Ok ())
-  in
-  Queue.to_list found |> List.dedup_and_sort ~compare:String.compare
+  let params = params [] got in
+  List.concat_map literals ~f:(fun id ->
+    (match Frames.instance_types program.frames id with
+     | Some (Held held) -> held
+     | Some Constructors_held | None -> [])
+    |> List.filter_map ~f:(fun (held : Frames.Instance_type.t) ->
+      let%map.Option param = List.nth params held.param in
+      { Typecheck_error.Instance_type_name.param
+      ; segments = List.map held.segments ~f:Module_path.Segment.name
+      ; name = held.name
+      }))
+  |> List.dedup_and_sort ~compare:Typecheck_error.Instance_type_name.compare
 ;;
 
+(* A hint at the modality a signature needs to give a value of these modes. *)
 let modality_suggestion ~stage ~provenance ~access =
   match Value_modality.atoms { stage; provenance; access } with
   | [] -> " (the value's mode needs no modality)"
@@ -515,20 +503,45 @@ let check_value_type
          ~loc
          (Signature_value_returns_function { name; suggested; defined_at }))
   | true ->
+    (* A literal whose frame holds its implicit parameters' abstract types is
+       laid out per argument, so it can't be the one frame a seal names: that
+       is reported on its own, and the rest of [got] checked against the
+       signature with those positions given as [got] has them. *)
+    let holding =
+      List.filter_map
+        (Frame_seal.Opened.literals_at_sealed opened ~got)
+        ~f:(fun (id, _) ->
+          match held_instance_types program ~got [ id ] with
+          | [] -> None
+          | _ :: _ -> Some id)
+    in
+    let held_reported =
+      match held_instance_types program ~got holding with
+      | [] -> false
+      | types ->
+        report
+          program
+          (Typecheck_error.create
+             ~loc
+             (Sealed_frame_holds_instance_type { name; types }));
+        true
+    in
+    let expected_ty =
+      if held_reported
+      then Frame_seal.Opened.ty_with_literals t opened ~got holding
+      else Frame_seal.Opened.ty opened
+    in
     let types_general =
       Result.is_ok
-        (sub_value
-           t
-           scope
-           ~exact:compiled_val.mut_
-           ~got
-           ~expected:(Frame_seal.Opened.ty opened))
+        (sub_value t scope ~exact:compiled_val.mut_ ~got ~expected:expected_ty)
       && Seal_bounds.implied bounds ~implementation:[ got ]
     in
     let modes_result =
       if types_general then Mode.Var.Generality.check modes_general else Ok ()
     in
-    if types_general && Result.is_ok modes_result && layouts_general ()
+    if held_reported && types_general && Result.is_ok modes_result
+    then ()
+    else if types_general && Result.is_ok modes_result && layouts_general ()
     then (
       match Frame_seal.witnesses t opened with
       | Ok { frames; abstract_types = inferred } ->
@@ -565,15 +578,6 @@ let check_value_type
              ~loc
              (Abstract_type_not_inferred
                 { type_name = type_name.name; value = name })))
-    else if Frame_seal.Opened.seals_frames opened
-            && not (List.is_empty (held_instance_types program got))
-    then
-      report
-        program
-        (Typecheck_error.create
-           ~loc
-           (Sealed_frame_holds_instance_type
-              { name; types = held_instance_types program got }))
     else (
       let outer_reasons =
         match modes_result with

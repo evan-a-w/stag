@@ -102,12 +102,13 @@ end
 module Program = struct
   type t =
     { prog : string
+    ; use_path : bool
     ; args : string list
     ; expect_points : string Located.t array
     }
 
   let of_binary ({ path; expect_points } : Compiled_binary.t) =
-    { prog = path; args = []; expect_points }
+    { prog = path; use_path = false; args = []; expect_points }
   ;;
 end
 
@@ -149,6 +150,7 @@ let run (program : Program.t) ~time_limit ~toplevel_output tests =
     let process =
       Runner_process.spawn
         ~prog:program.prog
+        ~use_path:program.use_path
         ~args:program.args
         ~env:[ "STAG_TEST_START", Int.to_string start ]
         ~stdin_pipe:false

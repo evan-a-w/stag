@@ -332,3 +332,82 @@ let _ =
     free 11
     |}]
 ;;
+
+let%expect_test "sealing a frame that holds a parameter's type reports that, \
+                 and the rest of the mismatch too" =
+  print_check_errors
+    {|
+module type Mk = sig
+  type t
+  val make : 'b -> t
+  val get : 'b -> t -> int
+end
+
+module Big = struct
+  type t = { a : int; b : int; c : int; d : int; e : int }
+  let make (_ : 'b) = { a = 1; b = 2; c = 3; d = 4; e = 5 }
+  let get (_ : 'b) (x : t) = Int.add x.a (Int.add x.b (Int.add x.c (Int.add x.d x.e)))
+end
+
+module Small = struct
+  type t = int
+  let make (_ : 'b) = 7
+  let get (_ : 'b) (x : t) = x
+end
+
+module M : sig
+  val go : {K : Mk} -> unit -> (unit =[int]=> string)[_]
+end = struct
+  let go {K : Mk} (_ : unit) : (unit =[int]=> int)[_] =
+    fun (_ : unit) => (let y = K.make () in yield 0; K.get () y)
+end
+
+let _ =
+  let mut a = M.go {Big} () in
+  let mut b = M.go {Small} () in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+
+  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])
+|};
+  [%expect {| |}]
+;;
+
+let%expect_test "a held value of a parameter's type constructor is reported \
+                 at the coroutine" =
+  print_check_errors
+    {|
+module type Mk = sig
+  type t['a]
+  val make : int -> t[int]
+  val get : t[int] -> int
+end
+
+module Big = struct
+  type t['a] = { a : 'a; b : int; c : int; d : int; e : int }
+  let make (x : int) = { a = x; b = 2; c = 3; d = 4; e = 5 }
+  let get (x : t[int]) = Int.add x.a (Int.add x.b (Int.add x.c (Int.add x.d x.e)))
+end
+
+module Small = struct
+  type t['a] = 'a
+  let make (x : int) = x
+  let get (x : t[int]) = x
+end
+
+let go {K : Mk} (_ : unit) =
+  fun (_ : unit) => (let y = K.make 1 in yield 0; K.get y)
+
+let _ =
+  let mut a = go {Big} () in
+  let mut b = go {Small} () in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])
+|};
+  [%expect {| |}]
+;;

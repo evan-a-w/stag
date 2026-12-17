@@ -348,6 +348,39 @@ let res = loop 0
     |}]
 ;;
 
+let%expect_test "fuel catches a coroutine's loop between its blocks" =
+  let source =
+    {|
+let mk (n : int) : (unit =[int]=> int)[_] =
+  fun (_ : unit) =>
+    let loop (i : int) : int =
+      match Int.equal i 0 with
+      | true -> loop 0
+      | false -> (yield i; loop (Int.sub i 1))
+    in
+    loop n
+
+let res =
+  let mut c = mk 2 in
+  let _ = resume (&c) () in
+  let _ = resume (&c) () in
+  resume (&c) ()
+|}
+  in
+  let limits = { Limits.unlimited with fuel = Some 10_000; time_limit = None } in
+  let driver =
+    check_with ~interpreter:Runtime_eval.interpreter ~limits source
+  in
+  let err =
+    Driver.eval ~limits driver
+    |> Result.error
+    |> Option.value_exn
+    |> format_eval_error
+  in
+  print_endline err;
+  [%expect {| |}]
+;;
+
 let%expect_test "closures, partials, mutable locals/cells/globals, and nested \
                  Ptr stores"
   =
