@@ -460,6 +460,13 @@ module Kind : sig
         }
     (** A signature's [val name] seals the frame of its [index]th coroutine type
         written [_] (from 0), and its implementation gives no one frame there. *)
+    | Sealed_frame_holds_instance_type of
+        { name : string
+        ; types : string list
+        }
+    (** A signature's [val name] seals a frame its implementation gives, which
+        holds values of the abstract [types] of its implicit parameters: it is
+        laid out as each argument has them, so is no one frame. *)
     | Sealed_frame_ability_not_held of
         { name : string
         ; index : int

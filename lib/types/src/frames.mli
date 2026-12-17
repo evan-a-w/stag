@@ -7,6 +7,24 @@ type t
 
 val create : unit -> t
 
+(** An abstract type of an implicit parameter of the code around a literal: of
+    its [param]th (outermost first), the type [name] of its module [segments]. *)
+module Instance_type : sig
+  type t =
+    { param : int
+    ; segments : Module_path.segment list
+    ; name : string
+    }
+  [@@deriving sexp_of, equal]
+end
+
+(** The abstract types of implicit parameters the generic check of the literal
+    [id] found its frame holds by value, in order. *)
+val record_instance_types : t -> Coroutine_id.t -> Instance_type.t list -> unit
+
+(** [None] until the literal's generic check is closed. *)
+val instance_types : t -> Coroutine_id.t -> Instance_type.t list option
+
 (** Records the frame of the literal [id]. A literal is checked once, but a
     check that is undone and redone records it anew, so a later one replaces an
     earlier. *)
@@ -34,22 +52,24 @@ val record_copy
 
 val find_literal : t -> Coroutine_id.t -> Frame_decl.t option
 
-(** Records that the code of the literal [id] depends on type variables of the
-    code around it that its frame's arguments do not take: instances of it at
-    the same arguments may run differently. *)
-val mark_site_dependent : t -> Coroutine_id.t -> unit
+(** Once the literal [id]'s frame arguments are complete:
+    [Frame_decl.abstract_self_types] of its declaration. *)
+val close_literal : t -> Coroutine_id.t -> id:(unit -> Type.Id.t) -> unit
 
-(** Records that frames of the literal [id] may be of another literal's type, or
-    of a type other literals' frames are of (a specialisation's literal of the
-    code it specialises): such a frame is resumed through the frame, which runs
-    the code of the literal that made it. *)
-val mark_shared_type : t -> Coroutine_id.t -> unit
+(** Records that a resume of a frame of the literal [id] must go through the
+    frame, which runs the code of the literal that made it, rather than call the
+    code its type names: as the code of [id] depends on type variables of the
+    code around it that its frame's arguments do not take (instances of it at
+    the same arguments may run differently), or as frames of [id] may be of
+    another literal's type, or of a type other literals' frames are of (a
+    specialisation's literal of the code it specialises). *)
+val mark_resumed_through_frame : t -> Coroutine_id.t -> unit
 
 (** Whether every frame of the literal [id] at the same arguments runs the same
     code, so that a resume knowing its frame's type can call its resume
     function: [id] is not site dependent, and has no copy (a copy's spliced code
-    may differ), and frames of it share no type ([mark_shared_type]). Once
-    false, it stays false. *)
+    may differ), and is not [mark_resumed_through_frame]. Once false, it stays
+    false. *)
 val resumes_by_type : t -> Coroutine_id.t -> bool
 
 module Sealed : sig

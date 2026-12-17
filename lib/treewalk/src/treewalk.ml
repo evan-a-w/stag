@@ -2736,11 +2736,7 @@ and coroutine_frame_op
           [%message "A frame's literal is unknown" (id : Coroutine_id.t)]
     in
     let held = Array.of_list decl.held in
-    let is_stored index =
-      match held.(index).storage with
-      | Value | Cell | Instance -> true
-      | Static -> false
-    in
+    let is_stored index = Frame_decl.Held.is_stored held.(index) in
     let stored pairs =
       List.filter_map pairs ~f:(fun (index, ident) ->
         Option.some_if (is_stored index) ident)

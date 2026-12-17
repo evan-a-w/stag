@@ -243,9 +243,15 @@ instance (where the frame holds the instance's own local). Its layout so
 doesn't depend on the argument. A call's specialisation gives out frames of
 its own literal where the function's type has the generic check's literal (or
 a sealed frame standing for it): `subtypes_specialisation` checks the two are
-laid out alike (`Frame_decl.same_shape`), unifies their arguments, and records
-both as sharing a type (`Frames.mark_shared_type`), so their resumes are
-through the frame, not by type. A local instance's `val` with type variables
+laid out alike (`Frame_decl.same_shape`) and hold the same types once each
+declaration is instantiated at the arguments the code gives it (`same_held`),
+and records both as resumed through the frame, not by type
+(`Frames.mark_resumed_through_frame`). The parameters' abstract types (a
+`{C : Copy}` whose `C.t` is left abstract) that the generic check's literal
+holds by value are arguments of its frame (`Frames.instance_types`, appended
+to the extension; `Frame_decl.abstract_self_types` makes them the
+declaration's variables), so each specialisation substitutes its argument's
+types for them, and the frame is laid out by them. A local instance's `val` with type variables
 of its own is instantiated at each use, so a coroutine holds what it refers
 to apart (`Frame_decl.held_apart`): a specialisation to such an instance is
 laid out otherwise, an error (`Specialised_coroutine_layout`) naming the

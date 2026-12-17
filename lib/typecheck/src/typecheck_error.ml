@@ -398,6 +398,10 @@ module Kind = struct
         { name : string
         ; index : int
         }
+    | Sealed_frame_holds_instance_type of
+        { name : string
+        ; types : string list
+        }
     | Sealed_frame_ability_not_held of
         { name : string
         ; index : int
@@ -771,6 +775,7 @@ let splice_evaluation_error t =
     | Frame_ability_outside_signature
     | Frame_ability_unsealed
     | Sealed_frame_not_determined _
+    | Sealed_frame_holds_instance_type _
     | Sealed_frame_ability_not_held _
     | Abstract_type_not_inferred _
     | Locality_in_mode_argument
@@ -1785,6 +1790,18 @@ let rec kind_message (kind : Kind.t) ~show =
        parameters (which must be distinct type variables there)"
       type_name
       value
+  | Sealed_frame_holds_instance_type { name; types } ->
+    sprintf
+      "The signature seals the frame of %s, but its implementation's frame \
+       holds values of %s, the abstract type%s of its implicit parameters: it \
+       is laid out as each implicit argument has %s, so it is no one frame. \
+       Leave the frame unsealed, or name the type%s in the implicit \
+       parameter's signature (with type t = 'a)"
+      name
+      (String.concat ~sep:", " types)
+      (if List.length types = 1 then "" else "s")
+      (if List.length types = 1 then "it" else "them")
+      (if List.length types = 1 then "" else "s")
   | Sealed_frame_not_determined { name; index } ->
     sprintf
       "The implementation of %s does not give the frame of its coroutine type \

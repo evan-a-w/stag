@@ -31,7 +31,8 @@ val local_module_of_static
     [template] applied to static [resolved_args]. The specialised binding is
     registered in [program.implicit_specializations], [program.toplevels], and
     [program.pending_specializations] before its body is checked, supporting
-    direct and mutual recursion. *)
+    direct and mutual recursion. The specialisation sees the arguments' own
+    types as [viewpoint] does ([Module_scope.with_argument_views]). *)
 val specialize_toplevel_static
   :  ?row_keys:Type_key.row list
   -> ?bound_row_scheme:Implicit_resolve.Resolved.t Row_argument.t

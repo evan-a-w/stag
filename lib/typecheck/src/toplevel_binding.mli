@@ -80,6 +80,9 @@ type t = private
       (Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list)
         option
   ; bound_row_scheme : Module_path.t Row_argument.t option
+  ; specialises : Canonical_name.t option
+  (** Of a specialisation: the toplevel whose code it is, whose generic check's
+      choices of implicits it replays. *)
   ; mutable row_implicits : (int * Canonical_name.t list) list
   ; whole_annot : bool
   ; annot : Syntax.Type_expr.t option
@@ -115,6 +118,7 @@ val create
   -> ?bound_implicits:
        Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list
   -> ?bound_row_scheme:Module_path.t Row_argument.t
+  -> ?specialises:Canonical_name.t
   -> ?whole_annot:bool
   -> ?of_module_code:bool
   -> ?declared_value:bool

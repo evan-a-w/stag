@@ -1283,15 +1283,26 @@ and check_toplevel_in
           Allocation_sites.create toplevel.ident ~fresh:(fun () ->
             Program_env.allocation_id program)
         in
-        let body, functor_body_sites =
-          if toplevel.of_module_code
-             && (Module_scope.in_instance toplevel.module_
-                 || (Module_scope.in_functor_body toplevel.module_
-                     && not (Toplevel_binding.is_specialization toplevel)))
+        let body, functor_body_sites, implicit_choices =
+          if not toplevel.of_module_code
+          then toplevel.expr, None, None
+          else if Module_scope.in_instance toplevel.module_
+                  || (Module_scope.in_functor_body toplevel.module_
+                      && not (Toplevel_binding.is_specialization toplevel))
           then (
             let body, index = Implicit_specialize.index_sites toplevel.expr in
-            body, Some index)
-          else toplevel.expr, None
+            body, Some index, None)
+          else (
+            let body, index = Implicit_specialize.index_sites toplevel.expr in
+            let choices : Scope.Implicit_choices.t =
+              match toplevel.specialises with
+              | Some template -> { template; replay = true }
+              | None ->
+                { template = Typed.Toplevel_ident.name toplevel.ident
+                ; replay = false
+                }
+            in
+            body, Some index, Some choices)
         in
         let base_scope =
           { Scope.program
@@ -1339,6 +1350,7 @@ and check_toplevel_in
               (Typed.Toplevel_ident.name toplevel.ident).name
           ; functor_body_sites
           ; functor_body_site = None
+          ; implicit_choices
           ; expansion = false
           ; warnings = Module_scope.warnings toplevel.module_
           ; yield_target = Outside
@@ -4288,8 +4300,8 @@ and materialize_resolved_as_local
                   ; _
                   } ->
                 let f_module =
-                  Module_scope.specialised_for
-                    ~caller:cur_scope.module_
+                  Module_scope.with_viewer_of
+                    ~viewer:cur_scope.module_
                     decl_scope
                 in
                 let implicit_instance =
@@ -5327,15 +5339,28 @@ and specialize_inline_expr
             let in_functor_specialization =
               Module_scope.in_instance def_module
             in
-            let functor_body_binding, functor_body_sites =
+            let implicit_choices =
               if in_functor_specialization
+              then None
+              else
+                Option.map
+                  after_scope.implicit_choices
+                  ~f:(fun (choices : Scope.Implicit_choices.t) ->
+                    { choices with replay = true })
+            in
+            let functor_body_binding, functor_body_sites =
+              if in_functor_specialization || Option.is_some implicit_choices
               then functor_body_binding, functor_body_sites
               else "", None
             in
             let spec_module =
-              Module_scope.specialised_for
-                ~caller:after_scope.module_
-                def_module
+              Module_scope.with_viewer_of ~viewer:after_scope.module_ def_module
+              |> Module_scope.with_argument_view
+                   (Type_env.argument_view
+                      after_scope.program.type_env
+                      ~viewpoint:after_scope.module_
+                      (List.map arg_infos ~f:(fun ((lm : Local_module.t), _) ->
+                         lm.path)))
             in
             let spec_base =
               { after_scope with
@@ -5371,6 +5396,7 @@ and specialize_inline_expr
               ; functor_body_binding
               ; functor_body_sites
               ; functor_body_site = None
+              ; implicit_choices
               }
             in
             (* As a toplevel's body is checked from its module. *)
@@ -8242,10 +8268,11 @@ and coroutine_type
     else None
   in
   (* A generalized local's generic variables are its own, instantiated where it
-     is used, not the frame's. *)
+     is used, not the frame's; a value of an implicit argument is held by
+     reference, whatever its type. *)
   let frame_ty ident =
     if Suspension_plan.is_polymorphic ident
-       && not (List.mem instances ident ~equal:Typed.Ident.equal)
+       || List.mem instances ident ~equal:Typed.Ident.equal
     then None
     else Option.map (Typed.Ident.find_info ident) ~f:(fun info -> info.ty)
   in
@@ -8306,6 +8333,25 @@ and coroutine_type
          ~ty
          ~args:base_args
          ~extension
+         ~instances:
+           (List.map
+              scope.instance_params
+              ~f:(fun (param : Instance_param.t) : Frame_recursion.Instance.t ->
+                { argument = param.argument.path
+                ; type_ =
+                    (fun (ref : Frames.Instance_type.t) ->
+                      Option.map
+                        (Local_module.find_type
+                           param.argument
+                           (List.map ref.segments ~f:Module_path.Segment.name
+                            @ [ ref.name ]))
+                        ~f:(fun name ->
+                          Type_env.expand_aliases_for_viewpoint
+                            t
+                            scope.program.type_env
+                            ~viewpoint:scope.module_
+                            (Type.TCon (name, []))))
+                }))
          ~arg:pattern
          ~body));
   List.fold_right instance_lets ~init:node ~f:(fun (ident, value) in_ ->
@@ -8329,16 +8375,20 @@ and coroutine_type
    literal of the specialisation is of the code's own literal's type where
    [upper] has that: the two are laid out alike ([Frame_decl.same_shape]), as
    the literal's frame holds the arguments' values alike in every check
-   ([instance_uses]), and frames of both are resumed through the frame
-   ([Frames.mark_shared_type]). *)
+   ([instance_uses]) and its values have the types the code's have there
+   ([same_held]), and frames of both are resumed through the frame
+   ([Frames.mark_resumed_through_frame]). *)
 and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
   let literals = Queue.create () in
   let in_upper = Coroutine_id.Hash_set.create () in
+  let seal_failed = ref false in
   let (Ok () : (unit, Nothing.t) Result.t) =
     Type.iter_frames_ty upper ~f:(fun frame ->
       (match frame with
        | Literal id -> Hash_set.add in_upper id
-       | Sealed _ -> ());
+       | Sealed { value; _ } ->
+         if Option.is_some (Program_env.failed_seal scope.program value.module_)
+         then seal_failed := true);
       Ok ())
   in
   let lower =
@@ -8356,7 +8406,14 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
           var
         | Sealed _ -> TFrame { id; args })
   in
-  let subtypes = Scope.subtypes ?viewpoint t scope ~lower ~upper ~loc in
+  (* A sealed frame whose seal failed has no implementation to stand for. *)
+  let subtypes ~lower ~upper =
+    let subtypes () = Scope.subtypes ?viewpoint t scope ~lower ~upper ~loc in
+    if !seal_failed
+    then Program_env.with_muted scope.program true ~f:subtypes
+    else subtypes ()
+  in
+  let result = subtypes ~lower ~upper in
   Queue.iter literals ~f:(fun (var, literal, args) ->
     let own = Type.TFrame { id = Literal literal; args } in
     match Type.canonical_ty var with
@@ -8367,18 +8424,11 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
         match
           Frames.find_literal frames code, Frames.find_literal frames literal
         with
-        | Some code_decl, Some decl when Frame_decl.same_shape code_decl decl ->
-          Frames.mark_shared_type frames code;
-          Frames.mark_shared_type frames literal;
-          ignore
-            (Scope.subtypes
-               ?viewpoint
-               t
-               scope
-               ~lower:(TFrame { id = Literal code; args })
-               ~upper:var
-               ~loc
-             : bool)
+        | Some code_decl, Some decl
+          when Frame_decl.same_shape code_decl decl
+               && same_held t scope code_decl ~code_args decl ~args ->
+          Frames.mark_resumed_through_frame frames code;
+          Frames.mark_resumed_through_frame frames literal
         | Some code_decl, Some decl ->
           ignore
             (Scope.report
@@ -8396,14 +8446,66 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
         | None, _ | _, None -> ()
       in
       (match
-         Frames.find_literal frames code, Frames.find_literal frames literal
+         ( Frames.find_literal frames code
+         , Frames.find_literal frames literal
+         , Frames.instance_types frames code )
        with
-       | Some _, Some _ -> share ()
-       | None, _ | _, None -> Scope.add_pending_check scope share)
-    | _ ->
-      ignore
-        (Scope.subtypes ?viewpoint t scope ~lower:own ~upper:var ~loc : bool));
-  subtypes
+       | Some _, Some _, Some _ -> share ()
+       | None, _, _ | _, None, _ | _, _, None ->
+         Scope.add_pending_check scope share)
+    | _ -> ignore (subtypes ~lower:own ~upper:var : bool));
+  result
+
+(* Whether [code]'s frame at [code_args] holds values of the same types, alike,
+   as [literal]'s, a specialisation's copy of it, at [args]. *)
+and same_held
+  t
+  (scope : Scope.t)
+  (code_decl : Frame_decl.t)
+  ~code_args
+  (decl : Frame_decl.t)
+  ~args
+  =
+  let held_at (decl : Frame_decl.t) args =
+    match
+      Scheme.instantiate
+        t
+        ~rank:scope.rank
+        (TTuple
+           (TTuple decl.args
+            :: List.map decl.held ~f:(fun (held : Frame_decl.Held.t) -> held.ty)
+           ))
+    with
+    | TTuple (TTuple decl_args :: held) ->
+      (match
+         List.for_all2 decl_args args ~f:(fun ty1 ty2 ->
+           Result.is_ok (Unify.unify_ty t ~ty1 ~ty2))
+       with
+       | Ok true -> Some (Array.of_list held)
+       | Ok false | Unequal_lengths -> None)
+    | _ -> None
+  in
+  match held_at code_decl code_args, held_at decl args with
+  | Some code_held, Some held ->
+    (match
+       List.for_all2
+         (Frame_decl.cases code_decl)
+         (Frame_decl.cases decl)
+         ~f:(fun (_, code_indices) (_, indices) ->
+           match
+             List.for_all2 code_indices indices ~f:(fun code_index index ->
+               Result.is_ok
+                 (Unify.unify_ty
+                    t
+                    ~ty1:code_held.(code_index)
+                    ~ty2:held.(index)))
+           with
+           | Ok same -> same
+           | Unequal_lengths -> false)
+     with
+     | Ok same -> same
+     | Unequal_lengths -> false)
+  | None, _ | _, None -> false
 
 (* [Frame_decl.held_apart] of a literal that captures [captures]. *)
 and held_apart (scope : Scope.t) ~captures =

@@ -15,6 +15,12 @@ module Held = struct
     ; storage : Storage.t
     }
   [@@deriving sexp_of]
+
+  let is_stored t =
+    match t.storage with
+    | Value | Cell | Instance -> true
+    | Static -> false
+  ;;
 end
 
 module Layout = struct
@@ -52,12 +58,7 @@ end
 
 let cases { held; layout = { captures; live }; _ } =
   let held = Array.of_list held in
-  let stored =
-    List.filter ~f:(fun index ->
-      match held.(index).storage with
-      | Value | Cell | Instance -> true
-      | Static -> false)
-  in
+  let stored = List.filter ~f:(fun index -> Held.is_stored held.(index)) in
   ((Case.Start, stored captures)
    :: List.mapi live ~f:(fun i live ->
      Case.Suspended i, stored (captures @ live)))
@@ -66,12 +67,7 @@ let cases { held; layout = { captures; live }; _ } =
 
 let stored_layout { held; layout = { captures; live }; _ } =
   let held = Array.of_list held in
-  let stored =
-    List.filter ~f:(fun index ->
-      match held.(index).storage with
-      | Value | Cell | Instance -> true
-      | Static -> false)
-  in
+  let stored = List.filter ~f:(fun index -> Held.is_stored held.(index)) in
   { Layout.captures = stored captures; live = List.map live ~f:stored }
 ;;
 
@@ -103,3 +99,27 @@ module Resume = struct
     | _ -> None
   ;;
 end
+
+let abstract_self_types t ~id =
+  let vars = Canonical_name.Table.create () in
+  let abstract ty =
+    Type.rewrite_cons
+      ty
+      ~id
+      ~needs_rewrite:(fun (name : Canonical_name.t) ->
+        Module_path.is_self name.module_)
+      ~rewrite_con:(fun ~expanding:_ name args ->
+        match args with
+        | [] ->
+          `Replace
+            (Hashtbl.find_or_add vars name ~default:(fun () ->
+               Type.TVar (Type.Var.create (id ()) Generic)))
+        | _ :: _ -> `Unchanged)
+  in
+  { t with
+    args = List.map t.args ~f:abstract
+  ; held =
+      List.map t.held ~f:(fun (held : Held.t) ->
+        { held with ty = abstract held.ty })
+  }
+;;

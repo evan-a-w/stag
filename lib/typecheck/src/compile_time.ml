@@ -103,6 +103,7 @@ let run_at_compile_time
             functor_body_binding = "$splice"
           ; functor_body_sites = Some index
           ; functor_body_site = None
+          ; implicit_choices = None
           }
         , expr ))
       else scope, expr

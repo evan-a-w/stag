@@ -48,6 +48,9 @@ module Opened : sig
       fresh variable (one per occurrence), and each one inferred by its
       definition. *)
   val ty : t -> Type.ty
+
+  (** Whether the [val] seals any frame. *)
+  val seals_frames : t -> bool
 end
 
 (** Opens the sealed frames [Sealed { value; _ }] and the [abstract_types] of

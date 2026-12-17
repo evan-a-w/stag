@@ -183,9 +183,12 @@ and t =
   ; hooks : compiled_hooks option
       (* Of the check viewing it, if its program has none: of another program
          viewing a [shared] root. *)
-  ; caller : t option
-  (* Of a specialisation's code: the scope of the call it is made for, whose
-     view of sealed types it shares. *)
+  ; argument_views : argument_view list
+  }
+
+and argument_view =
+  { names : Canonical_name.Set.t Lazy.t
+  ; seen_from : t
   }
 
 and entry =
@@ -509,7 +512,7 @@ let at_end ?viewer module_ =
   ; hidden = None
   ; layer
   ; hooks = Option.bind viewer ~f:(fun (viewer : program) -> viewer.compiled)
-  ; caller = None
+  ; argument_views = []
   }
 ;;
 
@@ -1521,7 +1524,7 @@ and register_into
         ; hidden = None
         ; layer = None
         ; hooks = None
-        ; caller = None
+        ; argument_views = []
         }
       in
       (match toplevel.txt with
@@ -2946,7 +2949,7 @@ let instantiate
       ; hidden = None
       ; layer = None
       ; hooks = None
-      ; caller = None
+      ; argument_views = []
       }
     in
     let arg_paths = List.map args ~f:(fun arg -> arg.path) in
@@ -7210,8 +7213,15 @@ let with_viewer_of ~viewer (target : t) : t =
   with_viewer ~viewer:(viewer_of viewer) target
 ;;
 
-let specialised_for ~caller (target : t) : t =
-  { (with_viewer_of ~viewer:caller target) with caller = Some caller }
+module Argument_view = struct
+  type nonrec t = argument_view =
+    { names : Canonical_name.Set.t Lazy.t
+    ; seen_from : t
+    }
+end
+
+let with_argument_view view t =
+  { t with argument_views = view :: t.argument_views }
 ;;
 
-let caller t = t.caller
+let argument_views t = t.argument_views

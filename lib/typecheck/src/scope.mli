@@ -34,6 +34,17 @@ module Local_implicit_fun : sig
     }
 end
 
+(** Where the choices of implicit arguments in a toplevel's code are recorded:
+    its generic check records them, its specialisations (and those of the local
+    implicit functions in it) replay them, so that a specialisation runs the
+    code the generic check typed. *)
+module Implicit_choices : sig
+  type t =
+    { template : Canonical_name.t
+    ; replay : bool
+    }
+end
+
 (** The coroutine literal whose body is being checked: what its [yield]s and
     [yield_from]s are typed against. *)
 module Coroutine_ctx : sig
@@ -125,6 +136,9 @@ type t =
   ; functor_body_binding : string
   ; functor_body_sites : (Syntax.Expr.t -> int list option) option
   ; functor_body_site : int list option
+  ; implicit_choices : Implicit_choices.t option
+  (** Of code not in a functor's body whose implicit arguments are indexed by
+      [functor_body_sites]: of the toplevel whose generic check chooses them. *)
   ; expansion : bool (** See [Reporter.expansion]. *)
   ; warnings : Warning.Settings.t
   (** At the code: those of its module, changed by enclosing [warning]

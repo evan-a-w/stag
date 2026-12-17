@@ -30,6 +30,9 @@ module Held : sig
     ; storage : Storage.t
     }
   [@@deriving sexp_of]
+
+  (** Whether the frame holds it: it is not [Static]. *)
+  val is_stored : t -> bool
 end
 
 (** Which held values each state of the frame holds, by index into [held]. *)
@@ -96,3 +99,9 @@ module Resume : sig
   (** [input -> step], of a [TCoroutine]; [None] of any other type. *)
   val closure : Type.ty -> Type.ty option
 end
+
+(** [t] with each abstract type of an implicit parameter of the code around the
+    literal (a [Module_path.self] root's) a variable of the declaration, as its
+    other variables are: an instance's arguments give it, as they give each
+    instance's own frame its types. *)
+val abstract_self_types : t -> id:(unit -> Type.Id.t) -> t

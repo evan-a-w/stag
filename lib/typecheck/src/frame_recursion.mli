@@ -7,6 +7,15 @@ open! Import
     frames (not behind a [box], [ptr] or other indirection), would be infinitely
     large. *)
 
+(** An implicit argument of the code around a literal: its module, and the type
+    member it has in place of one of the parameter's. *)
+module Instance : sig
+  type t =
+    { argument : Module_path.t
+    ; type_ : Frames.Instance_type.t -> Type.ty option
+    }
+end
+
 (** A coroutine literal of the component being checked. The last argument of its
     frame, its extension, is the variables of what the frame holds that its
     other arguments do not mention, so that instances of the frame hold their
@@ -22,6 +31,7 @@ module Pending : sig
     -> ty:Type.ty
     -> args:Type.ty list
     -> extension:Type.ty
+    -> instances:Instance.t list
     -> arg:Typed.Pattern.t
     -> body:Typed.Expr.t
     -> t
@@ -31,7 +41,7 @@ end
 
 (** Before a [let] of rank [rank] generalises: adds to the extensions of
     [pending] the variables they are to have that it generalises, and marks
-    [Frames.mark_site_dependent] those whose code has other variables it
+    [Frames.mark_resumed_through_frame] those whose code has other variables it
     generalises. *)
 val extend
   :  Fresh.t
@@ -54,5 +64,5 @@ val finish
 (** Once the [let]s around the literals of [pending] have generalised, each
     toplevel's included: marks those whose code has a mode variable one of them
     generalised that the literal's type does not name, which its instances then
-    run at as where they are made ([Frames.mark_site_dependent]). *)
+    run at as where they are made ([Frames.mark_resumed_through_frame]). *)
 val generalized : frames:Frames.t -> Pending.t list -> unit

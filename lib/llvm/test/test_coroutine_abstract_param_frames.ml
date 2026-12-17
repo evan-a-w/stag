@@ -1,0 +1,334 @@
+open! Import
+open Test_helpers
+
+(* Coroutine literals of functions with implicit parameters whose frames hold
+   values of the parameters' abstract types: the frame's type takes those types
+   last in its extension, so each specialisation's frames are laid out as its
+   arguments have them, and a signature can only seal such a frame if it names
+   them. *)
+
+let%expect_test "a sealed frame whose parameter's type is abstract and unused" =
+  diff_source
+    ~js:true
+    {|
+module IC = struct type t = int let free (_ : t @ local) = () let copy (x : t) = x end
+module M : sig
+  val go : {C : Copy} -> int -> (unit =[int]=> int)[_]
+end = struct
+  let go {C : Copy} (n : int) : (unit =[int]=> int)[_] =
+    fun (_ : unit) => (yield n; Int.add n 1)
+end
+
+let _ =
+  let mut a = M.go {IC} 3 in
+  let _ = resume (&a) () in
+  match resume (&a) () with Return v -> print_int v | Yield _ -> ()
+|};
+  [%expect {| 4 |}]
+;;
+
+let%expect_test "a sealed copyable frame that holds none of its parameter's \
+                 values"
+  =
+  diff_source
+    ~js:true
+    {|
+module type P = sig
+  type t
+  val wrap : 'b -> t
+  val get : t -> int
+end
+
+type counted = { id : int }
+implicit module Counted : Copy with type t = counted = struct
+  type t = counted
+  let free (x : t @ local) = print_endline (String.append "free " (Int.to_string x.id))
+  let copy (x : t) = print_endline (String.append "copy " (Int.to_string x.id)); { id = Int.add x.id 10 }
+end
+
+module M : sig
+  val go : {K : P} -> counted -> (unit =[int]=> int)[_ : Copy]
+end = struct
+  let go {K : P} (c : counted) : (unit =[int]=> int)[_] =
+    fun (_ : unit) => (let d = copy c in yield 0; Int.add d.id c.id)
+end
+
+module Glob = struct
+  type t = int
+  let wrap (_ : 'b) = 9
+  let get (x : t) = x
+end
+
+let show (s : step[int, int]) =
+  match s with
+  | Yield n -> print_endline (String.append "yield " (Int.to_string n))
+  | Return n -> print_endline (String.append "return " (Int.to_string n))
+
+let _ =
+  let mut a = M.go {Glob} { id = 1 } in
+  show (resume (&a) ());
+  let mut b = copy a in
+  show (resume (&b) ());
+  show (resume (&a) ());
+  free a; free b
+|};
+  [%expect
+    {|
+    copy 1
+    yield 0
+    copy 1
+    copy 11
+    return 32
+    return 12
+    free 1
+    free 11
+    |}]
+;;
+
+let%expect_test "a sealed frame that holds none of its parameter's values" =
+  diff_source
+    ~js:true
+    {|
+module type P = sig
+  type t
+  val wrap : 'b -> t
+  val get : t -> int
+end
+
+type counted = { id : int }
+implicit module Counted : Copy with type t = counted = struct
+  type t = counted
+  let free (x : t @ local) = print_endline (String.append "free " (Int.to_string x.id))
+  let copy (x : t) = print_endline (String.append "copy " (Int.to_string x.id)); { id = Int.add x.id 10 }
+end
+
+module M : sig
+  val go : {K : P} -> counted -> (unit =[int]=> int)[_]
+end = struct
+  let go {K : P} (c : counted) : (unit =[int]=> int)[_] =
+    fun (_ : unit) => (let d = copy c in yield 0; Int.add d.id c.id)
+end
+
+module Glob = struct
+  type t = int
+  let wrap (_ : 'b) = 9
+  let get (x : t) = x
+end
+
+let show (s : step[int, int]) =
+  match s with
+  | Yield n -> print_endline (String.append "yield " (Int.to_string n))
+  | Return n -> print_endline (String.append "return " (Int.to_string n))
+
+let _ =
+  let mut a = M.go {Glob} { id = 1 } in
+  show (resume (&a) ());
+  let mut b = M.go {Glob} { id = 5 } in let _ = resume (&b) () in
+  show (resume (&b) ());
+  show (resume (&a) ());
+  ()
+|};
+  [%expect
+    {|
+    copy 1
+    yield 0
+    copy 5
+    return 20
+    return 12
+    |}]
+;;
+
+let%expect_test "unsealed: a capture of the parameter's abstract type" =
+  diff_source
+    ~js:true
+    {|
+module IC = struct type t = int let free (_ : t @ local) = () let copy (x : t) = Int.add x 100 end
+let go {C : Copy} (x : C.t) (n : int) =
+  fun (_ : unit) => (yield n; let y = C.copy x in Int.add n 1)
+let _ =
+  let mut a = go {IC} 1 3 in
+  let _ = resume (&a) () in
+  let mut b = go {IC} 1 3 in let _ = resume (&b) () in
+  (match resume (&a) () with Return v -> print_int v | Yield _ -> ());
+  (match resume (&b) () with Return v -> print_int v | Yield _ -> ());
+  print_endline ""
+|};
+  [%expect {| 44 |}]
+;;
+
+let%expect_test "unsealed: a live value of the parameter's abstract type" =
+  diff_source
+    ~js:true
+    {|
+module type Mk = sig
+  type t
+  val make : 'b -> t
+  val get : 'b -> t -> int
+end
+
+module Big = struct
+  type t = { a : int; b : int; c : int; d : int; e : int }
+  let make (_ : 'b) = { a = 1; b = 2; c = 3; d = 4; e = 5 }
+  let get (_ : 'b) (x : t) = Int.add x.a (Int.add x.b (Int.add x.c (Int.add x.d x.e)))
+end
+
+module Small = struct
+  type t = int
+  let make (_ : 'b) = 7
+  let get (_ : 'b) (x : t) = x
+end
+
+let go {K : Mk} (_ : unit) =
+  fun (_ : unit) => (let y = K.make () in yield 0; K.get () y)
+
+let _ =
+  let mut a = go {Big} () in
+  let mut b = go {Small} () in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])
+|};
+  [%expect {| 15, 7 |}]
+;;
+
+let%expect_test "sealed: the parameter's type named by a type variable" =
+  diff_source
+    ~js:true
+    {|
+module type Mk = sig
+  type t
+  val make : 'b -> t
+  val get : 'b -> t -> int
+end
+
+module Big = struct
+  type t = { a : int; b : int; c : int; d : int; e : int }
+  let make (_ : 'b) = { a = 1; b = 2; c = 3; d = 4; e = 5 }
+  let get (_ : 'b) (x : t) = Int.add x.a (Int.add x.b (Int.add x.c (Int.add x.d x.e)))
+end
+
+module Small = struct
+  type t = int
+  let make (_ : 'b) = 7
+  let get (_ : 'b) (x : t) = x
+end
+
+module M : sig
+  val go : {K : Mk with type t = 'k} -> unit -> (unit =[int]=> int)[_]
+end = struct
+  let go {K : Mk with type t = 'k} (_ : unit) : (unit =[int]=> int)[_] =
+    fun (_ : unit) => (let y = K.make () in yield 0; K.get () y)
+end
+
+let _ =
+  let mut a = M.go {Big} () in
+  let mut b = M.go {Small} () in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+
+  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])
+|};
+  [%expect {| 15, 7 |}]
+;;
+
+let%expect_test "sealed: a live value of the parameter's abstract type" =
+  print_check_errors
+    {|
+module type Mk = sig
+  type t
+  val make : 'b -> t
+  val get : 'b -> t -> int
+end
+
+module Big = struct
+  type t = { a : int; b : int; c : int; d : int; e : int }
+  let make (_ : 'b) = { a = 1; b = 2; c = 3; d = 4; e = 5 }
+  let get (_ : 'b) (x : t) = Int.add x.a (Int.add x.b (Int.add x.c (Int.add x.d x.e)))
+end
+
+module Small = struct
+  type t = int
+  let make (_ : 'b) = 7
+  let get (_ : 'b) (x : t) = x
+end
+
+module M : sig
+  val go : {K : Mk} -> unit -> (unit =[int]=> int)[_]
+end = struct
+  let go {K : Mk} (_ : unit) : (unit =[int]=> int)[_] =
+    fun (_ : unit) => (let y = K.make () in yield 0; K.get () y)
+end
+
+let _ =
+  let mut a = M.go {Big} () in
+  let mut b = M.go {Small} () in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+
+  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])
+|};
+  [%expect
+    {| The signature seals the frame of go, but its implementation's frame holds values of K.t, the abstract type of its implicit parameters: it is laid out as each implicit argument has it, so it is no one frame. Leave the frame unsealed, or name the type in the implicit parameter's signature (with type t = 'a) |}]
+;;
+
+let%expect_test "a static instance's value of type variables of its own" =
+  diff_source
+    ~js:true
+    {|
+module type P = sig
+  type t
+  val wrap : 'b -> t
+  val get : t -> int
+end
+
+type counted = { id : int }
+implicit module Counted : Copy with type t = counted = struct
+  type t = counted
+  let free (x : t @ local) = print_endline (String.append "free " (Int.to_string x.id))
+  let copy (x : t) = print_endline (String.append "copy " (Int.to_string x.id)); { id = Int.add x.id 10 }
+end
+
+module M : sig
+  val go : {K : P} -> counted -> (unit =[int]=> int)[_ : Copy]
+end = struct
+  let go {K : P} (c : counted) : (unit =[int]=> int)[_] =
+    fun (_ : unit) => (let d = copy c in yield (K.get (K.wrap ())); Int.add d.id c.id)
+end
+
+module Glob = struct
+  type t = int
+  let wrap (_ : 'b) = 9
+  let get (x : t) = x
+end
+
+let show (s : step[int, int]) =
+  match s with
+  | Yield n -> print_endline (String.append "yield " (Int.to_string n))
+  | Return n -> print_endline (String.append "return " (Int.to_string n))
+
+let _ =
+  let mut a = M.go {Glob} { id = 1 } in
+  show (resume (&a) ());
+  let mut b = copy a in
+  show (resume (&b) ());
+  show (resume (&a) ());
+  free a; free b
+|};
+  [%expect
+    {|
+    copy 1
+    yield 9
+    copy 1
+    copy 11
+    return 32
+    return 12
+    free 1
+    free 11
+    |}]
+;;

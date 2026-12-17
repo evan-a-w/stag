@@ -713,6 +713,15 @@ val ensure_types : t -> Type.ty -> unit
     patterns. *)
 val ensure_expr_types : t -> Typed.Expr.t -> unit
 
+(** What a specialisation made at [viewpoint] for implicit arguments [args] (the
+    paths of their modules) sees of their types: the types they mention, as
+    [viewpoint] sees them. *)
+val argument_view
+  :  t
+  -> viewpoint:Module_scope.t
+  -> Module_path.t list
+  -> Module_scope.Argument_view.t
+
 (** Opens abstract type aliases and view types visible from [viewpoint] within
     [ty], preserving all unification and mode variables. *)
 val open_type_for_viewpoint

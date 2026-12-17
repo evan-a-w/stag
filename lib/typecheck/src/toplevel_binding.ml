@@ -67,6 +67,7 @@ type t =
       (Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list)
         option
   ; bound_row_scheme : Module_path.t Row_argument.t option
+  ; specialises : Canonical_name.t option
   ; mutable row_implicits : (int * Canonical_name.t list) list
   ; whole_annot : bool
   ; annot : Syntax.Type_expr.t option
@@ -103,6 +104,7 @@ let create
   ?(implicit_params = [])
   ?bound_implicits
   ?bound_row_scheme
+  ?specialises
   ?(whole_annot = false)
   ?(of_module_code = true)
   ?(declared_value = false)
@@ -125,6 +127,7 @@ let create
     ; implicit_params
     ; bound_implicits
     ; bound_row_scheme
+    ; specialises
     ; row_implicits = []
     ; whole_annot
     ; kind

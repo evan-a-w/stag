@@ -299,6 +299,40 @@ module Shown = struct
 end
 
 (* A hint at the modality a signature needs to give a value of these modes. *)
+(* The abstract types of the implicit parameters of [ty] that the frames of its
+   coroutine literals hold, as written: [K.t]. *)
+let held_instance_types (program : Program_env.t) ty =
+  let rec params acc : Type.ty -> string list = function
+    | TImplicit { param; body } -> params (param.param :: acc) body
+    | ty ->
+      (match Type.canonical_ty ty with
+       | TImplicit _ as ty -> params acc ty
+       | _ -> List.rev acc)
+  in
+  let params = params [] ty in
+  let found = Queue.create () in
+  let (Ok () : (unit, Nothing.t) Result.t) =
+    Type.iter_frames_ty ty ~f:(fun frame ->
+      (match frame with
+       | Literal id ->
+         Option.iter
+           (Frames.instance_types program.frames id)
+           ~f:
+             (List.iter ~f:(fun (ref : Frames.Instance_type.t) ->
+                Option.iter (List.nth params ref.param) ~f:(fun param ->
+                  Queue.enqueue
+                    found
+                    (String.concat
+                       ~sep:"."
+                       ((param
+                         :: List.map ref.segments ~f:Module_path.Segment.name)
+                        @ [ ref.name ])))))
+       | Sealed _ -> ());
+      Ok ())
+  in
+  Queue.to_list found |> List.dedup_and_sort ~compare:String.compare
+;;
+
 let modality_suggestion ~stage ~provenance ~access =
   match Value_modality.atoms { stage; provenance; access } with
   | [] -> " (the value's mode needs no modality)"
@@ -531,6 +565,15 @@ let check_value_type
              ~loc
              (Abstract_type_not_inferred
                 { type_name = type_name.name; value = name })))
+    else if Frame_seal.Opened.seals_frames opened
+            && not (List.is_empty (held_instance_types program got))
+    then
+      report
+        program
+        (Typecheck_error.create
+           ~loc
+           (Sealed_frame_holds_instance_type
+              { name; types = held_instance_types program got }))
     else (
       let outer_reasons =
         match modes_result with

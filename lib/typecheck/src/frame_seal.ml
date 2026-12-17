@@ -94,6 +94,7 @@ module Opened = struct
     }
 
   let ty t = t.ty
+  let seals_frames t = not (List.is_empty t.frames)
 end
 
 let ty_args (args : Type.arg list) =

@@ -119,6 +119,20 @@ module Functor_body_implicit_key : sig
   include Hashable.S_plain with type t := t
 end
 
+(** The site of an implicit argument in the code of a toplevel ([template]), by
+    [Implicit_specialize.index_sites]. *)
+module Implicit_body_key : sig
+  type t =
+    { template : Canonical_name.t
+    ; loc : Loc.t
+    ; site : int list
+    ; slot : Implicit_evidence.Slot.t
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
 module Functor_body_implicit_val : sig
   type resolved = Implicit_evidence.Decision.t [@@deriving equal, sexp_of]
 
@@ -274,6 +288,10 @@ type t = private
   ; sig_macros : Sig_macro.t list Loc.Table.t
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
+  ; implicit_body_choices :
+      Functor_body_implicit_val.t Implicit_body_key.Table.t
+  (** What the generic check of a toplevel's code chose for its implicit
+      arguments, which its specialisations replay. *)
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
   ; emission_owners : Canonical_name.t option Stack.t
   ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t
@@ -731,6 +749,19 @@ val record_functor_body_implicit
 val find_functor_body_implicit
   :  t
   -> Functor_body_implicit_key.t
+  -> Functor_body_implicit_val.resolved option
+
+(** Records what the generic check of a toplevel's code chose at [key]. *)
+val record_implicit_body_choice
+  :  t
+  -> Implicit_body_key.t
+  -> Functor_body_implicit_val.resolved
+  -> unit
+
+(** What the generic check chose at [key], if it always chose the same. *)
+val find_implicit_body_choice
+  :  t
+  -> Implicit_body_key.t
   -> Functor_body_implicit_val.resolved option
 
 (** Runs [f] with [owner] as the active emission owner ([Some cn] while checking

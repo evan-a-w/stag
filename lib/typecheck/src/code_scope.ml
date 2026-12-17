@@ -62,6 +62,7 @@ let toplevel_scope
   ; functor_body_binding = ""
   ; functor_body_sites = None
   ; functor_body_site = None
+  ; implicit_choices = None
   ; expansion = false
   ; warnings = Module_scope.warnings module_
   ; yield_target = Outside

@@ -166,11 +166,18 @@ and specialize_toplevel_static
         Toplevel_binding.create
           ?bound_implicits
           ?bound_row_scheme
+          ~specialises:tl_cn
           ~whole_annot:template.whole_annot
           ~of_module_code:template.of_module_code
           ~ident
           ~module_:
-            (Module_scope.specialised_for ~caller:viewpoint template.module_)
+            (Module_scope.with_viewer_of ~viewer:viewpoint template.module_
+             |> Module_scope.with_argument_view
+                  (Type_env.argument_view
+                     program.type_env
+                     ~viewpoint
+                     (arg_paths @ List.map row_args ~f:(fun (_, _, _, p) -> p)))
+            )
           ~kind:template.kind
           ~annot:template.annot
           ~mode:template.mode
@@ -257,9 +264,26 @@ let replay_functor_body_implicit
 ;;
 
 let at_site (scope : Scope.t) ~loc ~slot ~search ~replay =
-  if Option.is_none scope.functor_body_sites
-  then Result.map (search ()) ~f:fst
-  else (
+  match scope.functor_body_sites, scope.implicit_choices with
+  | None, _ -> Result.map (search ()) ~f:fst
+  | Some _, Some { template; replay = replaying } ->
+    let key =
+      Option.map scope.functor_body_site ~f:(fun site ->
+        { Program_env.Implicit_body_key.template; loc; site; slot })
+    in
+    if replaying
+    then (
+      match
+        Option.bind key ~f:(Program_env.find_implicit_body_choice scope.program)
+      with
+      | Some decision -> replay ~specialized:true (Some decision)
+      | None -> Result.map (search ()) ~f:fst)
+    else (
+      let%map.Result value, decision = search () in
+      Option.iter key ~f:(fun key ->
+        Program_env.record_implicit_body_choice scope.program key decision);
+      value)
+  | Some _, None ->
     let key =
       Option.map scope.functor_body_site ~f:(fun site ->
         { Program_env.Functor_body_implicit_key.body_module =
@@ -287,7 +311,7 @@ let at_site (scope : Scope.t) ~loc ~slot ~search ~replay =
       let%map.Result value, decision = search () in
       Option.iter key ~f:(fun key ->
         Program_env.record_functor_body_implicit scope.program key decision);
-      value))
+      value)
 ;;
 
 let resolve_at_site ?entry scope ~slot ~loc ctx ob =

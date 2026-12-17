@@ -34,6 +34,13 @@ module Local_implicit_fun = struct
     }
 end
 
+module Implicit_choices = struct
+  type t =
+    { template : Canonical_name.t
+    ; replay : bool
+    }
+end
+
 module Coroutine_ctx = struct
   type t =
     { id : Coroutine_id.t
@@ -119,6 +126,7 @@ type t =
   ; functor_body_binding : string
   ; functor_body_sites : (Syntax.Expr.t -> int list option) option
   ; functor_body_site : int list option
+  ; implicit_choices : Implicit_choices.t option
   ; expansion : bool
   ; warnings : Warning.Settings.t
   ; yield_target : Yield_target.t

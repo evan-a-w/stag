@@ -1123,7 +1123,7 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   call through the resume function the frame stores (its first word): an
   erased (`unsized`) frame, a literal with polymorphic (`Static`) captures,
   one whose code depends on type or mode variables its frame's arguments
-  don't take (`Frames.mark_site_dependent`; this includes a literal resuming
+  don't take (`Frames.mark_resumed_through_frame`; this includes a literal resuming
   a frame of its own enclosing function, at that function's generalised
   result modes), and copies of literals in code
   (`Frames.record_copy`, as a copy's splices may differ). The first word is
@@ -1226,6 +1226,15 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   give (a static instance's value is a toplevel, not a capture): a redesign
   would record, while checking the body, which parameter values are reached
   through the parameter, the same in every check.
+- A frame whose literal holds, by value, a value of an implicit parameter's
+  abstract type (`{C : Copy}` without `with type t = 'a`, holding a `C.t`)
+  can't be sealed: its type would need to name the parameter's type, which
+  the signature can't (unify's escape check of the parameter's `#self`
+  rejects it), so it is `Sealed_frame_holds_instance_type`, suggesting to
+  name the type (`with type t = 'a`) or not seal the frame. Unsealed, the
+  type is an argument of the frame (`Frames.instance_types`). A design: a
+  sealed frame type parameterised by the implicit parameters' abstract types,
+  instantiated at each use from the call's implicit arguments.
 - A partial application of a toplevel function held across a suspension makes
   the frame uncopyable: it is held as a closure, since its arity and whether
   it is a `let mut` are not known when the suspension plan is made. Partial

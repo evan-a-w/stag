@@ -156,6 +156,21 @@ module Functor_body_implicit_key = struct
   include Hashable.Make_plain (T)
 end
 
+module Implicit_body_key = struct
+  module T = struct
+    type t =
+      { template : Canonical_name.t
+      ; loc : Loc.t
+      ; site : int list
+      ; slot : Implicit_evidence.Slot.t
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 module Functor_body_implicit_val = struct
   type resolved = Implicit_evidence.Decision.t [@@deriving equal, sexp_of]
 
@@ -274,6 +289,8 @@ type t =
   ; sig_macros : Sig_macro.t list Loc.Table.t
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
+  ; implicit_body_choices :
+      Functor_body_implicit_val.t Implicit_body_key.Table.t
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
   ; emission_owners : Canonical_name.t option Stack.t
   ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t
@@ -879,6 +896,7 @@ let create
             raise_s [%message "Program_env.evaluate_sig_macro_fn: unset"])
       ; sig_macros = Loc.Table.create ()
       ; functor_body_implicits = Functor_body_implicit_key.Table.create ()
+      ; implicit_body_choices = Implicit_body_key.Table.create ()
       ; emission_deps = Canonical_name.Table.create ()
       ; emission_owners = Stack.create ()
       ; collecting_emission_deps = Stack.create ()
@@ -1424,21 +1442,37 @@ let with_specialize_depth t ~f =
     ~finally:(fun () -> t.specialize_depth <- next - 1)
 ;;
 
-let record_functor_body_implicit t key resolved =
-  Hashtbl.update t.functor_body_implicits key ~f:(function
-    | None -> Functor_body_implicit_val.Same resolved
-    | Some (Same prev) ->
-      if Functor_body_implicit_val.equal_resolved prev resolved
-      then Same prev
-      else Varies
-    | Some Varies -> Varies)
+let record_choice table key resolved =
+  Hashtbl.update
+    table
+    key
+    ~f:(fun (prev : Functor_body_implicit_val.t option) ->
+      match prev with
+      | None -> Same resolved
+      | Some (Same prev) ->
+        if Functor_body_implicit_val.equal_resolved prev resolved
+        then Same prev
+        else Varies
+      | Some Varies -> Varies)
 ;;
 
-let find_functor_body_implicit t key =
-  match Hashtbl.find t.functor_body_implicits key with
-  | Some (Same r) -> Some r
+let find_choice table key =
+  match Hashtbl.find table key with
+  | Some (Functor_body_implicit_val.Same r) -> Some r
   | Some Varies | None -> None
 ;;
+
+let record_functor_body_implicit t key resolved =
+  record_choice t.functor_body_implicits key resolved
+;;
+
+let find_functor_body_implicit t key = find_choice t.functor_body_implicits key
+
+let record_implicit_body_choice t key resolved =
+  record_choice t.implicit_body_choices key resolved
+;;
+
+let find_implicit_body_choice t key = find_choice t.implicit_body_choices key
 
 let with_emission_owner t owner ~f =
   Stack.push t.emission_owners owner;
