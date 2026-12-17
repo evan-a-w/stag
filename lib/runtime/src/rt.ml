@@ -328,6 +328,9 @@ external shadow_pop_frame_raw : raw -> unit = "stag_rt_ocaml_shadow_pop_frame"
 external shadow_depth_raw : raw -> int = "stag_rt_ocaml_shadow_depth"
 [@@noalloc]
 
+external shadow_is_empty_raw : raw -> bool = "stag_rt_ocaml_shadow_is_empty"
+[@@noalloc]
+
 external shadow_slot_count_raw : raw -> int = "stag_rt_ocaml_shadow_slot_count"
 [@@noalloc]
 
@@ -617,7 +620,7 @@ let[@inline] [@zero_alloc] shadow_push t ~slots =
 
 let[@inline] [@zero_alloc] shadow_pop t ~slots =
   check_live t ~name:"shadow_pop";
-  if Int.(shadow_depth_raw t.raw = 0)
+  if shadow_is_empty_raw t.raw
   then fail [%message "Rt.shadow_pop: empty shadow stack"];
   let top = shadow_top_slots_raw t.raw in
   if Int.(top <> slots)
@@ -630,7 +633,7 @@ let[@inline] [@zero_alloc] shadow_pop t ~slots =
 
 let[@inline] [@zero_alloc] shadow_pop_frame t =
   check_live t ~name:"shadow_pop_frame";
-  if Int.(shadow_depth_raw t.raw = 0)
+  if shadow_is_empty_raw t.raw
   then fail [%message "Rt.shadow_pop_frame: empty shadow stack"];
   shadow_pop_frame_raw t.raw
 ;;

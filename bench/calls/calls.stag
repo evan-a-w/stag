@@ -1,0 +1,48 @@
+(* Call overhead of compiled code: see docs/perf-calls.md and callgrind.sh. *)
+
+let rec_list n =
+  let go n acc =
+    match Int.equal n 0 with
+    | true -> acc
+    | false -> go (Int.sub n 1) (Cons (Box.make (n, acc)))
+  in
+  go n []
+
+(* A small function with a pointer argument and no calls. *)
+let head_or l d =
+  match l with
+  | [] -> d
+  | Cons *(x, _) -> x
+
+(* Non-tail recursion: a frame rooting [rest] across each call. *)
+let sum l =
+  match l with
+  | [] -> 0
+  | Cons *(x, rest) -> Int.add x (sum rest)
+
+(* Calls through a closure, each allocating. *)
+let map f l =
+  match l with
+  | [] -> []
+  | Cons *(x, rest) -> Cons (Box.make (f x, map f rest))
+
+let fold f acc l =
+  match l with
+  | [] -> acc
+  | Cons *(x, rest) -> fold f (f acc x) rest
+
+let main =
+  let l = rec_list 1000 in
+  let loop i acc =
+    match Int.equal i 1000 with
+    | true -> acc
+    | false ->
+      let doubled = map (fun (x : int) -> Int.mul x 2) l in
+      let s =
+        Int.add
+          (sum doubled)
+          (fold (fun (a : int) (x : int) -> Int.add a (head_or l x)) 0 l)
+      in
+      loop (Int.add i 1) (Int.rem (Int.add acc s) 1000003)
+  in
+  print_endline (Int.to_string (loop 0 0))

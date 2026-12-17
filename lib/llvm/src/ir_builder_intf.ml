@@ -11,6 +11,7 @@ module Fn_attr = struct
   type t =
     | Noreturn
     | Returns_twice
+    | Cold
   [@@deriving sexp_of, compare, equal]
 end
 

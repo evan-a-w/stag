@@ -539,6 +539,150 @@ static void test_data_stack(void) {
  * 5. Shadow Stack Growth & Pointer Stability
  * ========================================================================= */
 
+/* What compiled code does to push and pop a frame (lib/llvm/src/emit.ml):
+ * a bump of the shadow stack's top, calling the runtime only to cross a
+ * chunk boundary; only the pointer words are zeroed (here, all of them). */
+static char **cc_field(size_t off) {
+  return (char **)(void *)((char *)stag_shadow_current + off);
+}
+
+static uint64_t *cc_push(size_t n_ptrs) {
+  uint64_t bytes = STAG_SHADOW_FRAME_HEADER_BYTES + 8U * (uint64_t)n_ptrs;
+  char *top = *cc_field(STAG_SHADOW_STACK_OFF_TOP);
+  char *limit = *cc_field(STAG_SHADOW_STACK_OFF_LIMIT);
+  char *frame;
+  if ((uint64_t)((uintptr_t)limit - (uintptr_t)top) >= bytes) {
+    *cc_field(STAG_SHADOW_STACK_OFF_TOP) = top + bytes;
+    frame = top;
+  } else {
+    frame = (char *)stag_shadow_enter_chunk(bytes);
+  }
+  char **ss_frame = cc_field(STAG_SHADOW_STACK_OFF_FRAME);
+  memcpy(frame + STAG_SHADOW_FRAME_OFF_PREV, ss_frame, sizeof(char *));
+  uint64_t desc = stag_header_ptr_only((uint64_t)n_ptrs, STAG_COLOR_UNMARKED);
+  memcpy(frame + STAG_SHADOW_FRAME_OFF_DESC, &desc, sizeof(desc));
+  *ss_frame = frame;
+  uint64_t *data = (uint64_t *)(void *)(frame + STAG_SHADOW_FRAME_HEADER_BYTES);
+  memset(data, 0, 8U * n_ptrs);
+  return data;
+}
+
+static void cc_pop(uint64_t *data) {
+  char *frame = (char *)data - STAG_SHADOW_FRAME_HEADER_BYTES;
+  memcpy(cc_field(STAG_SHADOW_STACK_OFF_FRAME), frame + STAG_SHADOW_FRAME_OFF_PREV,
+         sizeof(char *));
+  if (frame == *cc_field(STAG_SHADOW_STACK_OFF_CHUNK_START)) {
+    stag_shadow_leave_chunk();
+  } else {
+    *cc_field(STAG_SHADOW_STACK_OFF_TOP) = frame;
+  }
+}
+
+static void cc_set(uint64_t *data, size_t i, void *p) {
+  memcpy(&data[i], &p, sizeof(p));
+}
+
+static void *cc_get(const uint64_t *data, size_t i) {
+  void *p = NULL;
+  memcpy(&p, &data[i], sizeof(p));
+  return p;
+}
+
+/* Recursion [depth] deep, each frame rooting a string across a GC; returns
+ * the number of intact strings. */
+static int cc_recurse(int depth, size_t n_ptrs) {
+  if (depth == 0) {
+    stag_gc_collect();
+    return 0;
+  }
+  uint64_t *f = cc_push(n_ptrs);
+  cc_set(f, n_ptrs - 1U, stag_string_of_int(depth));
+  int intact = cc_recurse(depth - 1, n_ptrs);
+  void *s = cc_get(f, n_ptrs - 1U);
+  void *expect = stag_string_of_int(depth);
+  if (stag_string_len(s) == stag_string_len(expect) &&
+      memcmp(stag_string_data(s), stag_string_data(expect), stag_string_len(s)) == 0) {
+    intact++;
+  }
+  cc_pop(f);
+  return intact;
+}
+
+/* Pushes [depth] frames, then raises if [raise]. */
+static void cc_raise_at(int depth, bool raise) {
+  if (depth == 0) {
+    if (raise) {
+      stag_raise(stag_alloc_exn_string(STAG_EXN_FAILURE, "deep"));
+    }
+    return;
+  }
+  uint64_t *f = cc_push(100U);
+  cc_set(f, 0U, stag_string_of_int(depth));
+  cc_raise_at(depth - 1, raise);
+  cc_pop(f);
+}
+
+static void test_compiled_shadow_frames(void) {
+  stag_rt_init(0, NULL);
+  char *top0 = *cc_field(STAG_SHADOW_STACK_OFF_TOP);
+
+  /* Frames crossing many chunks (and one bigger than a chunk) stay rooted. */
+  CHECK(cc_recurse(3000, 3U) == 3000);
+  CHECK(cc_recurse(5, 20000U) == 5);
+  CHECK(stag_shadow_depth() == 0U);
+  CHECK(*cc_field(STAG_SHADOW_STACK_OFF_TOP) == top0);
+  check_invariants_ok("compiled frames");
+
+  /* Oscillating across a chunk boundary reuses the next chunk. */
+  int fill = 0;
+  uint64_t *fills[8192];
+  for (;;) {
+    char *top = *cc_field(STAG_SHADOW_STACK_OFF_TOP);
+    char *limit = *cc_field(STAG_SHADOW_STACK_OFF_LIMIT);
+    if ((size_t)(limit - top) < STAG_SHADOW_FRAME_HEADER_BYTES + 8U) {
+      break;
+    }
+    CHECK(fill < 8192);
+    fills[fill++] = cc_push(1U);
+  }
+  uint64_t *across = cc_push(1U);
+  cc_pop(across);
+  for (int i = 0; i < 100; i++) {
+    uint64_t *again = cc_push(1U);
+    CHECK(again == across);
+    cc_pop(again);
+  }
+  CHECK(stag_shadow_depth() == (size_t)fill);
+  while (fill > 0) {
+    cc_pop(fills[--fill]);
+  }
+  CHECK(*cc_field(STAG_SHADOW_STACK_OFF_TOP) == top0);
+
+  /* Raising unwinds frames across chunks back to the handler's. */
+  uint64_t *outer = cc_push(1U);
+  cc_set(outer, 0U, stag_string_alloc("outer", 5U));
+  char *top_at_handler = *cc_field(STAG_SHADOW_STACK_OFF_TOP);
+  stag_exn_frame_t h;
+  stag_exn_push(&h);
+  if (_setjmp(h.env) == 0) {
+    cc_raise_at(2000, true);
+    CHECK(0 && "should have raised");
+  } else {
+    void *exn = stag_take_pending_exn();
+    CHECK(stag_exn_id(exn) == STAG_EXN_FAILURE);
+  }
+  CHECK(stag_shadow_depth() == 1U);
+  CHECK(*cc_field(STAG_SHADOW_STACK_OFF_TOP) == top_at_handler);
+  stag_gc_collect();
+  CHECK(memcmp(stag_string_data(cc_get(outer, 0U)), "outer", 5U) == 0);
+  CHECK(cc_recurse(1000, 2U) == 1000);
+  cc_pop(outer);
+  CHECK(*cc_field(STAG_SHADOW_STACK_OFF_TOP) == top0);
+  check_invariants_ok("compiled frames end");
+  stag_rt_shutdown();
+  printf("compiled shadow frames: ok\n");
+}
+
 static void test_shadow_stack(void) {
   stag_rt_init(0, NULL);
   CHECK(stag_shadow_depth() == 0U);
@@ -3001,7 +3145,7 @@ static void test_capture_root_pool_and_exn_abi(void) {
   /* Verify stag_exn_frame_t unified 512-byte layout. */
   CHECK(sizeof(stag_exn_frame_t) == 512U);
   CHECK(offsetof(stag_exn_frame_t, env) == 0U);
-  CHECK(offsetof(stag_exn_frame_t, shadow_depth) == 472U);
+  CHECK(offsetof(stag_exn_frame_t, shadow_frame) == 472U);
   CHECK(offsetof(stag_exn_frame_t, region_mark) == 480U);
   CHECK(offsetof(stag_exn_frame_t, region_depth) == 488U);
   CHECK(offsetof(stag_exn_frame_t, region_pos) == 496U);
@@ -3461,6 +3605,24 @@ int main(int argc, char **argv) {
   if (argc >= 3 && strcmp(argv[1], "--mode") == 0) {
     const char *mode = argv[2];
 
+    /* A frame pushed by compiled code with a corrupt descriptor is caught
+     * when the GC scans it. */
+    if (strcmp(mode, "bad-compiled-frame") == 0) {
+      stag_rt_init(0, NULL);
+      uint64_t *f = cc_push(1U);
+      uint64_t bad = UINT64_C(0xFC); /* kind 63 */
+      memcpy((char *)f - STAG_SHADOW_FRAME_HEADER_BYTES + STAG_SHADOW_FRAME_OFF_DESC,
+             &bad, sizeof(bad));
+      stag_gc_collect();
+      return 0;
+    }
+    /* Compiled code's allocation entry point checks headers only in a
+     * -DSTAG_RT_DEBUG runtime. */
+    if (strcmp(mode, "bad-compiled-alloc") == 0) {
+      stag_rt_init(0, NULL);
+      (void)stag_gc_alloc(UINT64_C(0xFC));
+      return 0;
+    }
     if (strcmp(mode, "argv") == 0) {
       /* Shift past --mode argv so argv[1..] are the user's test args. */
       stag_rt_init(argc - 2, argv + 2);
@@ -3763,6 +3925,7 @@ int main(int argc, char **argv) {
   test_gc_and_invariants();
   test_data_stack();
   test_shadow_stack();
+  test_compiled_shadow_frames();
   test_exceptions();
   test_primitives();
   test_multi_instance();

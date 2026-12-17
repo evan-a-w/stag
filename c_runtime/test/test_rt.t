@@ -6,6 +6,7 @@ Core unit and stress tests for libstag_rt.a:
   gc & invariants: ok
   data stack: ok
   shadow stack: ok
+  compiled shadow frames: ok
   exceptions: ok
   primitives: ok
   multi-instance: ok
@@ -140,3 +141,21 @@ Fatal runtime errors:
   $ ./test_rt.exe --mode erase-external 2>&1
   Fatal error: err.stag:5: Stag.Code.erase: ("An external is not code" (symbol strlen))
   [2]
+
+The runtime built with -DSTAG_RT_DEBUG passes the same tests:
+
+  $ ./test_rt_debug.exe | tail -1
+  all c_runtime tests passed
+
+A frame compiled code pushed with a corrupt descriptor is caught when the GC
+scans it, in both builds:
+
+  $ ./test_rt.exe --mode bad-compiled-frame 2>&1 | grep -o 'shadow stack frame.*: .*' | sed 's/0x[0-9a-f]*/ADDR/'
+  shadow stack frame ADDR: invalid block kind
+  $ ./test_rt_debug.exe --mode bad-compiled-frame 2>&1 | grep -o 'shadow stack frame.*: .*' | sed 's/0x[0-9a-f]*/ADDR/'
+  shadow stack frame ADDR: invalid block kind
+
+The debug build also checks the headers compiled code allocates with:
+
+  $ ./test_rt_debug.exe --mode bad-compiled-alloc 2>&1 | grep -o 'stag_rt_gc_alloc: .*'
+  stag_rt_gc_alloc: invalid block kind

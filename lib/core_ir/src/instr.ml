@@ -244,6 +244,52 @@ module Op = struct
       List.iter args ~f
   ;;
 
+  let can_collect = function
+    | Gc_alloc _
+    | Gc_alloc_array _
+    | Direct_call _
+    | Indirect_call _
+    | Runtime_call _
+    | Extern_c_call _ -> true
+    | Const_i64 _
+    | Const_i32 _
+    | Const_i16 _
+    | Const_i8 _
+    | Const_f64 _
+    | Null_ptr _
+    | Static_addr _
+    | Fn_addr _
+    | Global_addr _
+    | Scalar_slot_addr _
+    | Frame_addr
+    | Exn_slot_addr _
+    | Binop _
+    | Icmp _
+    | Neg _
+    | Not _
+    | Trunc _
+    | Zext _
+    | Sext _
+    | Ptr_to_int _
+    | Int_to_ptr _
+    | Addr_space_cast _
+    | Ptr_add _
+    | Load _
+    | Store _
+    | Memcpy _
+    | Memzero _
+    | Clear_region_ptrs _
+    | Clear_all_dead_region_ptrs
+    | Region_alloc _
+    | Region_alloc_array _
+    | Region_enter
+    | Region_exit _
+    | Exn_push _
+    | Exn_pop _
+    | Exn_setjmp _
+    | Opaque _ -> false
+  ;;
+
   let iter_names t ~(f : Name.t -> unit) =
     match t with
     | Static_addr sid -> f (Static sid)

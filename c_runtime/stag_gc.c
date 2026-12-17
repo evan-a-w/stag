@@ -487,6 +487,17 @@ static bool should_collect(const stag_gc_state_t *gc, uint64_t words) {
   return words > threshold || gc->allocated_words > (threshold - words);
 }
 
+static void *gc_alloc_trusted(stag_rt_t *rt, uint64_t header) {
+  uint64_t footprint = stag_heap_footprint_words_rt(rt, header);
+  if (should_collect(&rt->gc, footprint)) {
+    stag_rt_gc_collect(rt);
+  }
+  void *block = stag_heap_alloc_trusted_rt(rt, header);
+  rt->gc.allocated_words += footprint;
+  rt->gc.total_heap_words += footprint;
+  return block;
+}
+
 void *stag_rt_gc_alloc(stag_rt_t *rt, uint64_t header) {
   stag_rt_require(rt, "stag_rt_gc_alloc");
   const char *err = stag_validate_fixed_header(
@@ -495,14 +506,7 @@ void *stag_rt_gc_alloc(stag_rt_t *rt, uint64_t header) {
   if (err != NULL) {
     stag_rt_fatal("stag_rt_gc_alloc: %s", err);
   }
-  uint64_t footprint = stag_heap_footprint_words_rt(rt, header);
-  if (should_collect(&rt->gc, footprint)) {
-    stag_rt_gc_collect(rt);
-  }
-  void *block = stag_heap_alloc_rt(rt, header);
-  rt->gc.allocated_words += footprint;
-  rt->gc.total_heap_words += footprint;
-  return block;
+  return gc_alloc_trusted(rt, header);
 }
 
 void *stag_rt_gc_alloc_array(stag_rt_t *rt,
@@ -731,7 +735,7 @@ const char *stag_rt_gc_check_invariants(stag_rt_t *rt) {
   inv_ctx_t ctx = {rt, NULL, 0, INV_ORIGIN_SHADOW, false};
 
   /* 1. Shadow stack roots (may hold live data-stack pointers). */
-  for (stag_shadow_frame_t *f = rt->ss.top; f != NULL; f = f->prev) {
+  for (stag_shadow_frame_t *f = rt->ss.frame; f != NULL; f = f->prev) {
     const char *err = stag_validate_fixed_header(
         f->desc, /*allow_handle=*/false, /*allow_immortal=*/true,
         /*allow_marked=*/false);
@@ -945,7 +949,11 @@ void stag_gc_collect(void) {
 }
 
 void *stag_gc_alloc(uint64_t header) {
-  return stag_rt_gc_alloc(stag_rt_require_default("stag_gc_alloc"), header);
+  stag_rt_t *rt = stag_rt_require_default("stag_gc_alloc");
+  if (STAG_RT_CHECK_COMPILED_HEADERS) {
+    return stag_rt_gc_alloc(rt, header);
+  }
+  return gc_alloc_trusted(rt, header);
 }
 
 void *stag_gc_alloc_array(const stag_array_desc_t *desc, uint64_t capacity) {

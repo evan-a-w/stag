@@ -512,6 +512,10 @@ void *stag_heap_alloc_rt(stag_rt_t *rt, uint64_t header) {
   if (err != NULL) {
     stag_rt_fatal("stag_heap_alloc: %s", err);
   }
+  return stag_heap_alloc_trusted_rt(rt, header);
+}
+
+void *stag_heap_alloc_trusted_rt(stag_rt_t *rt, uint64_t header) {
   uint8_t kind = stag_header_kind(header);
   uint64_t words = stag_fixed_header_size_words(header);
   if (words == 0) {

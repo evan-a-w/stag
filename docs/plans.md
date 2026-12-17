@@ -2269,6 +2269,17 @@ Known hotspot:
 
 ## Future options
 
+### GC roots by statepoints and stack maps
+
+Compiled code's per-call cost is now an inline shadow frame push/pop
+([perf-calls.md](perf-calls.md)), but frames still root every pointer slot
+for the whole call and keep scalars of collecting functions in memory.
+Replacing the shadow stack with LLVM statepoints and stack maps (stack
+walking, exception handlers, JIT'd objects' stack maps, a separate root stack
+for the OCaml side) is a separate project: what it involves is in
+perf-calls.md. Before it, liveness-based root slots per safepoint and moving
+scalar slots to an `alloca` are cheaper intermediate steps.
+
 ### Go-style mixed layout
 
 Lay fields out in declaration order, scalars and pointers interleaved, with a

@@ -226,6 +226,18 @@ let iter_set t ~f =
     done)
 ;;
 
+let iter_set_runs t ~f =
+  let pending = ref None in
+  iter_ranges t ~f:(fun first stop ->
+    match !pending with
+    | Some (pfirst, pstop) when pstop = first -> pending := Some (pfirst, stop)
+    | Some (pfirst, pstop) ->
+      f ~first:pfirst ~count:(pstop - pfirst);
+      pending := Some (first, stop)
+    | None -> pending := Some (first, stop));
+  Option.iter !pending ~f:(fun (first, stop) -> f ~first ~count:(stop - first))
+;;
+
 let to_word_indices t =
   let acc = ref [] in
   iter_set t ~f:(fun i -> acc := i :: !acc);

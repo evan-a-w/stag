@@ -40,6 +40,13 @@ let constants =
   ; "desc_ptrdata_offset", 4
   ; "desc_bitmap_offset", 8
   ; "array_capacity_bytes", 8
+  ; "shadow_frame_off_prev", 0
+  ; "shadow_frame_off_desc", 8
+  ; "shadow_frame_header_bytes", 16
+  ; "shadow_stack_off_top", 0
+  ; "shadow_stack_off_limit", 8
+  ; "shadow_stack_off_frame", 16
+  ; "shadow_stack_off_chunk_start", 24
   ]
 ;;
 

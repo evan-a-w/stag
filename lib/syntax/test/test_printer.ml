@@ -774,6 +774,7 @@ let%expect_test "the project's sources round trip and are formatted" =
     (../../../stdlib/core/sexp_parser.stag (formatted false) (long_lines 0))
     (../../../stdlib/core/sexp_printer.stag (formatted false) (long_lines 0))
     (../../../stdlib/core/string.stag (formatted false) (long_lines 0))
+    (../../../bench/calls/calls.stag (formatted true) (long_lines 0))
     (../../../bench/programs/fib.stag (formatted true) (long_lines 0))
     (../../../bench/programs/loops.stag (formatted true) (long_lines 0))
     (../../../bench/programs/matching.stag (formatted true) (long_lines 0))

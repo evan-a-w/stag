@@ -115,6 +115,7 @@ let param_attr_to_string = function
 let fn_attr_to_string = function
   | Fn_attr.Noreturn -> "noreturn"
   | Returns_twice -> "returns_twice"
+  | Cold -> "cold"
 ;;
 
 let call_conv_prefix = function

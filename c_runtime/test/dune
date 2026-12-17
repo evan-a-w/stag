@@ -18,5 +18,37 @@
    -o
    test_rt.exe)))
 
+; The runtime built with -DSTAG_RT_DEBUG, which also checks what compiled code
+; passes it.
+
+(rule
+ (targets test_rt_debug.exe)
+ (deps
+  test_rt.c
+  (glob_files ../stag_*.h)
+  (glob_files ../stag_*.c))
+ (action
+  (run
+   cc
+   -std=c11
+   -Wall
+   -Wextra
+   -Werror
+   -O2
+   -DSTAG_RT_DEBUG
+   -I..
+   test_rt.c
+   ../stag_heap.c
+   ../stag_stack.c
+   ../stag_gc.c
+   ../stag_exn.c
+   ../stag_prim.c
+   ../stag_quote.c
+   ../stag_harness.c
+   ../stag_jit.c
+   -lm
+   -o
+   test_rt_debug.exe)))
+
 (cram
- (deps test_rt.exe))
+ (deps test_rt.exe test_rt_debug.exe))

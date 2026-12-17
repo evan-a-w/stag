@@ -381,11 +381,19 @@ let scan_block_ptrs (block : Unsafe.Raw_ptr.t) (h : int) (mode : int) : unit =
  * Mark Phase
  * ========================================================================= *)
 
+(* Compiled code pushes frames without checking their descriptors, so check
+   them here, where they are used. *)
 let mark_shadow_frames (f : Unsafe.Raw_ptr.t) : unit =
   match Unsafe.Raw_ptr.is_null f with
   | true -> ()
   | false ->
-    scan_fixed_desc_ptrs (Stack.ss_frame_data f) (Stack.ss_frame_desc f) mode_mark;
+    let desc = Stack.ss_frame_desc f in
+    (match Header.validate_fixed_header desc false true false with
+     | true -> ()
+     | false ->
+       let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow stack frame: invalid descriptor") in
+       State.fatal_msg State.g_fatal_buf len);
+    scan_fixed_desc_ptrs (Stack.ss_frame_data f) desc mode_mark;
     mark_shadow_frames (Stack.ss_frame_prev f)
 
 let mark_global_ranges (r : int) : unit =

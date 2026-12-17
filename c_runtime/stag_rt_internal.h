@@ -22,8 +22,21 @@
 #define STAG_CAPTURE_CHUNK_SLOTS ((size_t)64U)
 #define STAG_FRESH_EXN_ID_BASE   ((int64_t)1LL << 62)
 
-/* Returns default runtime instance, or aborts if uninitialized. */
-stag_rt_t *stag_rt_require_default(const char *fn_name);
+/* Compiled code's entry points (stag_gc_alloc, stag_region_alloc,
+ * stag_clear_dead_region_ptrs_frame) trust the headers the compiler built; a
+ * runtime built with -DSTAG_RT_DEBUG checks them too. The stag_rt_* API
+ * always checks. */
+#ifdef STAG_RT_DEBUG
+#define STAG_RT_CHECK_COMPILED_HEADERS 1
+#else
+#define STAG_RT_CHECK_COMPILED_HEADERS 0
+#endif
+
+/* The default runtime instance (stag_rt_init), or NULL. */
+extern stag_rt_t *stag_rt_default_instance;
+
+/* Aborts; out of line, so that its callers stay small. */
+_Noreturn void stag_rt_default_uninitialized(const char *fn_name);
 
 /* Strict-aliasing-safe word accessors for runtime blocks. */
 static inline void *stag_load_ptr(const void *block, size_t word_index) {
@@ -119,33 +132,39 @@ typedef struct {
   uint64_t *generations;
 } stag_data_stack_t;
 
+/* Shadow stack (layout shared with compiled code through stag_abi.h: compiled
+ * code pushes and pops frames inline, see docs/perf-calls.md). */
 typedef struct stag_shadow_frame {
   struct stag_shadow_frame *prev;
   uint64_t desc;
-  size_t num_words;
-  size_t base_slot;
-  size_t seg_index;
-  size_t seg_offset;
   uint64_t data[];
 } stag_shadow_frame_t;
 
-typedef struct {
-  char *base;
-  size_t cap;
-  size_t used;
-} stag_ss_segment_t;
+/* Frames live in a chain of chunks. A chunk records the state of the
+ * previous one to restore when its first frame is popped. */
+typedef struct stag_ss_chunk {
+  struct stag_ss_chunk *prev;
+  struct stag_ss_chunk *next; /* kept for reuse after it is left */
+  char *limit;
+  char *saved_top;
+  char *saved_limit;
+  char *saved_chunk_start;
+  char frames[];
+} stag_ss_chunk_t;
 
-typedef struct {
-  stag_shadow_frame_t *top;
-  size_t depth;
-  size_t total_slots;
-  void ***slot_index;
-  size_t slot_index_cap;
-  stag_ss_segment_t *segs;
-  size_t seg_count;
-  size_t seg_cap;
-  size_t cur_seg;
+typedef struct stag_shadow_stack {
+  char *top;
+  char *limit;
+  stag_shadow_frame_t *frame;
+  /* The first frame of the current chunk, or NULL in the bottom chunk:
+   * popping it leaves the chunk. */
+  char *chunk_start;
+  stag_ss_chunk_t *chunk;
+  stag_ss_chunk_t *bottom;
 } stag_shadow_stack_t;
+
+/* Makes [rt] (or none, if NULL) the runtime compiled code pushes on. */
+void stag_shadow_set_current_rt(stag_rt_t *rt);
 
 typedef struct {
   void *base;
@@ -221,6 +240,15 @@ static inline void stag_rt_require(const stag_rt_t *rt, const char *fn_name) {
   }
 }
 
+/* Returns the default runtime instance, or aborts if uninitialized. */
+static inline stag_rt_t *stag_rt_require_default(const char *fn_name) {
+  stag_rt_t *rt = stag_rt_default_instance;
+  if (__builtin_expect(rt == NULL || !rt->initialized, 0)) {
+    stag_rt_default_uninitialized(fn_name);
+  }
+  return rt;
+}
+
 /* =========================================================================
  * Heap & Static Data Internals (stag_heap.c)
  * ========================================================================= */
@@ -239,6 +267,8 @@ void stag_heap_init_rt(stag_rt_t *rt);
 void stag_heap_finalize_handles_rt(stag_rt_t *rt);
 void stag_heap_shutdown_rt(stag_rt_t *rt);
 void *stag_heap_alloc_rt(stag_rt_t *rt, uint64_t header);
+/* Without checking [header]. */
+void *stag_heap_alloc_trusted_rt(stag_rt_t *rt, uint64_t header);
 void *stag_heap_alloc_array_rt(stag_rt_t *rt,
                                const stag_array_desc_t *desc,
                                uint64_t capacity);
@@ -313,7 +343,7 @@ char *stag_data_stack_segment_base_rt(const stag_rt_t *rt, size_t seg);
 char *stag_data_stack_segment_end_rt(const stag_rt_t *rt, size_t seg);
 
 /* Shadow stack walking & unwinding. */
-void stag_shadow_unwind_rt(stag_rt_t *rt, size_t target_depth);
+void stag_shadow_unwind_rt(stag_rt_t *rt, void *target_frame);
 void stag_shadow_clear_dead_region_ptrs_rt(stag_rt_t *rt);
 bool stag_shadow_iter_roots_rt(const stag_rt_t *rt,
                                stag_ptr_slot_fn fn,

@@ -166,6 +166,12 @@ let stag_shadow_pop (n_slots : C.size_t) : unit = Stack.shadow_pop n_slots
 let stag_shadow_depth (_ : unit) : C.size_t = Stack.shadow_depth ()
 [@@export "stag_shadow_depth"]
 
+let stag_shadow_enter_chunk (bytes : C.uint64) : C.ptr = Stack.shadow_enter_chunk bytes
+[@@export "stag_shadow_enter_chunk"]
+
+let stag_shadow_leave_chunk (_ : unit) : unit = Stack.shadow_leave_chunk ()
+[@@export "stag_shadow_leave_chunk"]
+
 (* =========================================================================
  * Exceptions & Fatal Runtime Errors
  * ========================================================================= *)

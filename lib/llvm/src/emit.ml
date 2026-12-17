@@ -102,8 +102,8 @@ module Rt_helper = struct
     | Register_static_blocks
     | Register_global_roots_desc
     | Unregister_global_roots_desc
-    | Shadow_push_frame
-    | Shadow_pop_frame
+    | Shadow_enter_chunk
+    | Shadow_leave_chunk
     | Clear_dead_region_ptrs_frame
     | Gc_alloc
     | Gc_alloc_array
@@ -124,8 +124,8 @@ module Rt_helper = struct
     | Register_static_blocks -> "stag_register_static_blocks"
     | Register_global_roots_desc -> "stag_register_global_roots_desc"
     | Unregister_global_roots_desc -> "stag_unregister_global_roots_desc"
-    | Shadow_push_frame -> "stag_shadow_push_frame"
-    | Shadow_pop_frame -> "stag_shadow_pop_frame"
+    | Shadow_enter_chunk -> "stag_shadow_enter_chunk"
+    | Shadow_leave_chunk -> "stag_shadow_leave_chunk"
     | Clear_dead_region_ptrs_frame -> "stag_clear_dead_region_ptrs_frame"
     | Gc_alloc -> "stag_gc_alloc"
     | Gc_alloc_array -> "stag_gc_alloc_array"
@@ -141,14 +141,14 @@ module Rt_helper = struct
 
   let sig_ : t -> Extern_sig.t = function
     | Rt_init -> { params = [ I32, None; Ptr, None ]; ret = Void, None }
-    | Rt_shutdown | Shadow_pop_frame -> { params = []; ret = Void, None }
+    | Rt_shutdown | Shadow_leave_chunk -> { params = []; ret = Void, None }
     | Register_exn_names ->
       { params = [ I64, None; Ptr, None; I64, None ]; ret = Void, None }
     | Register_static_blocks
     | Register_global_roots_desc
     | Clear_dead_region_ptrs_frame ->
       { params = [ Ptr, None; I64, None ]; ret = Void, None }
-    | Shadow_push_frame | Gc_alloc | Region_alloc ->
+    | Shadow_enter_chunk | Gc_alloc | Region_alloc ->
       { params = [ I64, None ]; ret = Ptr, None }
     | Gc_alloc_array | Region_alloc_array ->
       { params = [ Ptr, None; I64, None ]; ret = Ptr, None }
@@ -162,14 +162,13 @@ module Rt_helper = struct
   let attrs : t -> Fn_attr.t list = function
     | Raise -> [ Noreturn ]
     | Setjmp -> [ Returns_twice ]
+    | Shadow_enter_chunk | Shadow_leave_chunk -> [ Cold ]
     | Rt_init
     | Rt_shutdown
     | Register_exn_names
     | Register_static_blocks
     | Register_global_roots_desc
     | Unregister_global_roots_desc
-    | Shadow_push_frame
-    | Shadow_pop_frame
     | Clear_dead_region_ptrs_frame
     | Gc_alloc
     | Gc_alloc_array
@@ -182,8 +181,17 @@ module Rt_helper = struct
   ;;
 end
 
+let shadow_current_symbol = "stag_shadow_current"
+
+let fn_can_collect (fn : Core_ir.Fn.t) =
+  Array.exists fn.blocks ~f:(fun (blk : Core_ir.Block.t) ->
+    Array.exists blk.instrs ~f:(fun (ins : Core_ir.Instr.t) ->
+      Core_ir.Instr.Op.can_collect ins.op))
+;;
+
 let emitted_reserved_symbols =
   [ "main"
+  ; shadow_current_symbol
   ; "stag_exn_names"
   ; "stag_static_blocks"
   ; "stag_empty_block"
@@ -322,6 +330,25 @@ let compute_rpo (fn : Core_ir.Fn.t) =
 ;;
 
 module Make (B : Ir_builder_intf.S) = struct
+  (** Where a function keeps [fn.frame]. A function in which the GC can't run
+      needs no roots, so keeps it in an [alloca], which LLVM can promote to
+      registers. *)
+  module Frame = struct
+    type t =
+      | No_frame
+      | Local_frame of B.value
+      | Shadow_frame of
+          { frame : B.value (** Its header, for popping it. *)
+          ; base : B.value
+          ; desc : B.value
+          }
+  end
+
+  let frame_base : Frame.t -> B.value = function
+    | No_frame -> failwith "Stag_llvm.Emit: frame address without a frame"
+    | Local_frame base | Shadow_frame { frame = _; base; desc = _ } -> base
+  ;;
+
   let llvm_ty b : Core_ir.Ty.t -> B.ty = function
     | I64 -> B.i64 b
     | I32 -> B.i32 b
@@ -911,6 +938,196 @@ module Make (B : Ir_builder_intf.S) = struct
        in
        B.set_initializer b gv (B.const_bytes b (digest ^ "\000"))
      | Program | Jit_program_object _ | Jit_run_object _ -> ());
+    (* Shadow frames are pushed and popped inline, calling the runtime only to
+       move between chunks (see docs/perf-calls.md). *)
+    let shadow_current =
+      lazy
+        (B.declare_global
+           b
+           ~name:shadow_current_symbol
+           ~linkage:Extern_decl
+           ~constant:false
+           ~ty:ty_raw
+           ~align:8)
+    in
+    let shadow_field ss off ~name =
+      B.build_gep_bytes_const b ~addr_space:0 ss off ~name
+    in
+    let load_shadow_stack () =
+      B.build_load
+        b
+        ~volatile:false
+        ~addr_space:0
+        ty_raw
+        (B.global_value b (force shadow_current))
+        ~name:"ss"
+    in
+    let load_raw ptr ~name =
+      B.build_load b ~volatile:false ~addr_space:0 ty_raw ptr ~name
+    in
+    let store_raw ptr value =
+      B.build_store b ~volatile:false ~addr_space:0 ty_raw ~value ~ptr
+    in
+    let i64_const n = B.const_value (B.const_int b ty_i64 (Int64.of_int n)) in
+    (* Only the traced words need initialising: the GC reads no others, and
+       lowering initialises the rest before reading them. *)
+    let zero_ptr_words ~base ~ptr_bitmap =
+      Bitmap.iter_set_runs ptr_bitmap ~f:(fun ~first ~count ->
+        B.build_memset_zero
+          b
+          ~volatile:false
+          ~dst:(shadow_field base (first * 8) ~name:"ptrs")
+          ~bytes:(i64_const (count * 8)))
+    in
+    let emit_shadow_push ~llvm_fn ~bytes ~ptr_bitmap =
+      let size_words = (bytes + 7) / 8 in
+      let desc =
+        emit_local_fixed_desc_i64 ~size_words ~ptr_bitmap ~color:Unmarked
+      in
+      let frame_bytes =
+        Stag_runtime.Abi.shadow_frame_header_bytes + (size_words * 8)
+      in
+      let ss = load_shadow_stack () in
+      let top_p =
+        shadow_field ss Stag_runtime.Abi.shadow_stack_off_top ~name:"ss_top_p"
+      in
+      let top = load_raw top_p ~name:"ss_top" in
+      let limit =
+        load_raw
+          (shadow_field
+             ss
+             Stag_runtime.Abi.shadow_stack_off_limit
+             ~name:"ss_limit_p")
+          ~name:"ss_limit"
+      in
+      let avail =
+        B.build_binop
+          b
+          Sub
+          ty_i64
+          (B.build_ptr_to_int
+             b
+             limit
+             ~from_ty:ty_raw
+             ~to_ty:ty_i64
+             ~name:"limit_i")
+          (B.build_ptr_to_int b top ~from_ty:ty_raw ~to_ty:ty_i64 ~name:"top_i")
+          ~name:"ss_avail"
+      in
+      let fits =
+        B.build_icmp b Uge ty_i64 avail (i64_const frame_bytes) ~name:"ss_fits"
+      in
+      let fast = B.append_block b llvm_fn ~name:"push_fast" in
+      let slow = B.append_block b llvm_fn ~name:"push_slow" in
+      let pushed = B.append_block b llvm_fn ~name:"pushed" in
+      B.build_cond_br b ~cond:fits ~then_:fast ~else_:slow;
+      B.position_at_end b fast;
+      store_raw
+        top_p
+        (B.build_gep_bytes_const
+           b
+           ~addr_space:0
+           top
+           frame_bytes
+           ~name:"ss_new_top");
+      B.build_br b pushed;
+      B.position_at_end b slow;
+      let chunk_frame =
+        B.build_call
+          b
+          ~must_tail:false
+          ~callee:(rt_helper Shadow_enter_chunk)
+          ~args:[ ty_i64, None, i64_const frame_bytes ]
+          ~ret:(ty_raw, None)
+          ~attrs:[]
+          ~name:"chunk_frame"
+        |> Option.value_exn
+      in
+      B.build_br b pushed;
+      B.position_at_end b pushed;
+      let phi = B.build_phi b ty_raw ~name:"frame" in
+      B.add_incoming b phi [ top, fast; chunk_frame, slow ];
+      let frame = B.phi_value phi in
+      let ss_frame_p =
+        shadow_field
+          ss
+          Stag_runtime.Abi.shadow_stack_off_frame
+          ~name:"ss_frame_p"
+      in
+      store_raw
+        (shadow_field
+           frame
+           Stag_runtime.Abi.shadow_frame_off_prev
+           ~name:"prev_p")
+        (load_raw ss_frame_p ~name:"prev");
+      B.build_store
+        b
+        ~volatile:false
+        ~addr_space:0
+        ty_i64
+        ~value:desc
+        ~ptr:
+          (shadow_field
+             frame
+             Stag_runtime.Abi.shadow_frame_off_desc
+             ~name:"desc_p");
+      store_raw ss_frame_p frame;
+      let base =
+        shadow_field
+          frame
+          Stag_runtime.Abi.shadow_frame_header_bytes
+          ~name:"frame_base"
+      in
+      zero_ptr_words ~base ~ptr_bitmap;
+      Frame.Shadow_frame { frame; base; desc }, pushed
+    in
+    let emit_shadow_pop_inline ~llvm_fn ~frame =
+      let ss = load_shadow_stack () in
+      store_raw
+        (shadow_field
+           ss
+           Stag_runtime.Abi.shadow_stack_off_frame
+           ~name:"ss_frame_p")
+        (load_raw
+           (shadow_field
+              frame
+              Stag_runtime.Abi.shadow_frame_off_prev
+              ~name:"prev_p")
+           ~name:"prev");
+      let chunk_start =
+        load_raw
+          (shadow_field
+             ss
+             Stag_runtime.Abi.shadow_stack_off_chunk_start
+             ~name:"ss_chunk_start_p")
+          ~name:"ss_chunk_start"
+      in
+      let first_in_chunk =
+        B.build_icmp b Eq ty_raw frame chunk_start ~name:"first_in_chunk"
+      in
+      let fast = B.append_block b llvm_fn ~name:"pop_fast" in
+      let slow = B.append_block b llvm_fn ~name:"pop_slow" in
+      let popped = B.append_block b llvm_fn ~name:"popped" in
+      B.build_cond_br b ~cond:first_in_chunk ~then_:slow ~else_:fast;
+      B.position_at_end b fast;
+      store_raw
+        (shadow_field ss Stag_runtime.Abi.shadow_stack_off_top ~name:"ss_top_p")
+        frame;
+      B.build_br b popped;
+      B.position_at_end b slow;
+      ignore
+        (B.build_call
+           b
+           ~must_tail:false
+           ~callee:(rt_helper Shadow_leave_chunk)
+           ~args:[]
+           ~ret:(ty_void, None)
+           ~attrs:[]
+           ~name:""
+         : B.value option);
+      B.build_br b popped;
+      B.position_at_end b popped
+    in
     (* Pass 6: emit user function bodies *)
     let emit_fn (fn : Core_ir.Fn.t) =
       let llvm_fn = Map.find_exn user_fns fn.id in
@@ -946,26 +1163,29 @@ module Make (B : Ir_builder_intf.S) = struct
             ~align:16
             ~name:(sprintf "exn%d" i))
       in
-      let frame_info =
+      let frame, prologue_end =
         match fn.frame with
-        | None -> None
+        | None -> Frame.No_frame, prologue
         | Some { bytes; ptr_bitmap } ->
-          let size_words = (bytes + 7) / 8 in
-          let desc_v =
-            emit_local_fixed_desc_i64 ~size_words ~ptr_bitmap ~color:Unmarked
-          in
-          let base =
-            B.build_call
-              b
-              ~must_tail:false
-              ~callee:(rt_helper Shadow_push_frame)
-              ~args:[ ty_i64, None, desc_v ]
-              ~ret:(ty_raw, None)
-              ~attrs:[]
-              ~name:"frame_base"
-            |> Option.value_exn
-          in
-          Some (base, desc_v)
+          if not (fn_can_collect fn)
+          then (
+            (* The frame is unused as roots, but must still be one the GC could
+               scan. *)
+            ignore
+              (Runtime_block.Repr.fixed_words
+                 ~size_words:((bytes + 7) / 8)
+                 ~ptr_bitmap
+               : Runtime_block.Repr.t);
+            let base =
+              B.build_alloca
+                b
+                (B.array_ty b ty_i8 (Int.max 1 bytes))
+                ~align:8
+                ~name:"frame_base"
+            in
+            zero_ptr_words ~base ~ptr_bitmap;
+            Frame.Local_frame base, prologue)
+          else emit_shadow_push ~llvm_fn ~bytes ~ptr_bitmap
       in
       let reachable, rpo = compute_rpo fn in
       let n_blocks = Array.length fn.blocks in
@@ -995,7 +1215,7 @@ module Make (B : Ir_builder_intf.S) = struct
           in
           block_phis.(bb_idx) <- phis));
       (* Finish prologue jump to fn.entry *)
-      B.position_at_end b prologue;
+      B.position_at_end b prologue_end;
       let entry_lbb =
         Option.value_exn llvm_blocks.(Core_ir.Block_id.to_int fn.entry)
       in
@@ -1019,18 +1239,10 @@ module Make (B : Ir_builder_intf.S) = struct
         B.build_addrspace_cast b v ~from_ty:ty_raw ~to_ty:ty_gc ~name:"gc"
       in
       let emit_shadow_pop () =
-        if Option.is_some frame_info
-        then
-          ignore
-            (B.build_call
-               b
-               ~must_tail:false
-               ~callee:(rt_helper Shadow_pop_frame)
-               ~args:[]
-               ~ret:(ty_void, None)
-               ~attrs:[]
-               ~name:""
-             : B.value option)
+        match frame with
+        | No_frame | Local_frame _ -> ()
+        | Shadow_frame { frame; base = _; desc = _ } ->
+          emit_shadow_pop_inline ~llvm_fn ~frame
       in
       let phi_edges : (B.block * Core_ir.Vreg.t list) Queue.t array =
         Array.init n_blocks ~f:(fun _ -> Queue.create ())
@@ -1085,9 +1297,7 @@ module Make (B : Ir_builder_intf.S) = struct
         | Global_addr gid ->
           let g = Option.value_exn (Map.find_exn global_vars gid) in
           record_dst (Some (B.global_value b g))
-        | Frame_addr ->
-          let base, _ = Option.value_exn frame_info in
-          record_dst (Some base)
+        | Frame_addr -> record_dst (Some (frame_base frame))
         | Scalar_slot_addr slot ->
           record_dst (Some scalar_allocas.(Core_ir.Scalar_slot.to_int slot))
         | Exn_slot_addr slot ->
@@ -1252,7 +1462,7 @@ module Make (B : Ir_builder_intf.S) = struct
         | Clear_region_ptrs { first_word; count } ->
           if count > 0
           then (
-            let base, _ = Option.value_exn frame_info in
+            let base = frame_base frame in
             let sp =
               if first_word = 0
               then base
@@ -1269,9 +1479,9 @@ module Make (B : Ir_builder_intf.S) = struct
             in
             B.build_memset_zero b ~volatile ~dst:sp ~bytes)
         | Clear_all_dead_region_ptrs ->
-          (match frame_info with
-           | None -> ()
-           | Some (base, desc_v) ->
+          (match frame with
+           | No_frame | Local_frame _ -> ()
+           | Shadow_frame { frame = _; base; desc = desc_v } ->
              ignore
                (B.build_call
                   b
