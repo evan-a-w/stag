@@ -512,6 +512,7 @@ module Kind = struct
         { literal_loc : Loc.t
         ; recorded : Loc.t option
         }
+    | Coroutine_late_capture of { captures : string list }
     | Yielding_function_misuse of
         { name : string
         ; misuse : Yielding_misuse.t
@@ -836,6 +837,7 @@ let splice_evaluation_error t =
     | Coroutine_parameter_not_exhaustive _
     | Recursive_frame _
     | Coroutine_copy_mismatch _
+    | Coroutine_late_capture _
     | Not_callable _
     | Callable_not_mutable _
     | Yielding_function_misuse _
@@ -2111,6 +2113,12 @@ let rec kind_message (kind : Kind.t) ~show =
        spliced into it refers to locals of the code it is in: its frame would \
        differ from the coroutine's"
       (Loc.to_string literal_loc)
+  | Coroutine_late_capture { captures } ->
+    sprintf
+      "This coroutine's frame is laid out before an implicit argument in its \
+       body is resolved, to what it would then capture (%s): annotate the \
+       argument's type so that it is known where the coroutine is"
+      (String.concat ~sep:", " captures)
   | Coroutine_copy_mismatch { literal_loc; recorded = Some recorded } ->
     sprintf
       "This copy of the coroutine at %s has the identity of the coroutine at \

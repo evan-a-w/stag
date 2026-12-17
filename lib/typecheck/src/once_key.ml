@@ -323,6 +323,7 @@ module Error_key = struct
           { literal_loc : Loc.t
           ; recorded : Loc.t option
           }
+      | Coroutine_late_capture of string list
       | Not_callable of Type_key.t
       | Callable_not_mutable of
           { name : string
@@ -632,6 +633,7 @@ module Error_key = struct
         Recursive_frame { name; ty = Type_key.of_ty ty }
       | Coroutine_copy_mismatch { literal_loc; recorded } ->
         Coroutine_copy_mismatch { literal_loc; recorded }
+      | Coroutine_late_capture { captures } -> Coroutine_late_capture captures
       | Not_callable ty -> Not_callable (Type_key.of_ty ty)
       | Callable_not_mutable { name; ty } ->
         Callable_not_mutable { name; ty = Type_key.of_ty ty }

@@ -8029,12 +8029,17 @@ and coroutine_type
     ; unboxed_closure
     }
   in
+  (* The body's implicit obligations, settled before its captures are known
+     where their types are, as what they resolve to may be captured (a local
+     instance); the others are the enclosing definition's. *)
+  let body_implicits = Pending_implicits.create () in
   let pattern, body =
     Mode_rules.Coroutine.frame modes at ~loc (fun frame ->
       let inner =
         { (Scope.enter_closure t scope frame) with
           yield_target = Coroutine ctx
         ; params = { Scope.Param.ty = arg_ty; mode = arg_mode } :: scope.params
+        ; pending_implicits = body_implicits
         }
       in
       let modes = Scope.modes inner in
@@ -8124,12 +8129,29 @@ and coroutine_type
       , Yielding_lets.check body ~report:(fun error ->
           ignore (Scope.report scope error : Error_sink.Reported.t)) ))
   in
-  let body_captures =
+  settle_body_implicits scope body_implicits;
+  let captures_of body =
     Captures.run_time_free_locals
       ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents pattern))
       ~in_scope:(fun _ -> true)
       body
   in
+  let body_captures = captures_of body in
+  Scope.add_pending_check scope (fun () ->
+    let late =
+      List.filter (captures_of body) ~f:(fun ident ->
+        not (List.mem body_captures ident ~equal:Typed.Ident.equal))
+    in
+    if not (List.is_empty late)
+    then
+      ignore
+        (Scope.report
+           scope
+           (Typecheck_error.create
+              ~loc
+              (Coroutine_late_capture
+                 { captures = List.map late ~f:Typed.Ident.to_string }))
+         : Error_sink.Reported.t));
   let reached =
     Suspension_plan.reached
       ~captures:body_captures
@@ -8212,6 +8234,21 @@ and coroutine_type
          ~arg:pattern
          ~body));
   node
+
+(* Settles the obligations of a coroutine's body whose types are known, before
+   its frame is laid out; forwards the others to [scope]'s. *)
+and settle_body_implicits (scope : Scope.t) body_implicits =
+  let rec loop () =
+    match Pending_implicits.dequeue body_implicits with
+    | None -> ()
+    | Some (item : Pending_implicits.Item.t) ->
+      (match item.min_unbound_rank () with
+       | None -> item.settle ~escaping_ids:None
+       | Some _ -> Pending_implicits.add scope.pending_implicits item);
+      loop ()
+  in
+  loop ();
+  Pending_implicits.forward body_implicits ~outer:scope.pending_implicits
 
 and extend_frames t (scope : Scope.t) =
   Frame_recursion.extend

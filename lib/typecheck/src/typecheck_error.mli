@@ -622,6 +622,7 @@ module Kind : sig
         { literal_loc : Loc.t
         ; recorded : Loc.t option
         }
+    | Coroutine_late_capture of { captures : string list }
     (** A copy in code of the coroutine literal at [literal_loc] holds other
         values than the literal ([Frames.Copy_mismatch.Other_shape]), or the
         literal's identity is that of the one at [recorded], of another program
