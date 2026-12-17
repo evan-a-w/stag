@@ -180,14 +180,6 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
           , Type.TCon (Prelude_name.step, [ ATy yield; ATy ret ])
           , call_modes )
       , ptr_modes )
-  | Assume_owned ->
-    (* Only its ownership is assumed. *)
-    let ty = fresh_sized_ty () in
-    let arg, res = Mode_rules.assume_owned (Scope.modes scope) in
-    Type.TArrow
-      ( ty
-      , ty
-      , { arg = Var arg; res = Var res; curry = Arrow_modes.default_curry } )
   | Assume_global ->
     (* Only its locality is assumed. *)
     let ty = fresh_sized_ty () in

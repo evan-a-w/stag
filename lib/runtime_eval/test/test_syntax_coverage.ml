@@ -358,9 +358,7 @@ let%expect_test "every syntax constructor round trips in every runtime" =
     ((treewalk (Ok true)) (runtime_eval (Ok true)))
     ((treewalk (Ok true)) (runtime_eval (Ok true)))
     ((unused
-      (prelude.Stag.Mode_expr.Atom.Borrowed prelude.Stag.Mode_expr.Atom.Owned
-       prelude.Stag.Mode_expr.Axis.Ownership
-       prelude.Stag.Type_expr.Frame_ability.Copy
+      (prelude.Stag.Type_expr.Frame_ability.Copy
        prelude.Stag.Type_expr.Frame_ability.Free))
      (unknown ()))
     |}]

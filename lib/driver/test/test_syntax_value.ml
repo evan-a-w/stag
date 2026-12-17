@@ -38,26 +38,26 @@ let%expect_test "the prelude's signature" =
     module type Copy = sig
       type t
       val free : t @ local -> unit
-      val copy : t @ borrowed -> t
+      val copy : t -> t
     end
     val free : {F : Free} -> F.t @ local -> unit
-    val copy : {C : Copy} -> C.t @ borrowed -> C.t
+    val copy : {C : Copy} -> C.t -> C.t
     module type Eq = sig
       type t
-      val equal : t @ local read_only borrowed -> @(local writable) t @ local read_only borrowed -> bool
+      val equal : t @ local read_only -> @(local writable) t @ local read_only -> bool
     end
     module type Ord = sig
       type t
-      val equal : t @ local read_only borrowed -> @(local writable) t @ local read_only borrowed -> bool
-      val compare : t @ local read_only borrowed -> @(local writable) t @ local read_only borrowed -> int
+      val equal : t @ local read_only -> @(local writable) t @ local read_only -> bool
+      val compare : t @ local read_only -> @(local writable) t @ local read_only -> int
     end
     module type Show = sig
       type t
-      val show : t @ local read_only borrowed -> string
+      val show : t @ local read_only -> string
     end
-    val equal : {E : Eq} -> E.t @ local read_only borrowed -> E.t @ local read_only borrowed -> bool
-    val compare : {O : Ord} -> O.t @ local read_only borrowed -> O.t @ local read_only borrowed -> int
-    val show : {S : Show} -> S.t @ local read_only borrowed -> string
+    val equal : {E : Eq} -> E.t @ local read_only -> E.t @ local read_only -> bool
+    val compare : {O : Ord} -> O.t @ local read_only -> O.t @ local read_only -> int
+    val show : {S : Show} -> S.t @ local read_only -> string
     exception Division_by_zero
     exception Invalid_argument of string
     exception Failure of string
@@ -100,7 +100,6 @@ let%expect_test "the prelude's signature" =
     end
     module Unsafe : sig
       val assume_global : 'a @ local -> 'a
-      val assume_owned : 'a @ borrowed -> 'a
       val transmute : 'a -> 'b
       module Int : sig
         val lsl : int -> int -> int
@@ -198,13 +197,13 @@ let%expect_test "the prelude's signature" =
       implicit module Show {S : Show} : Show with type t = box[S.t]
     end
     module Array : sig
-      val length : array['a] @ local external read_only borrowed -> int
+      val length : array['a] @ local external read_only -> int
       val get : array['a] -> int @ local -> 'a
       val set : array['a] -> int @ local -> ('a -> unit) @ global
       val make : int @ local -> ('a -> array['a]) @ global
       val push : array['a] -> 'a -> unit
-      val pop : array['a] @ local external borrowed -> option['a]
-      val clear : array['a] @ local external borrowed -> unit
+      val pop : array['a] @ local external -> option['a]
+      val clear : array['a] @ local external -> unit
       val copy : array['a] -> array['a]
       val empty : unit -> array['a]
       val init : int -> (int -> 'a) -> array['a]
@@ -293,10 +292,10 @@ let%expect_test "the prelude's signature" =
       end
       module Mode_expr : sig
         module Axis : sig
-          type t = Stage | Provenance | Locality | Access | Ownership
+          type t = Stage | Provenance | Locality | Access
         end
         module Atom : sig
-          type t = Const | Portable | Nonportable | Static | Gc | External | Global | Regional | Local | Writable | Read_only | Owned | Borrowed
+          type t = Const | Portable | Nonportable | Static | Gc | External | Global | Regional | Local | Writable | Read_only
           val of_string : string -> t
         end
         module Var_name : sig
@@ -1016,7 +1015,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 239)
+    ((constructors 236)
      (reflected
       (prelude.Return prelude.Yield prelude.Stag.Expr.Addr
        prelude.Stag.Expr.Apply_macro prelude.Stag.Expr.Array
@@ -1033,11 +1032,11 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Macro.Path prelude.Stag.Mode_expr.Bounded
        prelude.Stag.Mode_expr.Exclave prelude.Stag.Mode_expr.Meet_vars
        prelude.Stag.Mode_expr.Var_at prelude.Stag.Mode_expr.Var_bounded
-       prelude.Stag.Mode_expr.Atom.Borrowed prelude.Stag.Mode_expr.Atom.External
-       prelude.Stag.Mode_expr.Atom.Nonportable prelude.Stag.Mode_expr.Atom.Owned
+       prelude.Stag.Mode_expr.Atom.External
+       prelude.Stag.Mode_expr.Atom.Nonportable
        prelude.Stag.Mode_expr.Atom.Read_only prelude.Stag.Mode_expr.Atom.Regional
        prelude.Stag.Mode_expr.Atom.Writable prelude.Stag.Mode_expr.Axis.Access
-       prelude.Stag.Mode_expr.Axis.Locality prelude.Stag.Mode_expr.Axis.Ownership
+       prelude.Stag.Mode_expr.Axis.Locality
        prelude.Stag.Mode_expr.Axis.Provenance prelude.Stag.Mode_expr.Axis.Stage
        prelude.Stag.Mode_expr.Bound.At_least prelude.Stag.Mode_expr.Bound.At_most
        prelude.Stag.Mode_expr.Constraint.Pointer_free

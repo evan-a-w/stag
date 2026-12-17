@@ -2979,13 +2979,6 @@ static void test_quote_viewpoint_erase(void) {
   printf("quote viewpoint erase: ok\n");
 }
 
-/* A capture's binding mode: one byte per axis. */
-static void qbuf_binding(qbuf_t *buf) {
-  for (int a = 0; a < STAG_MODE_AXES; a++) {
-    qbuf_u8(buf, 0U);
-  }
-}
-
 static void build_capture_var_tmpl(qbuf_t *buf, const char *name) {
   qbuf_init(buf);
   qbuf_code_header(buf, 1U);
@@ -2994,7 +2987,7 @@ static void build_capture_var_tmpl(qbuf_t *buf, const char *name) {
   qbuf_i32(buf, 0);
   qbuf_u32(buf, 0U); /* type: instance */
   qbuf_u32(buf, 0U); /* and entry */
-  qbuf_binding(buf);
+  qbuf_u32(buf, 0U); /* binding mode */
   qbuf_u32(buf, 8U); /* total bytes (1 ptr) */
   qbuf_u32(buf, 1U); /* bitmap words */
   qbuf_u64(buf, 1ULL); /* bit 0 = ptr */
@@ -3307,7 +3300,7 @@ static void test_mixed_layout_gc(void) {
     qbuf_i32(&big_tmpl, 0);
     qbuf_u32(&big_tmpl, 0U);
     qbuf_u32(&big_tmpl, 0U);
-    qbuf_binding(&big_tmpl);
+    qbuf_u32(&big_tmpl, 0U);
     qbuf_u32(&big_tmpl, BIG_WORDS * 8U);
     qbuf_u32(&big_tmpl, 1U);
     uint64_t big_bm = (UINT64_C(1) << 1) | (UINT64_C(1) << 27) | (UINT64_C(1) << 55);
@@ -3382,7 +3375,7 @@ static void test_mixed_layout_gc(void) {
           qbuf_i32(&bad_tmpl, 0);
           qbuf_u32(&bad_tmpl, 0U);
           qbuf_u32(&bad_tmpl, 0U);
-          qbuf_binding(&bad_tmpl);
+          qbuf_u32(&bad_tmpl, 0U);
           qbuf_u32(&bad_tmpl, 16U);
           qbuf_u32(&bad_tmpl, 1U);
           qbuf_u64(&bad_tmpl, UINT64_C(1) << 5);
@@ -3403,7 +3396,7 @@ static void test_mixed_layout_gc(void) {
           qbuf_i32(&bad_tmpl, 0);
           qbuf_u32(&bad_tmpl, 0U);
           qbuf_u32(&bad_tmpl, 0U);
-          qbuf_binding(&bad_tmpl);
+          qbuf_u32(&bad_tmpl, 0U);
           qbuf_u32(&bad_tmpl, 12U);
           qbuf_u32(&bad_tmpl, 1U);
           qbuf_u64(&bad_tmpl, UINT64_C(1));

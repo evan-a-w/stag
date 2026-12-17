@@ -53,20 +53,19 @@ let%expect_test "a deferred copy in a polymorphic function of the component" =
   run
     {|
 module M : sig
-  val hold : 'a -> (unit =[int]=> int)[_ : Copy]
+  val hold : 'a -> (unit =[int]=> 'a)[_ : Copy]
   val dup : int -> int
 end = struct
-  let hold (x : 'a) : (unit =[int]=> int)[_] =
-    fun (_ : unit) => (yield 0; let _ = x in 3)
+  let hold (x : 'a) : (unit =[int]=> 'a)[_] = fun (_ : unit) => (yield 0; x)
   let dup (k : int) : int =
     let _ = User.twice "s" in
     User.twice k
 end
 module User = struct
-  let twice {C : Copy with type t = 'a} (x : 'a) : int =
+  let twice {C : Copy with type t = 'a} (x : 'a) : 'a =
     let mut a = M.hold x in
     let mut b = copy a in
-    let r = match resume (&b) () with Return n -> n | Yield _ -> 3 in
+    let r = match resume (&b) () with Return n -> n | Yield _ -> x in
     free a; free b; r
 end
 let _ = print_endline (Int.to_string (M.dup 3))
@@ -75,11 +74,11 @@ let _ = print_endline (Int.to_string (M.dup 3))
     {|
     module A : sig
       module M : sig
-        val hold : 'a -> (unit =[int]=> int)[<frame 0 of A.M.hold : Copy>]
+        val hold : 'a -> (unit =[int]=> 'a)[<frame 0 of A.M.hold : Copy>]
         val dup : int -> int
       end
       module User : sig
-        val twice : {C : Copy with type t = 'a} -> 'a -> int
+        val twice : {C : Copy with type t = 'a} -> 'a -> 'a
       end
       val _ : unit
     end

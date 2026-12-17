@@ -115,7 +115,7 @@ Copying a frame holding an array of a type whose Copy is a parametric implicit m
   >       match Int.lt i (Array.length inputs) with
   >       | false -> acc
   >       | true ->
-  >         let x = yield_from (H.H.read (copy inputs.[i])) () in
+  >         let x = yield_from (H.H.read inputs.[i]) () in
   >         loop (Int.add i 1) (Int.add acc x)
   >     in
   >     loop 0 0)
@@ -123,7 +123,7 @@ Copying a frame holding an array of a type whose Copy is a parametric implicit m
   $ echo '(library (name g) (libraries h))' > e/g/stag
   $ cat > e/h/h.stag <<'X'
   > type t['a] = Handle.t['a]
-  > let read (n : t[int]) = fun (_ : unit) =>
+  > let read (n : t['a]) = fun (_ : unit) =>
   >   yield 0;
   >   n.cell.*
   > let node {C : Copy with type t = (unit =[int]=> 'a)['k]} (body : C.t) : C.t = C.copy body
@@ -134,7 +134,7 @@ Copying a frame holding an array of a type whose Copy is a parametric implicit m
   > implicit module Copy ['a] : Copy with type t = t['a] = struct
   >   type nonrec t = t['a]
   >   let free (_ : t @ local) = ()
-  >   let copy (x : t @ borrowed) = Unsafe.assume_owned x
+  >   let copy (x : t) = x
   > end
   > X
   $ cat > e/h/handle.stagi <<'X'

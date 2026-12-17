@@ -102,4 +102,4 @@ A `.stagi` can't hide an implementation's kind either:
   > let main = saved <- Lib.K.f (stack_ (Ptr.make 5))
   > X
   $ stag-build build 2>&1 | grep Error
-  Error: The value f has type 'a @ 'm0 -> 'a @ _[>= access('m0), >= ownership('m0)] with 'a : pointer_free, which is not as general as the type 'a @ local -> 'a of the signature
+  Error: The value f has type 'a @ 'm0 -> 'a @ _[>= access('m0)] with 'a : pointer_free, which is not as general as the type 'a @ local -> 'a of the signature

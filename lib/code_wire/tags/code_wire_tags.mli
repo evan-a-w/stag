@@ -343,9 +343,6 @@ val magic : string
 
 val version : int
 
-(** The points of a mode on the wire, one byte per axis. *)
-val mode_axes : int
-
 (** [Static_lift]'s template stamps are below it, the C runtime's from it. *)
 val initial_quote_stamp : int
 

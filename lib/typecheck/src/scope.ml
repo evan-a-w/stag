@@ -428,13 +428,6 @@ let enter_closure ids t mode =
   }
 ;;
 
-let enter_frame ids t mode ~owns =
-  let t = enter_closure ids t mode in
-  { t with
-    locks = { Env.Lock.id = Fresh.id ids; kind = Frame owns } :: t.locks
-  }
-;;
-
 let mode_crossing t ty =
   Type_env.mode_crossing ~viewpoint:t.module_ t.program.type_env ty
 ;;

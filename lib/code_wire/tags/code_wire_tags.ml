@@ -476,10 +476,8 @@ end
 let magic = "STGC"
 
 (* v8 replaces v7's scalar-byte and pointer counts with total bytes and a
-   length-prefixed bitmap for each plain capture. v9 adds the ownership axis to
-   modes. *)
-let version = 9
-let mode_axes = 5
+   length-prefixed bitmap for each plain capture. *)
+let version = 8
 let initial_quote_stamp = 1 lsl 40
 let no_ref = 0xFFFF_FFFF
 let no_sealed_ty = 0
@@ -498,7 +496,6 @@ module C_header = struct
       ; sprintf "#define STAG_CODE_WIRE_MAGIC \"%s\"\n" magic
       ; sprintf "#define STAG_CODE_WIRE_MAGIC_LEN %dU\n" (String.length magic)
       ; sprintf "#define STAG_CODE_WIRE_VERSION %dU\n" version
-      ; sprintf "#define STAG_MODE_AXES %d\n" mode_axes
       ; sprintf
           "#define STAG_INITIAL_QUOTE_STAMP (UINT64_C(1) << %d)\n"
           (Int.floor_log2 initial_quote_stamp)

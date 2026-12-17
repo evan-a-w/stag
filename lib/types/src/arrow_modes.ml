@@ -46,7 +46,7 @@ module Side = struct
         | Locality ->
           Mode.Error.ok_exn (Mode.Var.at_least v Locality locality why);
           Mode.Error.ok_exn (Mode.Var.at_most v Locality locality why)
-        | Stage | Provenance | Access | Ownership ->
+        | Stage | Provenance | Access ->
           Mode.Error.ok_exn (Mode.Var.submode_on v var axis why);
           Mode.Error.ok_exn (Mode.Var.submode_on var v axis why));
       v
@@ -63,7 +63,7 @@ module Side = struct
     | Fixed const, _ -> Point (Mode.Const.get const axis, None)
     | Var var, _ -> Var var
     | Var_at { locality; why; _ }, Locality -> Point (locality, Some why)
-    | Var_at { var; _ }, (Stage | Provenance | Access | Ownership) -> Var var
+    | Var_at { var; _ }, (Stage | Provenance | Access) -> Var var
   ;;
 end
 
@@ -74,12 +74,7 @@ type t =
   }
 
 let default_const : Mode.Const.t =
-  { stage = Nonportable
-  ; provenance = Gc
-  ; locality = Global
-  ; access = Writable
-  ; ownership = Owned
-  }
+  { stage = Nonportable; provenance = Gc; locality = Global; access = Writable }
 ;;
 
 let default_curry_const : Mode.Const.t =
@@ -231,7 +226,6 @@ let sub_side ?(crossing = Mode.Crossing.none) (lower : Side.t) (upper : Side.t) 
     ; provenance = always crossing.provenance
     ; locality = always crossing.locality
     ; access = always crossing.access
-    ; ownership = always crossing.ownership
     }
   in
   (* Off stage, where crossing is to [portable] only, what crosses is unrelated. *)
@@ -242,7 +236,6 @@ let sub_side ?(crossing = Mode.Crossing.none) (lower : Side.t) (upper : Side.t) 
       | Provenance -> crossing.provenance
       | Locality -> crossing.locality
       | Access -> crossing.access
-      | Ownership -> crossing.ownership
     in
     match when_ with
     | Always -> true
@@ -267,7 +260,7 @@ let sub_side ?(crossing = Mode.Crossing.none) (lower : Side.t) (upper : Side.t) 
     let lower_point (type a) (axis : a Mode.Axis.t) (p : a) : a =
       match axis with
       | Stage when crosses_stage -> Mode.Stage.meet p Portable
-      | Stage | Provenance | Locality | Access | Ownership -> p
+      | Stage | Provenance | Locality | Access -> p
     in
     let on (type a) (axis : a Mode.Axis.t) =
       if crossed axis

@@ -16,7 +16,6 @@ type t =
   | Ptr_make
   | Box_make
   | Assume_global
-  | Assume_owned
   | Transmute
   | Opaque_identity
   | Array_length
@@ -75,7 +74,6 @@ let arity = function
   | Ptr_make
   | Box_make
   | Assume_global
-  | Assume_owned
   | Transmute
   | Opaque_identity
   | Array_length
@@ -134,7 +132,6 @@ let name = function
   | Ptr_make -> "ptr_make"
   | Box_make -> "box_make"
   | Assume_global -> "assume_global"
-  | Assume_owned -> "assume_owned"
   | Transmute -> "transmute"
   | Opaque_identity -> "opaque_identity"
   | Array_length -> "array_length"
@@ -196,7 +193,6 @@ let public_info =
   | Ptr_make -> erasable [ "Ptr" ] "make"
   | Box_make -> erasable [ "Box" ] "make"
   | Assume_global -> erasable [ "Unsafe" ] "assume_global"
-  | Assume_owned -> erasable [ "Unsafe" ] "assume_owned"
   | Transmute -> erasable [ "Unsafe" ] "transmute"
   | Opaque_identity -> erasable [ "Sys" ] "opaque_identity"
   | Array_length -> erasable [ "Array" ] "length"
@@ -323,15 +319,6 @@ let ty t ~var ~row ~mode =
       ( ty
       , ty
       , { arg = Fixed { Arrow_modes.default_const with locality = Local }
-        ; res = Fixed Arrow_modes.default_const
-        ; curry = Arrow_modes.default_curry
-        } )
-  | Assume_owned ->
-    let ty = var () in
-    TArrow
-      ( ty
-      , ty
-      , { arg = Fixed { Arrow_modes.default_const with ownership = Borrowed }
         ; res = Fixed Arrow_modes.default_const
         ; curry = Arrow_modes.default_curry
         } )

@@ -52,7 +52,7 @@ let fit_axis ~has_base ~exclave ~(direction : Direction.t) ~floor axis target =
           (match axis with
            | T Locality when exclave ->
              Mode.Morphism.left Mode.Morphism.release x
-           | T (Stage | Provenance | Locality | Access | Ownership) -> x)
+           | T (Stage | Provenance | Locality | Access) -> x)
         | false, Lower -> 0
         | false, Upper -> top
       in

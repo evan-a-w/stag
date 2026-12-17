@@ -1246,11 +1246,11 @@ let%expect_test "a frame sealed [_ : Copy] is copied as its implementation's" =
     {|
 module A : sig
   val make : int -> (unit =[int]=> int)[_ : Copy]
-  val wrap : string -> (unit =[int]=> string)[_ : Copy]
+  val wrap : 'a -> (unit =[int]=> 'a)[_ : Copy]
   val freed : int -> (unit =[int]=> int)[_ : Free]
 end = struct
   let make (n : int) = fun (_ : unit) => (let r = Box.make n in yield r.*; Int.add r.* 1)
-  let wrap (x : string) = fun (_ : unit) => (yield 0; x)
+  let wrap (x : 'a) = fun (_ : unit) => (yield 0; x)
   let freed (n : int) = fun (_ : unit) => (yield n; n)
 end
 
@@ -1289,7 +1289,7 @@ let _ =
     module A : sig
       module A : sig
         val make : int -> (unit =[int]=> int)[<frame 0 of A.A.make : Copy>]
-        val wrap : string -> (unit =[int]=> string)[<frame 0 of A.A.wrap : Copy>]
+        val wrap : 'a -> (unit =[int]=> 'a)[<frame 0 of A.A.wrap : Copy>]
         val freed : int -> (unit =[int]=> int)[<frame 0 of A.A.freed : Free>]
       end
       module B : sig
@@ -1453,7 +1453,7 @@ let mut_cell (_ : unit) =
       {|
       default %apply.Stag.Sig.const_vals
       val make : int @ _ -> (unit @ _ =[int @ _]=> int @ _)[_ : Copy] @ _
-      val wrap : 'a @ 'm0[<= owned] -> (unit @ _ =[int @ _]=> 'a @ exclave('m0))[_] @ exclave('m0)
+      val wrap : 'a @ 'm0 -> (unit @ _ =[int @ _]=> 'a @ exclave('m0))[_ : Copy] @ exclave('m0)
       val closure : int @ _ -> (unit @ _ =[int @ _]=> int @ _)[_ : Free] @ _
       val mut_cell : unit @ _ -> (unit @ _ =[int @ _]=> int @ _)[_ : Free] @ _[>= nonportable]
       |}]

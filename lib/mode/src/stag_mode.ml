@@ -3,7 +3,6 @@ module Stage = Axis.Stage
 module Provenance = Axis.Provenance
 module Locality = Axis.Locality
 module Access = Axis.Access
-module Ownership = Axis.Ownership
 module Const = Const
 module Layout = Layout
 module Crossing = Crossing

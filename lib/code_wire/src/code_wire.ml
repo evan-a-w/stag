@@ -240,18 +240,16 @@ end
 module Ty_wire = struct
   module Entry = Type_table.Entry
 
-  let write_const
-    out
-    ({ stage; provenance; locality; access; ownership } : Mode.Const.t)
-    =
-    List.iter
-      [ Mode.Stage.index stage
-      ; Mode.Provenance.index provenance
-      ; Mode.Locality.index locality
-      ; Mode.Access.index access
-      ; Mode.Ownership.index ownership
-      ]
-      ~f:(Out.u8 out)
+  let axes ~stage ~provenance ~locality ~access =
+    [ Mode.Stage.index stage
+    ; Mode.Provenance.index provenance
+    ; Mode.Locality.index locality
+    ; Mode.Access.index access
+    ]
+  ;;
+
+  let write_const out ({ stage; provenance; locality; access } : Mode.Const.t) =
+    List.iter (axes ~stage ~provenance ~locality ~access) ~f:(Out.u8 out)
   ;;
 
   let read_axis r all =
@@ -265,8 +263,7 @@ module Ty_wire = struct
     let provenance = read_axis r Mode.Provenance.all in
     let locality = read_axis r Mode.Locality.all in
     let access = read_axis r Mode.Access.all in
-    let ownership = read_axis r Mode.Ownership.all in
-    { stage; provenance; locality; access; ownership }
+    { stage; provenance; locality; access }
   ;;
 
   let write_side out (side : Type_table.Mode_side.t) =

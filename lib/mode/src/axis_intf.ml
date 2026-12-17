@@ -58,23 +58,11 @@ module type Axis = sig
     include Chain with type t := t
   end
 
-  (** Whether a value may be consumed (freed, or handed out by a coroutine)
-      where it is seen: a coroutine's body only [borrowed] what its frame holds,
-      which freeing the frame frees. *)
-  module Ownership : sig
-    type t =
-      | Owned
-      | Borrowed
-
-    include Chain with type t := t
-  end
-
   type 'a t =
     | Stage : Stage.t t
     | Provenance : Provenance.t t
     | Locality : Locality.t t
     | Access : Access.t t
-    | Ownership : Ownership.t t
 
   val chain : 'a t -> (module Chain with type t = 'a)
 

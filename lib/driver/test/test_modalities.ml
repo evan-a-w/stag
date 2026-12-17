@@ -24,7 +24,7 @@ let g (r @ local) = Ptr.make r.g
   [%expect
     {|
     type r = { g : ptr[int] @@ global; l : ptr[int] }
-    val g : r @ 'm0 -> ptr[ptr[int] @@ 'm1] @ 'm2 with local <= 'm0 and 'm0 <= 'm1 and 'm0 <= writable owned and portable <= 'm1 and nonportable gc <= 'm2
+    val g : r @ 'm0 -> ptr[ptr[int] @@ 'm1] @ 'm2 with local <= 'm0 and 'm0 <= 'm1 and 'm0 <= writable and portable <= 'm1 and nonportable gc <= 'm2
     |}];
   check
     {|
@@ -269,8 +269,8 @@ let static_tagged : tagged[static] = { tag = 1; payload = "a" }
     {|
     type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
     type tagged['m0 : mode] = { tag : int; payload : string @@ 'm0 }
-    val get : cell['a, 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2) and ownership('m1) <= ownership('m2)
-    val set : cell['a, 'm0] @ 'm1 -> 'a @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= 'm0 and 'm2 <= global writable owned
+    val get : cell['a, 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2)
+    val set : cell['a, 'm0] @ 'm1 -> 'a @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= 'm0 and 'm2 <= global writable
     val ext_cell : cell[string, external]
     val portable_cell : cell[string, portable]
     val gc_cell : cell[string, gc]

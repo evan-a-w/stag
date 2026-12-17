@@ -195,11 +195,11 @@ module Side = struct
       (match axis with
        | Stage -> index stage
        | Provenance -> index provenance
-       | Locality | Access | Ownership -> `None)
+       | Locality | Access -> `None)
     | Mode_arg (Var var) ->
       (match axis with
        | Stage | Provenance -> `Var var
-       | Locality | Access | Ownership -> `None)
+       | Locality | Access -> `None)
   ;;
 
   let var = function
@@ -309,7 +309,7 @@ let read ~parent (side : Side.t) (T axis : Mode.Axis.Any.t) =
        when not
               (parent.unpinned_to_lower
                && Option.is_none (find parent (Pin.of_node node))) -> Some upper
-     | Stage | Provenance | Locality | Access | Ownership -> Some lower)
+     | Stage | Provenance | Locality | Access -> Some lower)
 ;;
 
 let match_ ~expand ~parent ~caller ~nested ~observed ~scheme ~instance =

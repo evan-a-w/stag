@@ -3095,8 +3095,7 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
         Eval_result.of_or_error (resume_coroutine t ~loc ~cell ~path arg)
       | Ptr_make, [ value ] -> Eval_result.return (Value.ptr value)
       | Box_make, [ value ] -> Eval_result.return (Value.Box value)
-      | (Assume_global | Assume_owned | Opaque_identity), [ value ] ->
-        Eval_result.return value
+      | (Assume_global | Opaque_identity), [ value ] -> Eval_result.return value
       | Transmute, [ _ ] ->
         runtime_error
           ~loc

@@ -135,7 +135,7 @@ module Inline_var_bounds = struct
 
   let has_locality_or_access items =
     let is_loc_or_acc : Mode.Axis.Any.t -> bool = function
-      | T (Locality | Access | Ownership) -> true
+      | T (Locality | Access) -> true
       | T (Stage | Provenance) -> false
     in
     List.exists items ~f:(function
@@ -359,7 +359,7 @@ let is_partial_alone
               (not (Hash_set.mem bounded_curries (Mode.Var.id var)))
               || Mode.Locality.compare expected Regional <= 0
             | Fixed _ | Var_at _ -> true)
-        | Stage | Provenance | Access | Ownership -> true)
+        | Stage | Provenance | Access -> true)
     && List.for_all
          (Mode_closure.reached closure c)
          ~f:(fun (n : Mode_node.t) -> n.var = id))
@@ -1051,7 +1051,7 @@ let settle t =
   let read var (Mode.Axis.Any.T axis) =
     match axis with
     | Locality -> Hash_set.mem t.on_arrows var
-    | Access | Ownership -> Hash_set.mem t.access_read var
+    | Access -> Hash_set.mem t.access_read var
     | Stage | Provenance -> true
   in
   let read_nodes =
@@ -1103,7 +1103,7 @@ let settle t =
       (Hashtbl.mem t.vars id && not (Hash_set.mem t.elided id))
       || Hash_set.mem internal id)
   in
-  let hideable = [ Mode.Axis.Any.T Locality; T Access; T Ownership ] in
+  let hideable = [ Mode.Axis.Any.T Locality; T Access ] in
   let live var axis =
     if Hash_set.mem internal var
     then Hashtbl.mem t.internal { var; axis }
@@ -1178,7 +1178,7 @@ let settle t =
     match axis with
     | T Stage when List.exists (members var) ~f:(Hash_set.mem t.results) ->
       portable
-    | T (Stage | Provenance | Locality | Access | Ownership) -> 0
+    | T (Stage | Provenance | Locality | Access) -> 0
   in
   (* Every variable's [const] is [static]. *)
   let implicit =
@@ -1659,7 +1659,7 @@ let settle t =
         | Lower _ | Upper _ | Plain _ | Relation _ | Meet _ -> ());
       let folded_axis_groups = Mode_node.Table.create () in
       let is_loc_or_acc : Mode.Axis.Any.t -> bool = function
-        | T (Locality | Access | Ownership) -> true
+        | T (Locality | Access) -> true
         | T (Stage | Provenance) -> false
       in
       Hashtbl.iteri

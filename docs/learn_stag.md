@@ -734,11 +734,11 @@ that never returns (`(a =[b]=> never)['k]`, also written `a => b`), each call
 of which resumes it, yielding its body's value. Both are values like any other:
 `copy` forks a frame mid-run, and `free` frees what it holds.
 
-Freeing a frame frees what it captured, in every state, so a frame has `Free`
-(and `Copy`) only if its body merely *borrows* its captures whose types have
-pointers (reaching a `ptr` or `array`): reads them, or `copy`s them, but
-doesn't `free`, return, yield or store them. A coroutine that hands a capture
-out can still run, but not be freed: to free it, hand out `copy t` instead.
+A frame owns what it captures, in every state (finished included): freeing it
+frees them, and copying it copies them. So a coroutine's body must not `free`,
+return, yield or store a capture whose `free` does something: that would free
+it twice. It hands out `copy t` instead. The checker doesn't enforce this yet
+(see docs/uniqueness.md).
 
 ```stag
 let pair = fun (_ : unit) => yield 1; yield 2; 3

@@ -231,7 +231,7 @@ yield_from a generic hand-written Coroutine of an implicit functor:
   > implicit module Once_copy ['a] : Copy with type t = once['a] = struct
   >   type t = once['a]
   >   let free (_ : t @ local) = ()
-  >   let copy (x : t @ borrowed) = Unsafe.assume_owned x
+  >   let copy (x : t) = x
   > end
   > let body = fun (_ : unit) =>
   >   let c = { started = true; v = "x" } in

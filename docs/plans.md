@@ -1212,36 +1212,22 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   it can't reach.
 - A frame holds its captures until it is freed, in every state: `Done` holds
   them too (`Frame_decl.cases`), so freeing a frame that returned, or that an
-  exception left, frees them. So a frame has `Free` and `Copy` only if its
-  body uses `borrowed` each capture whose `Free` does something
-  (`Frame_owns`, one variable per capture, checked against what the frame
-  holds at the instance's types; the ownership axis, see modes.md): a frame
-  whose body frees, returns, yields or stores such a capture has neither, so
-  nothing frees it twice. Whether `Free` does something is decided by type
-  (it crosses the ownership axis), not by instance: a type whose `Free` is
-  user-written and does nothing (a handle) still counts, and its sharing
-  `Copy` needs `Unsafe.assume_owned`.
-- A function with implicit parameters whose result is a sealed frame (`val f
-  : {C : Copy ..} -> .. -> (..)[_ : Copy]`) can't be called with a local
-  instance: its call is specialised, which checks its body anew and makes
-  fresh coroutine literals, whose frames are not the one its seal's witness
-  names. Specialising should keep the literals' ids (as rechecked quotes do,
-  `Frames.record_copy`).
-- A coroutine literal in a function with implicit parameters that uses an
-  instance of them (`copy body` with `{C : Copy ..}`) fails to lower ("a
-  coroutine's captures do not fit its frame") when the function is
-  specialised for an inline (local) instance, as for a literal argument
-  (`wrap (fun () => ..)`): the call in the body is specialised once the
-  enclosing definition's obligations settle (they mention its type
-  variables), after the frame's captures were recorded, and the specialised
-  call refers to the local instance's functions, which the frame then
-  captures (as closures, so without `Copy`). The frame's plan should be made
-  once its body's obligations settle, and an instance's functions held as
-  shared (`Instance`) rather than as closures. A static instance (a
-  toplevel argument) works.
-- An explicit implicit argument whose module's values take a mode the
-  parameter's signature does not allow (`copy {M}` with `M.copy : t -> t`) is
-  reported in the specialised body, not at the argument.
+  exception left, frees them. By convention, a body doesn't free, return,
+  yield or store a capture with a non-trivial `Free` (it hands out `copy t`):
+  nothing checks it. The future design is docs/uniqueness.md's design B (a
+  coherent implicit `Drop`, move-only types, scoped borrows), for when Stag
+  gets real resource types; the convention holds until then.
+- A function with implicit parameters returning a coroutine literal can't be
+  called unless its result is a sealed frame: each call's specialisation
+  checks the literal again as a fresh literal, whose frame isn't the call's
+  (`<coroutine at …>` against itself). For a sealed result the specialisation
+  keeps the literal (`Frames.is_sealed_literal`), but a `let implicit module`
+  instance closing over locals then fails to lower ("captures do not fit"):
+  the checker's suspension plan misses the instance's values, which the
+  lowering's captures. The redesign: every check of a literal makes frames of
+  it, laid out alike, holding an implicit parameter's instance as an
+  `Instance` slot in every specialisation (static or local), so that layout
+  doesn't depend on the instance.
 - A partial application of a toplevel function held across a suspension makes
   the frame uncopyable: it is held as a closure, since its arity and whether
   it is a `let mut` are not known when the suspension plan is made. Partial

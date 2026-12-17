@@ -7,14 +7,12 @@ module Axis : sig
   module Provenance = Axis.Provenance
   module Locality = Axis.Locality
   module Access = Axis.Access
-  module Ownership = Axis.Ownership
 
   type 'a t = 'a Axis.t =
     | Stage : Stage.t t
     | Provenance : Provenance.t t
     | Locality : Locality.t t
     | Access : Access.t t
-    | Ownership : Ownership.t t
 
   val chain : 'a t -> (module Chain with type t = 'a)
   val point_to_string : 'a t -> 'a -> string
@@ -35,7 +33,6 @@ module Stage = Axis.Stage
 module Provenance = Axis.Provenance
 module Locality = Axis.Locality
 module Access = Axis.Access
-module Ownership = Axis.Ownership
 module Const = Const
 module Layout = Layout
 module Crossing = Crossing

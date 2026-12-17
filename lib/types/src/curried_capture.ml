@@ -4,7 +4,7 @@ let morphism (axis : Mode.Axis.Any.t) =
   match axis with
   | T Stage | T Provenance -> Some (Mode.Morphism.identity axis)
   | T Locality -> Some Mode.Morphism.release
-  | T Access | T Ownership -> None
+  | T Access -> None
 ;;
 
 let floor : Mode.Const.t =

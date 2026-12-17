@@ -2,7 +2,7 @@ open! Import
 
 let has_locality_or_access (bounds : Syntax.Mode_expr.Var_bound.t list) =
   let axis_disallowed : Syntax.Mode_expr.Axis.t -> bool = function
-    | Locality | Access | Ownership -> true
+    | Locality | Access -> true
     | Stage | Provenance -> false
   in
   List.exists bounds ~f:(fun bound ->

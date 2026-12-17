@@ -4385,8 +4385,7 @@ and materialize_resolved_as_local
               let arg_mode =
                 match fn_kind with
                 | `Free -> { Arrow_modes.default_const with locality = Local }
-                | `Copy ->
-                  { Arrow_modes.default_const with ownership = Borrowed }
+                | `Copy -> Arrow_modes.default_const
               in
               let arg_mode_var =
                 match
@@ -7958,11 +7957,10 @@ and coroutine_type
     ; unboxed_closure
     }
   in
-  let owns = Frame_owns.create () in
   let pattern, body =
     Mode_rules.Coroutine.frame modes at ~loc (fun frame ->
       let inner =
-        { (Scope.enter_frame t scope frame ~owns) with
+        { (Scope.enter_closure t scope frame) with
           yield_target = Coroutine ctx
         ; params = { Scope.Param.ty = arg_ty; mode = arg_mode } :: scope.params
         }
@@ -8030,7 +8028,6 @@ and coroutine_type
           modes
           ~res_mode:body_mode
           ~ty:body_ty
-          ~loc
           (fun at ->
              Env.with_bindings
                inner.locals
@@ -8131,13 +8128,7 @@ and coroutine_type
   in
   Option.iter plan ~f:(fun plan ->
     check_suspensions scope plan;
-    record_frame_info
-      scope
-      plan
-      ~frame_args
-      ~owns
-      ~copy:(Option.is_some literal)
-      ~loc;
+    record_frame_info scope plan ~frame_args ~copy:of_checked_literal ~loc;
     Scc_frame.add_frame_check
       scope.scc
       (Frame_recursion.Pending.create
@@ -8157,7 +8148,7 @@ and extend_frames t (scope : Scope.t) =
     (Scc_frame.frame_checks scope.scc)
     ~rank:scope.rank
 
-and record_frame_info (scope : Scope.t) plan ~frame_args ~owns ~copy ~loc =
+and record_frame_info (scope : Scope.t) plan ~frame_args ~copy ~loc =
   (* What a resume of the frame gives, which engines lay out with it. *)
   ignore
     (Type_env.check_decl_if_safe scope.program.type_env Prelude_name.step
@@ -8207,13 +8198,6 @@ and record_frame_info (scope : Scope.t) plan ~frame_args ~owns ~copy ~loc =
     }
   in
   let id = Suspension_plan.coroutine_id plan in
-  Frames.record_ownership
-    scope.program.frames
-    id
-    (List.filter_map
-       (List.zip_exn captures layout.captures)
-       ~f:(fun (capture, held) ->
-         Option.map (Frame_owns.find owns capture) ~f:(fun owns -> held, owns)));
   let decl =
     { Frame_decl.args = frame_args; held = Queue.to_list held; layout }
   in

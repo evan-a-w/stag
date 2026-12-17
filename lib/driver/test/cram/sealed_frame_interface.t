@@ -135,7 +135,7 @@ its interface, copied in a dependent:
   > implicit module Copy ['a] : Copy with type t = t['a] = struct
   >   type nonrec t = t['a]
   >   let free (_ : t @ local) = ()
-  >   let copy (x : t @ borrowed) = Unsafe.assume_owned x
+  >   let copy (x : t) = x
   > end
   > X
   $ cat > h/handle.stagi <<'X'
@@ -144,7 +144,7 @@ its interface, copied in a dependent:
   > X
   $ cat > h/h.stag <<'X'
   > type t['a] = Handle.t['a]
-  > let read (n : t[int]) = fun (_ : unit) => yield 0; n.cell.*
+  > let read (n : t['a]) = fun (_ : unit) => yield 0; n.cell.*
   > let node {C : Copy with type t = (unit =[int]=> 'a)['k]} (body : C.t) : C.t = C.copy body
   > X
   $ cat > g/a.stag <<'X'
@@ -154,7 +154,7 @@ its interface, copied in a dependent:
   >       match Int.lt i (Array.length inputs) with
   >       | false -> acc
   >       | true ->
-  >         let x = yield_from (H.H.read (copy inputs.[i])) () in
+  >         let x = yield_from (H.H.read inputs.[i]) () in
   >         loop (Int.add i 1) (Int.add acc x)
   >     in
   >     loop 0 0)
@@ -176,10 +176,10 @@ freed by an implicit parameter's instance:
   > implicit module T_copy ['a] : Copy with type t = t['a] = struct
   >   type nonrec t = t['a]
   >   let free (_ : t @ local) = ()
-  >   let copy (x : t @ borrowed) = Unsafe.assume_owned x
+  >   let copy (x : t) = x
   > end
   > let make (x : 'a) : t['a] = {cell = Ptr.make x}
-  > let read (n : t[int]) = fun (_ : unit) =>
+  > let read (n : t['a]) = fun (_ : unit) =>
   >   yield 0;
   >   n.cell.*
   > X
@@ -187,7 +187,7 @@ freed by an implicit parameter's instance:
   > type t['a]
   > implicit module T_copy ['a] : Copy with type t = t['a]
   > val make : 'a -> t['a]
-  > val read : t[int] -> (unit =[int]=> int)[_ : Copy]
+  > val read : t['a] -> (unit =[int]=> 'a)[_ : Copy]
   > X
   $ cat > g/a.stag <<'X'
   > module type R = sig
@@ -226,7 +226,7 @@ freed by an implicit parameter's instance:
   >       match Int.lt i (Array.length inputs) with
   >       | false -> acc
   >       | true ->
-  >         let x = yield_from (H.H.read (copy inputs.[i])) () in
+  >         let x = yield_from (H.H.read inputs.[i]) () in
   >         loop (Int.add i 1) (Int.add (Int.mul acc 10) x)
   >     in
   >     loop 0 0) in

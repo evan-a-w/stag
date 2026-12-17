@@ -56,21 +56,11 @@ module Access = struct
   include functor Make_chain
 end
 
-module Ownership = struct
-  type t =
-    | Owned
-    | Borrowed
-  [@@deriving sexp, compare, equal, enumerate]
-
-  include functor Make_chain
-end
-
 type 'a t =
   | Stage : Stage.t t
   | Provenance : Provenance.t t
   | Locality : Locality.t t
   | Access : Access.t t
-  | Ownership : Ownership.t t
 
 let chain (type a) (t : a t) : (module Chain with type t = a) =
   match t with
@@ -78,7 +68,6 @@ let chain (type a) (t : a t) : (module Chain with type t = a) =
   | Provenance -> (module Provenance)
   | Locality -> (module Locality)
   | Access -> (module Access)
-  | Ownership -> (module Ownership)
 ;;
 
 let point_to_string (type a) (t : a t) (point : a) =
@@ -90,7 +79,7 @@ module Any = struct
   type 'a axis = 'a t
   type t = T : 'a axis -> t
 
-  let all = [ T Stage; T Provenance; T Locality; T Access; T Ownership ]
+  let all = [ T Stage; T Provenance; T Locality; T Access ]
 
   let index (T axis) =
     match axis with
@@ -98,7 +87,6 @@ module Any = struct
     | Provenance -> 1
     | Locality -> 2
     | Access -> 3
-    | Ownership -> 4
   ;;
 
   let equal a b = index a = index b
@@ -109,7 +97,6 @@ module Any = struct
     | Provenance -> Atom "provenance"
     | Locality -> Atom "locality"
     | Access -> Atom "access"
-    | Ownership -> Atom "ownership"
   ;;
 
   let size (T axis) =

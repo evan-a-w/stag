@@ -228,13 +228,14 @@ instance, and the body is `Typed.Expr.Desc.Coroutine_frame { op; frame;
 captures; live }`: the instance of each capture and of each value live at each
 suspension (`Coroutine_frame_info.Layout`, the plan's order), `None` where
 trivial. `Copy` is refused for a frame capturing a `let mut` from outside (a
-copy would share its cell). The frame frees its captures in every state, so
-it has `Free` and `Copy` only if its body uses them `borrowed`: each use of a
-capture past the body's `Frame owns` lock is at least as owned as `owns`
-(`Mode_rules.held_by_frames`), what the body returns or yields must be
-`owned` (`Mode_rules.Coroutine.leaves`), and the instance requires `owns`
-`borrowed` (`Frames.find_ownership`), refused with the use that needs it
-owned. A sealed frame is abstract: it has none (see
+copy would share its cell). The frame frees its captures in every state,
+`Done` included, by convention owning them: a body must not free, return, yield
+or store a capture with a non-trivial `Free` (it hands out `copy t`), which
+the checker doesn't enforce (docs/uniqueness.md is the planned design). A
+literal checked again (a specialisation of the function around it) makes frames
+of its first check's literal when a sealed frame stands for that
+(`Frames.is_sealed_literal`), its layout checked the same (`Frames.record_copy`);
+its resumes are then not by type. A sealed frame is abstract: it has none (see
 plans.md). Treewalk and Milestone B's backends run the same table.
 
 ## Packages' existential types

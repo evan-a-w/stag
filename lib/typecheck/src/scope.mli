@@ -198,10 +198,6 @@ val known_stage : t -> bounds:Bounds.t -> Mode.Var.t -> Mode.Stage.t
 
 val enter_closure : Fresh.t -> t -> Mode.Var.t -> t
 
-(** As [enter_closure], into a coroutine's body, whose captures are used at
-    least as [owned] as [owns]. *)
-val enter_frame : Fresh.t -> t -> Mode.Var.t -> owns:Frame_owns.t -> t
-
 (** The axes the values of [ty] cross. *)
 val mode_crossing : t -> Type.ty -> Mode.Crossing.t
 

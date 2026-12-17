@@ -1697,17 +1697,14 @@ let use_copy {W : Copy with type t = (unit =[int]=> bool)['w]} (w : W.t) =
 
 let wrap {C : Copy with type t = (unit =[int]=> 'a)['k]} (body : C.t) =
   let wrapped = fun (_ : unit) =>
-    let mut b = copy body in
+    let mut b = body in
     let _ = yield_from (&b) () in
     yield 100;
     true
   in
   use_copy wrapped
 
-(* Not a literal at the call: specialising [wrap] for a literal's inline
-   instance is a gap (docs/plans.md). *)
-let inner = fun (_ : unit) => yield 5; "s"
-let _ = wrap inner
+let _ = wrap (fun (_ : unit) => yield 5; "s")
 |};
   [%expect {| 5, 100, 5 |}]
 ;;
@@ -1871,7 +1868,7 @@ let%expect_test "a frame sealed [_ : Copy] copies through its implementation" =
     {|
 module Gen : sig
   val count : int -> (unit =[int]=> int)[_ : Copy]
-  val wrap : string -> (unit =[int]=> string)[_ : Copy]
+  val wrap : 'a -> (unit =[int]=> 'a)[_ : Copy]
 end = struct
   let count (n : int) = fun (_ : unit) =>
     let loop (i : int) =
@@ -1882,7 +1879,7 @@ end = struct
     let a = loop 0 in
     let b = loop 1 in
     Int.add a b
-  let wrap (x : string) = fun (_ : unit) =>
+  let wrap (x : 'a) = fun (_ : unit) =>
     yield 7;
     x
 end

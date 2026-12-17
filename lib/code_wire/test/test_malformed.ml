@@ -104,9 +104,7 @@ let capture_prefix name b =
   string b name;
   u32 b 0;
   ty_ref 0 b;
-  for _ = 1 to Tags.mode_axes do
-    u8 b 0
-  done
+  List.iter [ 0; 0; 0; 0 ] ~f:(u8 b)
 ;;
 
 let capture ?(bytes = 8) ?(bitmap = []) name b =
@@ -228,9 +226,9 @@ let%expect_test "v7 single-pointer capture rejected before reading the bitmap" =
   [%expect
     {|
     ((ocaml
-      (Error ("Code_wire.Reader: unsupported version" (version 7) (expected 9))))
+      (Error ("Code_wire.Reader: unsupported version" (version 7) (expected 8))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: code of version 7 (flags 0), expected 9"))
+      "stag runtime fatal error: stag_rt_quote_build: code of version 7 (flags 0), expected 8"))
     |}]
 ;;
 
@@ -246,23 +244,23 @@ let%expect_test "both readers require canonical capture bitmaps" =
   [%expect
     {|
     ((ocaml
-      (Error (Code_wire.Reader "pointer bitmap exceeds capture size" (pos 68))))
+      (Error (Code_wire.Reader "pointer bitmap exceeds capture size" (pos 67))))
      (c
       "stag runtime fatal error: stag_rt_quote_build: pointer bitmap exceeds block size (ptrdata=2, size_words=1)"))
     ((ocaml
-      (Error (Code_wire.Reader "unaligned pointer-bearing capture" (pos 68))))
+      (Error (Code_wire.Reader "unaligned pointer-bearing capture" (pos 67))))
      (c
       "stag runtime fatal error: stag_rt_quote_build: pointer-bearing block size 9 is not a multiple of 8"))
     ((ocaml
-      (Error (Code_wire.Reader "trailing zero capture bitmap word" (pos 68))))
+      (Error (Code_wire.Reader "trailing zero capture bitmap word" (pos 67))))
      (c
       "stag runtime fatal error: stag_rt_quote_build: trailing zero capture bitmap word"))
     ((ocaml
-      (Error (Code_wire.Reader "trailing zero capture bitmap word" (pos 76))))
+      (Error (Code_wire.Reader "trailing zero capture bitmap word" (pos 75))))
      (c
       "stag runtime fatal error: stag_rt_quote_build: trailing zero capture bitmap word"))
     ((ocaml
-      (Error (Code_wire.Reader "pointer bitmap exceeds capture size" (pos 76))))
+      (Error (Code_wire.Reader "pointer bitmap exceeds capture size" (pos 75))))
      (c
       "stag runtime fatal error: stag_rt_quote_build: pointer bitmap exceeds block size (ptrdata=65, size_words=64)"))
     |}]
@@ -299,9 +297,9 @@ let%expect_test "malformed code is rejected by both" =
      (c "stag runtime fatal error: stag_rt_quote_build: not code (bad magic)"))
     other version
     ((ocaml
-      (Error ("Code_wire.Reader: unsupported version" (version 10) (expected 9))))
+      (Error ("Code_wire.Reader: unsupported version" (version 9) (expected 8))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: code of version 10 (flags 0), expected 9"))
+      "stag runtime fatal error: stag_rt_quote_build: code of version 9 (flags 0), expected 8"))
     truncated
     ((ocaml (Error (Code_wire.Reader "unexpected end of code" (pos 77))))
      (c
@@ -323,7 +321,7 @@ let%expect_test "malformed code is rejected by both" =
      (c "stag runtime fatal error: stag_rt_quote_build: type 1 of 1"))
     intrinsic of no index
     ((ocaml (Error (Code_wire.Reader "an intrinsic of no index" (pos 81))))
-     (c "stag runtime fatal error: stag_rt_quote_build: intrinsic 56 of 56"))
+     (c "stag runtime fatal error: stag_rt_quote_build: intrinsic 55 of 55"))
     viewpoint of no static
     ((ocaml (Error (Code_wire.Reader "unknown viewpoint" (pos 33))))
      (c accepted))
@@ -363,7 +361,7 @@ let%expect_test "malformed code is rejected by both" =
   [%expect
     {|
     capture of no index
-    ((ocaml (Error (Code_wire.Reader "a capture of no index" (pos 112))))
+    ((ocaml (Error (Code_wire.Reader "a capture of no index" (pos 111))))
      (c "stag runtime fatal error: stag_rt_quote_build: capture 1 of 1"))
     invalid capture kind
     ((ocaml (Error (Code_wire.Reader "invalid capture kind tag" (pos 30))))

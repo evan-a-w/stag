@@ -355,7 +355,7 @@ typedef struct stag_capture {
   union {
     struct {
       stag_ty_ref_t ty;
-      uint8_t binding[STAG_MODE_AXES];
+      uint8_t binding[4];
       uint32_t bytes;
       uint32_t bitmap_words;
       uint64_t *ptr_bitmap;
@@ -459,7 +459,7 @@ typedef struct {
 
 typedef struct {
   uint8_t tag;
-  uint8_t mode[STAG_MODE_AXES]; /* STAG_MEMBER_MODALITY_MEET */
+  uint8_t mode[4]; /* STAG_MEMBER_MODALITY_MEET */
   uint32_t param;  /* STAG_MEMBER_MODALITY_PARAM */
 } stag_member_modality_t;
 
@@ -3144,7 +3144,7 @@ static stag_pat_t *parse_pat(parse_ctx_t *ctx, const char *where) {
           p->u.dyn_exn.modalities[i].tag = mtag;
           if (mtag == STAG_MEMBER_MODALITY_ID) {
           } else if (mtag == STAG_MEMBER_MODALITY_MEET) {
-            for (int k = 0; k < STAG_MODE_AXES; k++) {
+            for (int k = 0; k < 4; k++) {
               p->u.dyn_exn.modalities[i].mode[k] = bin_u8(r, where);
             }
           } else if (mtag == STAG_MEMBER_MODALITY_PARAM) {
@@ -3661,7 +3661,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
           node->u.dyn_exn_ctor.modalities[i].tag = mtag;
           if (mtag == STAG_MEMBER_MODALITY_ID) {
           } else if (mtag == STAG_MEMBER_MODALITY_MEET) {
-            for (int k = 0; k < STAG_MODE_AXES; k++) {
+            for (int k = 0; k < 4; k++) {
               node->u.dyn_exn_ctor.modalities[i].mode[k] =
                   bin_u8(&ctx->r, where);
             }
@@ -3765,8 +3765,8 @@ static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
     str_free(&name);
     if (kind == STAG_CAPTURE_PLAIN) {
       stag_ty_ref_t ty = bin_ty_ref(r, where);
-      uint8_t binding[STAG_MODE_AXES];
-      for (size_t a = 0; a < STAG_MODE_AXES; a++) {
+      uint8_t binding[4];
+      for (size_t a = 0; a < 4U; a++) {
         binding[a] = bin_u8(r, where);
       }
       uint32_t bytes = bin_u32(r, where);
@@ -7307,7 +7307,7 @@ static bool ser_pat(ser_ctx_t *ctx, const stag_pat_t *p) {
         uint8_t mtag = p->u.dyn_exn.modalities[i].tag;
         ser_u8(ctx, mtag);
         if (mtag == STAG_MEMBER_MODALITY_MEET) {
-          for (int k = 0; k < STAG_MODE_AXES; k++) {
+          for (int k = 0; k < 4; k++) {
             ser_u8(ctx, p->u.dyn_exn.modalities[i].mode[k]);
           }
         } else if (mtag == STAG_MEMBER_MODALITY_PARAM) {
@@ -7632,7 +7632,7 @@ static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e) {
         uint8_t mtag = e->u.dyn_exn_ctor.modalities[i].tag;
         ser_u8(ctx, mtag);
         if (mtag == STAG_MEMBER_MODALITY_MEET) {
-          for (int k = 0; k < STAG_MODE_AXES; k++) {
+          for (int k = 0; k < 4; k++) {
             ser_u8(ctx, e->u.dyn_exn_ctor.modalities[i].mode[k]);
           }
         } else if (mtag == STAG_MEMBER_MODALITY_PARAM) {
@@ -7709,7 +7709,7 @@ static void *code_erase_run_impl(stag_rt_t *rt,
     if (cap->kind == STAG_CAPTURE_PLAIN) {
       ser_u32(&out, cap_tys[i]);
       ser_u32(&out, cap->u.plain.ty.entry);
-      for (size_t a = 0; a < STAG_MODE_AXES; a++) {
+      for (size_t a = 0; a < 4U; a++) {
         ser_u8(&out, cap->u.plain.binding[a]);
       }
       ser_u32(&out, cap->u.plain.bytes);

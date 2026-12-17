@@ -220,9 +220,9 @@ let use u =
   [%expect
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val get : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2) and ownership('m1) <= ownership('m2)
-    val set : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= 'm0 and 'm2 <= global writable owned
-    val swap : ptr['a @@ 'm0] @ 'm1 -> ptr['a @@ 'm0] @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable owned and 'm2 <= writable owned
+    val get : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2)
+    val set : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= 'm0 and 'm2 <= global writable
+    val swap : ptr['a @@ 'm0] @ 'm1 -> ptr['a @@ 'm0] @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= writable
     val ints : ptr[int]
     val strings : ptr[string @@ external]
     val plain : ptr[string]
@@ -280,7 +280,7 @@ let id_cell (p : ptr['a @@ 'm]) = p
     type alias['a] = ptr['a @@ external]
     type poly['a, 'b] = ptr['a]
     val via_alias : alias[int]
-    val get : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2) and ownership('m1) <= ownership('m2)
+    val get : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2)
     val id_cell : ptr['a @@ 'm0] @ 'm1 -> ptr['a @@ 'm0] @ 'm2 with 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
     |}]
 ;;

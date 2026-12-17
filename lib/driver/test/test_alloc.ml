@@ -95,7 +95,7 @@ let bad (u : unit) = let b = stack_ (Box.make 1) in (fun (c : box[int] @ local) 
     val mk : int @ _ -> box[int] @ 'm0 with gc <= 'm0
     val sum : box[int] @ _ -> int @ _
     val via : box[int] @ 'm0 -> box[int] @ 'm1 with local <= 'm0 and 'm0 <= 'm1
-    val apply : ('a @ 'm0 -> 'b @ 'm1) @ _ -> 'a @ 'm2 -> 'b @ 'm3 with portable <= 'm0 and 'm1 <= 'm3 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0) and ownership('m2) <= ownership('m0)
+    val apply : ('a @ 'm0 -> 'b @ 'm1) @ _ -> 'a @ 'm2 -> 'b @ 'm3 with portable <= 'm0 and 'm1 <= 'm3 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0)
     val last : list[box[int]] @ 'm0 -> option[box[int]] @ 'm1 with local portable <= 'm0 and 'm0 <= 'm1
     val use : unit @ _ -> int @ _
     t.stag:2:19-29 Box in mk: heap
@@ -483,7 +483,7 @@ let boxed (x : int) = apply Box.make x
     {|
     val two : unit @ _ -> list[int] @ 'm0 with gc <= 'm0
     val nested : int @ _ -> box[box[int] * int] @ 'm0 with gc <= 'm0
-    val apply : ('a @ 'm0 -> 'b @ 'm1) @ _ -> 'a @ 'm2 -> 'b @ 'm3 with portable <= 'm0 and 'm1 <= 'm3 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0) and ownership('m2) <= ownership('m0)
+    val apply : ('a @ 'm0 -> 'b @ 'm1) @ _ -> 'a @ 'm2 -> 'b @ 'm3 with portable <= 'm0 and 'm1 <= 'm3 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0)
     val boxed : int @ _ -> box[int] @ 'm0 with gc <= 'm0
     t.stag:2:21-27 Box in two: heap
     t.stag:2:23-27 Box in two: heap

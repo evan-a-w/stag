@@ -1563,7 +1563,7 @@ module Vars = struct
     | _, Atoms atoms ->
       if List.exists atoms ~f:(fun atom ->
            match Syntax.Mode_expr.Atom.axis atom with
-           | Locality | Access | Ownership -> true
+           | Locality | Access -> true
            | Stage | Provenance -> false)
       then error ~loc Locality_in_mode_argument
       else (
@@ -1571,13 +1571,7 @@ module Vars = struct
         let%map.Result const =
           Mode_atoms.declared
             atoms
-            ~default:
-              { stage
-              ; provenance
-              ; locality = Global
-              ; access = Writable
-              ; ownership = Owned
-              }
+            ~default:{ stage; provenance; locality = Global; access = Writable }
             ~loc
         in
         Mode_arg.Fixed (Mode_arg.Const.of_mode const))
@@ -6579,13 +6573,13 @@ let mode_crossing_at ~viewpoint t ty =
   let immediate () =
     if reaches_no_cell_at ~viewpoint t ty
     then Mode.Crossing.immediate
-    else { Mode.Crossing.immediate with access = Never; ownership = Never }
+    else { Mode.Crossing.immediate with access = Never }
   in
   let guarded layout =
     let crossing = Mode.Crossing.while_pointer_free layout in
     if reaches_no_cell' ~viewpoint ~unbound_var:true t ty
     then crossing
-    else { crossing with access = Never; ownership = Never }
+    else { crossing with access = Never }
   in
   match layout_of_at ~viewpoint t ty with
   | Pointer_free -> immediate ()
@@ -6594,7 +6588,7 @@ let mode_crossing_at ~viewpoint t ty =
            Option.is_some (Mode.Layout.bound layout)) -> immediate ()
   | Has_pointers ->
     if reaches_no_cell_at ~viewpoint t ty
-    then { Mode.Crossing.none with access = Always; ownership = Always }
+    then { Mode.Crossing.none with access = Always }
     else Mode.Crossing.none
   | Depends [ layout ] -> guarded layout
   | Depends deps -> guarded (Var_layout.above (layouts t) deps)

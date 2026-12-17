@@ -21,35 +21,35 @@ let absurd (x : never) = match x with
 
 module type Free = sig
   type t
-  val free : t @ local owned -> unit
+  val free : t @ local -> unit
 end
 
 module type Copy = sig
   include Free
-  val copy : t @ borrowed -> t
+  val copy : t -> t
 end
 
-let free {F : Free} (x : F.t @ local owned) : unit = F.free x
-let copy {C : Copy} (x : C.t @ borrowed) : C.t = C.copy x
+let free {F : Free} (x : F.t @ local) : unit = F.free x
+let copy {C : Copy} (x : C.t) : C.t = C.copy x
 
 module type Eq = sig
   type t
-  val equal : t @ local read_only borrowed -> t @ local read_only borrowed -> bool
+  val equal : t @ local read_only -> t @ local read_only -> bool
 end
 
 module type Ord = sig
   include Eq
-  val compare : t @ local read_only borrowed -> t @ local read_only borrowed -> int
+  val compare : t @ local read_only -> t @ local read_only -> int
 end
 
 module type Show = sig
   type t
-  val show : t @ local read_only borrowed -> string
+  val show : t @ local read_only -> string
 end
 
-let equal {E : Eq} (a : E.t @ local read_only borrowed) (b : E.t @ local read_only borrowed) : bool = E.equal a b
-let compare {O : Ord} (a : O.t @ local read_only borrowed) (b : O.t @ local read_only borrowed) : int = O.compare a b
-let show {S : Show} (x : S.t @ local read_only borrowed) : string = S.show x
+let equal {E : Eq} (a : E.t @ local read_only) (b : E.t @ local read_only) : bool = E.equal a b
+let compare {O : Ord} (a : O.t @ local read_only) (b : O.t @ local read_only) : int = O.compare a b
+let show {S : Show} (x : S.t @ local read_only) : string = S.show x
 
 (* Raised by prims on errors in their arguments, and by the system. *)
 exception Division_by_zero
@@ -157,11 +157,6 @@ module Unsafe = struct
   (* The caller vouches that the value outlives every region. *)
   let assume_global = Intrinsic.assume_global
 
-  (* The caller vouches that nothing frees the value while it is used as
-     owned: eg. a [copy] that shares what it copies, whose [free] does
-     nothing. *)
-  let assume_owned = Intrinsic.assume_owned
-
   (* Reinterprets a value's bits as another type. Both types must have the same
      size, alignment and pointer slots, checked per instance and shallowly (of
      [box[a]] and [box[b]], only the pointer). Only the value's own modes are
@@ -236,8 +231,7 @@ module Ptr = struct
     implicit module Copy ['a, 'm : mode] : Copy with type t = ptr['a @@ 'm] = struct
       type t = ptr['a @@ 'm]
       let free (_ : ptr['a @@ 'm] @ local) : unit = ()
-      let copy (p : ptr['a @@ 'm] @ borrowed) : ptr['a @@ 'm] =
-        Unsafe.assume_owned p
+      let copy (p : ptr['a @@ 'm]) : ptr['a @@ 'm] = p
     end
   end
 
@@ -267,7 +261,7 @@ module Shared = struct
   implicit module Copy ['a] : Copy with type t = t['a] = struct
     type nonrec t = t['a]
     let free (_ : t @ local) : unit = ()
-    let copy (s : t @ borrowed) : t = Unsafe.assume_owned s
+    let copy (s : t) : t = s
   end
 end
 
@@ -315,18 +309,18 @@ module Box = struct
 
   implicit module Eq {E : Eq} : Eq with type t = box[E.t] = struct
     type t = box[E.t]
-    let equal (a : box[E.t] @ local read_only borrowed) (b : box[E.t] @ local read_only borrowed) : bool = E.equal a.* b.*
+    let equal (a : box[E.t] @ local read_only) (b : box[E.t] @ local read_only) : bool = E.equal a.* b.*
   end
 
   implicit module Ord {O : Ord} : Ord with type t = box[O.t] = struct
     type t = box[O.t]
-    let equal (a : box[O.t] @ local read_only borrowed) (b : box[O.t] @ local read_only borrowed) : bool = O.equal a.* b.*
-    let compare (a : box[O.t] @ local read_only borrowed) (b : box[O.t] @ local read_only borrowed) : int = O.compare a.* b.*
+    let equal (a : box[O.t] @ local read_only) (b : box[O.t] @ local read_only) : bool = O.equal a.* b.*
+    let compare (a : box[O.t] @ local read_only) (b : box[O.t] @ local read_only) : int = O.compare a.* b.*
   end
 
   implicit module Show {S : Show} : Show with type t = box[S.t] = struct
     type t = box[S.t]
-    let show (b : box[S.t] @ local read_only borrowed) : string =
+    let show (b : box[S.t] @ local read_only) : string =
       Prim.String.append "Box(" (Prim.String.append (S.show b.*) ")")
   end
 end
@@ -421,7 +415,7 @@ module Array = struct
 
   implicit module Eq {E : Eq} : Eq with type t = array[E.t] = struct
     type t = array[E.t]
-    let equal (a : array[E.t] @ local read_only borrowed) (b : array[E.t] @ local read_only borrowed) : bool =
+    let equal (a : array[E.t] @ local read_only) (b : array[E.t] @ local read_only) : bool =
       let na = length a in
       let nb = length b in
       match Prim.Int.equal na nb with
@@ -440,7 +434,7 @@ module Array = struct
 
   implicit module Ord {O : Ord} : Ord with type t = array[O.t] = struct
     type t = array[O.t]
-    let equal (a : array[O.t] @ local read_only borrowed) (b : array[O.t] @ local read_only borrowed) : bool =
+    let equal (a : array[O.t] @ local read_only) (b : array[O.t] @ local read_only) : bool =
       let na = length a in
       let nb = length b in
       match Prim.Int.equal na nb with
@@ -455,7 +449,7 @@ module Array = struct
              | true -> loop (Prim.Int.add i 1))
         in
         loop 0 [@nontail]
-    let compare (a : array[O.t] @ local read_only borrowed) (b : array[O.t] @ local read_only borrowed) : int =
+    let compare (a : array[O.t] @ local read_only) (b : array[O.t] @ local read_only) : int =
       let na = length a in
       let nb = length b in
       let n = match Prim.Int.lt na nb with true -> na | false -> nb in
@@ -473,7 +467,7 @@ module Array = struct
 
   implicit module Show {S : Show} : Show with type t = array[S.t] = struct
     type t = array[S.t]
-    let show (a : array[S.t] @ local read_only borrowed) : string =
+    let show (a : array[S.t] @ local read_only) : string =
       let n = length a in
       let loop i acc =
         match Prim.Int.lt i 0 with
@@ -487,19 +481,19 @@ end
 
 implicit module Unit_ord : Ord with type t = unit = struct
   type t = unit
-  let equal (_ : unit @ local read_only borrowed) (_ : unit @ local read_only borrowed) : bool = true
-  let compare (_ : unit @ local read_only borrowed) (_ : unit @ local read_only borrowed) : int = 0
+  let equal (_ : unit @ local read_only) (_ : unit @ local read_only) : bool = true
+  let compare (_ : unit @ local read_only) (_ : unit @ local read_only) : int = 0
 end
 
 implicit module Unit_show : Show with type t = unit = struct
   type t = unit
-  let show (_ : unit @ local read_only borrowed) : string = "()"
+  let show (_ : unit @ local read_only) : string = "()"
 end
 
 implicit module Bool_ord : Ord with type t = bool = struct
   type t = bool
-  let equal (a : bool @ local read_only borrowed) (b : bool @ local read_only borrowed) : bool = Prim.Bool.equal a b
-  let compare (a : bool @ local read_only borrowed) (b : bool @ local read_only borrowed) : int =
+  let equal (a : bool @ local read_only) (b : bool @ local read_only) : bool = Prim.Bool.equal a b
+  let compare (a : bool @ local read_only) (b : bool @ local read_only) : int =
     match (a, b) with
     | false, false -> 0
     | true, true -> 0
@@ -509,7 +503,7 @@ end
 
 implicit module Bool_show : Show with type t = bool = struct
   type t = bool
-  let show (b : bool @ local read_only borrowed) : string =
+  let show (b : bool @ local read_only) : string =
     match b with
     | true -> "true"
     | false -> "false"
@@ -517,37 +511,37 @@ end
 
 implicit module Char_ord : Ord with type t = char = struct
   type t = char
-  let equal (a : char @ local read_only borrowed) (b : char @ local read_only borrowed) : bool = Prim.Char.equal a b
-  let compare (a : char @ local read_only borrowed) (b : char @ local read_only borrowed) : int =
+  let equal (a : char @ local read_only) (b : char @ local read_only) : bool = Prim.Char.equal a b
+  let compare (a : char @ local read_only) (b : char @ local read_only) : int =
     Prim.Int.compare (Prim.Char.code a) (Prim.Char.code b)
 end
 
 implicit module Char_show : Show with type t = char = struct
   type t = char
-  let show (c : char @ local read_only borrowed) : string =
+  let show (c : char @ local read_only) : string =
     Prim.String.append "'" (Prim.String.append (Prim.Char.to_string c) "'")
 end
 
 implicit module Int_ord : Ord with type t = int = struct
   type t = int
-  let equal (a : int @ local read_only borrowed) (b : int @ local read_only borrowed) : bool = Prim.Int.equal a b
-  let compare (a : int @ local read_only borrowed) (b : int @ local read_only borrowed) : int = Prim.Int.compare a b
+  let equal (a : int @ local read_only) (b : int @ local read_only) : bool = Prim.Int.equal a b
+  let compare (a : int @ local read_only) (b : int @ local read_only) : int = Prim.Int.compare a b
 end
 
 implicit module Int_show : Show with type t = int = struct
   type t = int
-  let show (n : int @ local read_only borrowed) : string = Prim.Int.to_string n
+  let show (n : int @ local read_only) : string = Prim.Int.to_string n
 end
 
 implicit module String_ord : Ord with type t = string = struct
   type t = string
-  let equal (a : string @ local read_only borrowed) (b : string @ local read_only borrowed) : bool = Prim.String.equal a b
-  let compare (a : string @ local read_only borrowed) (b : string @ local read_only borrowed) : int = Prim.String.compare a b
+  let equal (a : string @ local read_only) (b : string @ local read_only) : bool = Prim.String.equal a b
+  let compare (a : string @ local read_only) (b : string @ local read_only) : int = Prim.String.compare a b
 end
 
 implicit module String_show : Show with type t = string = struct
   type t = string
-  let show (s : string @ local read_only borrowed) : string =
+  let show (s : string @ local read_only) : string =
     Prim.String.append "\"" (Prim.String.append s "\"")
 end
 
@@ -573,7 +567,7 @@ end
 
 implicit module Option_eq {E : Eq} : Eq with type t = option[E.t] = struct
   type t = option[E.t]
-  let equal (a : option[E.t] @ local read_only borrowed) (b : option[E.t] @ local read_only borrowed) : bool =
+  let equal (a : option[E.t] @ local read_only) (b : option[E.t] @ local read_only) : bool =
     match (a, b) with
     | None, None -> true
     | Some x, Some y -> E.equal x y
@@ -582,12 +576,12 @@ end
 
 implicit module Option_ord {O : Ord} : Ord with type t = option[O.t] = struct
   type t = option[O.t]
-  let equal (a : option[O.t] @ local read_only borrowed) (b : option[O.t] @ local read_only borrowed) : bool =
+  let equal (a : option[O.t] @ local read_only) (b : option[O.t] @ local read_only) : bool =
     match (a, b) with
     | None, None -> true
     | Some x, Some y -> O.equal x y
     | _, _ -> false
-  let compare (a : option[O.t] @ local read_only borrowed) (b : option[O.t] @ local read_only borrowed) : int =
+  let compare (a : option[O.t] @ local read_only) (b : option[O.t] @ local read_only) : int =
     match (a, b) with
     | None, None -> 0
     | None, Some _ -> -1
@@ -597,7 +591,7 @@ end
 
 implicit module Option_show {S : Show} : Show with type t = option[S.t] = struct
   type t = option[S.t]
-  let show (o : option[S.t] @ local read_only borrowed) : string =
+  let show (o : option[S.t] @ local read_only) : string =
     match o with
     | None -> "None"
     | Some x -> Prim.String.append "Some(" (Prim.String.append (S.show x) ")")
@@ -625,7 +619,7 @@ end
 
 implicit module List_eq {E : Eq} : Eq with type t = list[E.t] = struct
   type t = list[E.t]
-  let equal (a : list[E.t] @ local read_only borrowed) (b : list[E.t] @ local read_only borrowed) : bool =
+  let equal (a : list[E.t] @ local read_only) (b : list[E.t] @ local read_only) : bool =
     match (a, b) with
     | Nil, Nil -> true
     | Cons *(x, xs), Cons *(y, ys) ->
@@ -637,7 +631,7 @@ end
 
 implicit module List_ord {O : Ord} : Ord with type t = list[O.t] = struct
   type t = list[O.t]
-  let equal (a : list[O.t] @ local read_only borrowed) (b : list[O.t] @ local read_only borrowed) : bool =
+  let equal (a : list[O.t] @ local read_only) (b : list[O.t] @ local read_only) : bool =
     match (a, b) with
     | Nil, Nil -> true
     | Cons *(x, xs), Cons *(y, ys) ->
@@ -645,7 +639,7 @@ implicit module List_ord {O : Ord} : Ord with type t = list[O.t] = struct
        | false -> false
        | true -> equal xs ys)
     | _, _ -> false
-  let compare (a : list[O.t] @ local read_only borrowed) (b : list[O.t] @ local read_only borrowed) : int =
+  let compare (a : list[O.t] @ local read_only) (b : list[O.t] @ local read_only) : int =
     match (a, b) with
     | Nil, Nil -> 0
     | Nil, Cons _ -> -1
@@ -659,7 +653,7 @@ end
 
 implicit module List_show {S : Show} : Show with type t = list[S.t] = struct
   type t = list[S.t]
-  let show (l : list[S.t] @ local read_only borrowed) : string =
+  let show (l : list[S.t] @ local read_only) : string =
     let map_show xs =
       match xs with
       | Nil -> Nil
@@ -690,7 +684,7 @@ end
 
 implicit module Result_eq {A : Eq} {E : Eq} : Eq with type t = result[A.t, E.t] = struct
   type t = result[A.t, E.t]
-  let equal (a : result[A.t, E.t] @ local read_only borrowed) (b : result[A.t, E.t] @ local read_only borrowed) : bool =
+  let equal (a : result[A.t, E.t] @ local read_only) (b : result[A.t, E.t] @ local read_only) : bool =
     match (a, b) with
     | Ok x, Ok y -> A.equal x y
     | Error x, Error y -> E.equal x y
@@ -699,12 +693,12 @@ end
 
 implicit module Result_ord {A : Ord} {E : Ord} : Ord with type t = result[A.t, E.t] = struct
   type t = result[A.t, E.t]
-  let equal (a : result[A.t, E.t] @ local read_only borrowed) (b : result[A.t, E.t] @ local read_only borrowed) : bool =
+  let equal (a : result[A.t, E.t] @ local read_only) (b : result[A.t, E.t] @ local read_only) : bool =
     match (a, b) with
     | Ok x, Ok y -> A.equal x y
     | Error x, Error y -> E.equal x y
     | _, _ -> false
-  let compare (a : result[A.t, E.t] @ local read_only borrowed) (b : result[A.t, E.t] @ local read_only borrowed) : int =
+  let compare (a : result[A.t, E.t] @ local read_only) (b : result[A.t, E.t] @ local read_only) : int =
     match (a, b) with
     | Ok x, Ok y -> A.compare x y
     | Ok _, Error _ -> -1
@@ -714,7 +708,7 @@ end
 
 implicit module Result_show {A : Show} {E : Show} : Show with type t = result[A.t, E.t] = struct
   type t = result[A.t, E.t]
-  let show (r : result[A.t, E.t] @ local read_only borrowed) : string =
+  let show (r : result[A.t, E.t] @ local read_only) : string =
     match r with
     | Ok x -> Prim.String.append "Ok(" (Prim.String.append (A.show x) ")")
     | Error e -> Prim.String.append "Error(" (Prim.String.append (E.show e) ")")
@@ -722,7 +716,7 @@ end
 
 implicit module Pair_eq {A : Eq} {B : Eq} : Eq with type t = A.t * B.t = struct
   type t = A.t * B.t
-  let equal (a : (A.t * B.t) @ local read_only borrowed) (b : (A.t * B.t) @ local read_only borrowed) : bool =
+  let equal (a : (A.t * B.t) @ local read_only) (b : (A.t * B.t) @ local read_only) : bool =
     match (a, b) with
     | (a1, a2), (b1, b2) ->
       (match A.equal a1 b1 with
@@ -732,13 +726,13 @@ end
 
 implicit module Pair_ord {A : Ord} {B : Ord} : Ord with type t = A.t * B.t = struct
   type t = A.t * B.t
-  let equal (a : (A.t * B.t) @ local read_only borrowed) (b : (A.t * B.t) @ local read_only borrowed) : bool =
+  let equal (a : (A.t * B.t) @ local read_only) (b : (A.t * B.t) @ local read_only) : bool =
     match (a, b) with
     | (a1, a2), (b1, b2) ->
       (match A.equal a1 b1 with
        | false -> false
        | true -> B.equal a2 b2)
-  let compare (a : (A.t * B.t) @ local read_only borrowed) (b : (A.t * B.t) @ local read_only borrowed) : int =
+  let compare (a : (A.t * B.t) @ local read_only) (b : (A.t * B.t) @ local read_only) : int =
     match (a, b) with
     | (a1, a2), (b1, b2) ->
       let c = A.compare a1 b1 in
@@ -749,7 +743,7 @@ end
 
 implicit module Pair_show {A : Show} {B : Show} : Show with type t = A.t * B.t = struct
   type t = A.t * B.t
-  let show (p : (A.t * B.t) @ local read_only borrowed) : string =
+  let show (p : (A.t * B.t) @ local read_only) : string =
     match p with
     | (a, b) ->
       Prim.String.append
@@ -761,7 +755,7 @@ end
 
 implicit module Triple_eq {A : Eq} {B : Eq} {C : Eq} : Eq with type t = A.t * B.t * C.t = struct
   type t = A.t * B.t * C.t
-  let equal (a : (A.t * B.t * C.t) @ local read_only borrowed) (b : (A.t * B.t * C.t) @ local read_only borrowed) : bool =
+  let equal (a : (A.t * B.t * C.t) @ local read_only) (b : (A.t * B.t * C.t) @ local read_only) : bool =
     match (a, b) with
     | (a1, a2, a3), (b1, b2, b3) ->
       (match A.equal a1 b1 with
@@ -774,7 +768,7 @@ end
 
 implicit module Triple_ord {A : Ord} {B : Ord} {C : Ord} : Ord with type t = A.t * B.t * C.t = struct
   type t = A.t * B.t * C.t
-  let equal (a : (A.t * B.t * C.t) @ local read_only borrowed) (b : (A.t * B.t * C.t) @ local read_only borrowed) : bool =
+  let equal (a : (A.t * B.t * C.t) @ local read_only) (b : (A.t * B.t * C.t) @ local read_only) : bool =
     match (a, b) with
     | (a1, a2, a3), (b1, b2, b3) ->
       (match A.equal a1 b1 with
@@ -783,7 +777,7 @@ implicit module Triple_ord {A : Ord} {B : Ord} {C : Ord} : Ord with type t = A.t
          (match B.equal a2 b2 with
           | false -> false
           | true -> C.equal a3 b3))
-  let compare (a : (A.t * B.t * C.t) @ local read_only borrowed) (b : (A.t * B.t * C.t) @ local read_only borrowed) : int =
+  let compare (a : (A.t * B.t * C.t) @ local read_only) (b : (A.t * B.t * C.t) @ local read_only) : int =
     match (a, b) with
     | (a1, a2, a3), (b1, b2, b3) ->
       let c1 = A.compare a1 b1 in
@@ -798,7 +792,7 @@ end
 
 implicit module Triple_show {A : Show} {B : Show} {C : Show} : Show with type t = A.t * B.t * C.t = struct
   type t = A.t * B.t * C.t
-  let show (p : (A.t * B.t * C.t) @ local read_only borrowed) : string =
+  let show (p : (A.t * B.t * C.t) @ local read_only) : string =
     match p with
     | (a, b, c) ->
       Prim.String.append
@@ -908,7 +902,7 @@ module Stag = struct
      locality and a variable for the other axes. *)
   module Mode_expr = struct
     module Axis = struct
-      type t = Stage | Provenance | Locality | Access | Ownership
+      type t = Stage | Provenance | Locality | Access
     end
 
     module Atom = struct
@@ -924,8 +918,6 @@ module Stag = struct
         | Local
         | Writable
         | Read_only
-        | Owned
-        | Borrowed
 
       let of_string s =
         match s with
@@ -940,8 +932,6 @@ module Stag = struct
         | "local" -> Local
         | "writable" -> Writable
         | "read_only" -> Read_only
-        | "owned" -> Owned
-        | "borrowed" -> Borrowed
         | _ ->
           raise
             (Failure

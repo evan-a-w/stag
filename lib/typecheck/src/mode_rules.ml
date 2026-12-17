@@ -35,7 +35,7 @@ module Ctx = struct
         match lock.kind with
         | Exclave -> Some true
         | Closure _ | Region -> Some false
-        | Quote _ | Splice | Frame _ -> None)
+        | Quote _ | Splice -> None)
       |> Option.value ~default:false
     in
     { modes; rank; holds; crossing; report; allocated; exclaved }
@@ -203,12 +203,7 @@ let evaluated ctx expected mode ~loc ~why =
     ctx
     expected
     mode
-    ~crossing:
-      { Mode.Crossing.none with
-        provenance = Always
-      ; access = Always
-      ; ownership = Always
-      }
+    ~crossing:{ Mode.Crossing.none with provenance = Always; access = Always }
     ~locality:Mode.Locality_map.ignore
     ~loc
     ~why
@@ -368,7 +363,7 @@ let annotate
       List.iter Mode.Axis.Any.all ~f:(fun (T axis) ->
         match axis with
         | Locality -> ()
-        | Stage | Provenance | Access | Ownership ->
+        | Stage | Provenance | Access ->
           Ctx.add
             ctx
             ~loc
@@ -515,7 +510,6 @@ let fits ?ty ctx value (modality : Modality.t) ~loc ~why =
            Result.all_unit
              [ on_param
              ; Mode.Var.at_most ~crossing value Access Writable reason
-             ; Mode.Var.at_most ~crossing value Ownership Owned reason
              ]
          | Meet _ | Param _ -> on_param)))
 ;;
@@ -556,11 +550,10 @@ let read_step ctx block (step : Modality.Step.t) ~loc ~why =
     (Result.all_unit
        [ (match step with
           | Meet const ->
-            (* Access and ownership are deep: no modality makes a part writable
-               or owned. *)
+            (* Access is deep: no modality makes a part writable. *)
             Mode.Var.submode_meet
               block
-              { const with access = Read_only; ownership = Borrowed }
+              { const with access = Read_only }
               read
               reason
           | Param mode ->
@@ -568,16 +561,13 @@ let read_step ctx block (step : Modality.Step.t) ~loc ~why =
               [ from_param mode ~meet:true
               ; Mode.Var.submode_on block read Locality reason
               ; Mode.Var.submode_on block read Access reason
-              ; Mode.Var.submode_on block read Ownership reason
               ]
           | Cell mode ->
             (* What is read through a [read_only] pointer is [read_only]: a cell
-               holds only [writable] values, so its access is the pointer's. So
-               is ownership, a cell holding only [owned] values. *)
+               holds only [writable] values, so its access is the pointer's. *)
             Result.all_unit
               [ from_param mode ~meet:false
               ; Mode.Var.submode_on block read Access reason
-              ; Mode.Var.submode_on block read Ownership reason
               ])
        ; not_const reason
        ]);
@@ -728,10 +718,9 @@ module Binding = struct
             | Const | Portable | Nonportable -> Some (Mode.Axis.Any.T Stage)
             | Global | Regional | Local -> Some (T Locality)
             | Static | Gc | External -> Some (T Provenance)
-            | Writable | Read_only -> Some (T Access)
-            | Owned | Borrowed -> Some (T Ownership))
+            | Writable | Read_only -> Some (T Access))
         | Var _ | Var_bounded _ | Var_at _ | Meet_vars _ | Exclave _ | Bounded _
-          -> [ T Stage; T Locality; T Provenance; T Access; T Ownership ]
+          -> [ T Stage; T Locality; T Provenance; T Access ]
       in
       List.iter Mode.Axis.Any.all ~f:(fun (T axis as any) ->
         if not (List.mem named any ~equal:Mode.Axis.Any.equal)
@@ -1193,7 +1182,7 @@ let lock_chain (locks : Env.Lock.t list) : Mode.Lock_chain.Lock.t list =
     | Closure closure -> Some (Mode.Lock_chain.Lock.Closure closure)
     | Region -> Some Region
     | Exclave -> Some Exclave
-    | Quote _ | Splice | Frame _ -> None)
+    | Quote _ | Splice -> None)
 ;;
 
 let locality_map ?assign (locks : Env.Lock.t list) =
@@ -1207,7 +1196,7 @@ let lifted (crossed : Env.Lock.t list) =
     match lock.kind with
     | Quote _ -> 1
     | Splice -> -1
-    | Closure _ | Exclave | Region | Frame _ -> 0)
+    | Closure _ | Exclave | Region -> 0)
   > 0
 ;;
 
@@ -1283,20 +1272,7 @@ module Coroutine = struct
     result
   ;;
 
-  (* What leaves the coroutine is the resumer's to free: not what its frame only
-     borrows. *)
-  let leaves ctx mode ~ty ~loc ~why =
-    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
-      Mode.Var.at_most ~crossing mode Ownership Owned (reason ~loc why))
-  ;;
-
-  let body ctx ~res_mode ~ty ~loc f =
-    leaves
-      ctx
-      res_mode
-      ~ty
-      ~loc
-      ~why:"the coroutine returns it, for whoever resumes it to own";
+  let body ctx ~res_mode ~ty f =
     Function.body' ctx ~res_mode ~ty ~what:"the coroutine" ~region:Nontail f
   ;;
 
@@ -1329,12 +1305,6 @@ module Coroutine = struct
         inner.mode
         yield_mode
         (reason ~loc "the coroutine yields it"));
-    leaves
-      ctx
-      inner.mode
-      ~ty
-      ~loc
-      ~why:"the coroutine yields it, for whoever resumes it to own";
     value
   ;;
 
@@ -1535,29 +1505,6 @@ let array_index_set ctx expected ~loc ~arr ~idx ~elem_ty ~value =
   arr, idx, value
 ;;
 
-(* A capture of each frame in [crossed] is used at least as [owned] as its
-   ownership there ([Frame_owns]). *)
-let held_by_frames ctx (crossed : Env.Lock.t list) used ~capture ~ty ~name ~loc =
-  List.iter crossed ~f:(fun (lock : Env.Lock.t) ->
-    match lock.kind with
-    | Frame owns ->
-      let owns =
-        Frame_owns.of_capture owns capture ~fresh:(fun () -> Ctx.fresh ctx)
-      in
-      Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
-        Mode.Var.submode_on
-          ~crossing
-          owns
-          used
-          Ownership
-          (reason
-             ~loc
-             (sprintf
-                "freeing the coroutine's frame frees %s, which it captures"
-                name)))
-    | Closure _ | Quote _ | Splice | Exclave | Region -> ())
-;;
-
 let use
   ?(embedding = fun add -> add ())
   ctx
@@ -1586,7 +1533,7 @@ let use
       let outside = List.drop crossed (index + 1) in
       let already_lifted = lifted outside in
       match lock.kind with
-      | Splice | Region | Frame _ -> ()
+      | Splice | Region -> ()
       | Exclave when already_lifted -> ()
       | Exclave ->
         (* As seen where [exclave_] ends the region: what is local to it then is
@@ -1682,10 +1629,6 @@ let use
   let locality =
     if toplevel then Mode.Locality_map.id else locality_map crossed
   in
-  (match entry.binder with
-   | Local capture when (not toplevel) && not mutable_ ->
-     held_by_frames ctx crossed (Expected.mode expected) ~capture ~ty ~name ~loc
-   | Local _ | Toplevel _ -> ());
   let why = sprintf "%s is used" name in
   match held with
   | Some held ->
@@ -1787,9 +1730,7 @@ let finish_address
              Regional
              (Mode.Reason.create ~loc "the [exclave_] has ended its region")))
     | Closure closure -> on_closure closure
-    (* A cell a coroutine captures stays its outside's: the frame doesn't free
-       it. *)
-    | Region | Quote _ | Splice | Frame _ -> ());
+    | Region | Quote _ | Splice -> ());
   runs ctx expected Nonportable ~loc ~why:runs_why;
   joins
     ctx
@@ -1829,7 +1770,6 @@ let address
     Ctx.add_crossing ~ty:held_ty ctx ~loc (fun crossing ->
       Result.all_unit
         (Mode.Var.at_most ~crossing held Locality Global why
-         :: Mode.Var.at_most ~crossing held Ownership Owned why
          ::
          (if is_read_only
           then []
@@ -2023,7 +1963,7 @@ let inner_quote_locks locks =
   Env.Lock.cancel_splices locks
   |> List.take_while ~f:(fun (lock : Env.Lock.t) ->
     match lock.kind with
-    | Closure _ | Exclave | Region | Frame _ -> true
+    | Closure _ | Exclave | Region -> true
     | Quote _ | Splice -> false)
 ;;
 
@@ -2038,7 +1978,7 @@ let use_free ctx expected ~locks ~loc ~why =
         ctx
         ~loc
         (Mode.Var.at_least closure Stage Nonportable (reason ~loc why))
-    | Quote _ | Splice | Exclave | Region | Frame _ -> ());
+    | Quote _ | Splice | Exclave | Region -> ());
   runs ctx expected Nonportable ~loc ~why
 ;;
 
@@ -2184,12 +2124,6 @@ let ptr_make ctx =
         Writable
         (Mode.Reason.create
            "Ptr.make stores it in a cell, which holds only writable values")
-    ; Mode.Var.at_most
-        arg
-        Ownership
-        Owned
-        (Mode.Reason.create
-           "Ptr.make stores it in a cell, which holds only owned values")
     ; Mode.Var.submode_on arg held Provenance reason
     ; Mode.Var.submode_on arg held Stage reason
     ; Mode.Var.at_least res Stage Nonportable made
@@ -2263,7 +2197,6 @@ let array_arg_side ~(access : Mode.Access.t) : Arrow_modes.Side.t =
       locality = Local
     ; provenance = External
     ; access
-    ; ownership = Borrowed
     }
 ;;
 
@@ -2277,14 +2210,14 @@ let array_length _ctx = array_local_arrow ~access:Read_only ~res:global_side
 let array_pop _ctx = array_local_arrow ~access:Writable ~res:global_side
 let array_clear _ctx = array_local_arrow ~access:Writable ~res:global_side
 
-(* [read_only] and [borrowed] are deep: what is read out of [arr] (or a copy of
-   it) is as [read_only] and as [borrowed] as it. *)
+(* [read_only] is deep: what is read out of [arr] (or a copy of it) is as
+   [read_only] as it. *)
 let as_read_only_as res ~arr =
-  let reason = Mode.Reason.create "it is read out of an array" in
-  Result.all_unit
-    [ Mode.Var.submode_on arr res Access reason
-    ; Mode.Var.submode_on arr res Ownership reason
-    ]
+  Mode.Var.submode_on
+    arr
+    res
+    Access
+    (Mode.Reason.create "it is read out of an array")
   |> Result.iter_error ~f:(fun error ->
     raise_s [%message "as_read_only_as" (error : Mode.Error.t)])
 ;;
@@ -2423,7 +2356,6 @@ let assume_global ctx =
     | Stage -> keeps Stage
     | Provenance -> keeps Provenance
     | Access -> keeps Access
-    | Ownership -> keeps Ownership
     | Locality ->
       Result.all_unit
         [ Mode.Var.at_least
@@ -2440,41 +2372,6 @@ let assume_global ctx =
   |> Result.all_unit
   |> Result.iter_error ~f:(fun error ->
     raise_s [%message "Unsafe.assume_global" (error : Mode.Error.t)]);
-  arg, res
-;;
-
-let assume_owned ctx =
-  let arg = Ctx.fresh ctx in
-  let res = Ctx.fresh ctx in
-  let keeps axis =
-    Mode.Var.submode_on
-      arg
-      res
-      axis
-      (Mode.Reason.create "Unsafe.assume_owned keeps it")
-  in
-  List.map Mode.Axis.Any.all ~f:(fun (T axis) ->
-    match axis with
-    | Stage -> keeps Stage
-    | Provenance -> keeps Provenance
-    | Access -> keeps Access
-    | Locality -> keeps Locality
-    | Ownership ->
-      Result.all_unit
-        [ Mode.Var.at_least
-            arg
-            Ownership
-            Borrowed
-            (Mode.Reason.create "Unsafe.assume_owned takes it")
-        ; Mode.Var.at_most
-            res
-            Ownership
-            Owned
-            (Mode.Reason.create "Unsafe.assume_owned assumes it")
-        ])
-  |> Result.all_unit
-  |> Result.iter_error ~f:(fun error ->
-    raise_s [%message "Unsafe.assume_owned" (error : Mode.Error.t)]);
   arg, res
 ;;
 
@@ -2776,7 +2673,7 @@ module Package = struct
                Regional
                (Mode.Reason.create ~loc "the [exclave_] has ended its region"))
           )
-      | Closure _ | Region | Quote _ | Splice | Frame _ -> ());
+      | Closure _ | Region | Quote _ | Splice -> ());
     pack_mut
       ~cell_mode:cell_at_pack
       ctx

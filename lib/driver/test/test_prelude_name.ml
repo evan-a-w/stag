@@ -103,7 +103,7 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.call_read_only: value : {F : Fn} -> ptr[F.t] @ local read_only -> F.arg -> F.ret
     prelude.Copy: module type
     prelude.Free: module type
-    prelude.copy: value : {C : Copy} -> C.t @ borrowed -> C.t
+    prelude.copy: value : {C : Copy} -> C.t -> C.t
     prelude.free: value : {F : Free} -> F.t @ local -> unit
     prelude.list: variant type
     prelude.offset: abstract type

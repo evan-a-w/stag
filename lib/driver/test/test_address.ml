@@ -155,7 +155,7 @@ let infer p = &p.*.b
     val element_field : array[{`x : int; `y : char}] @ 'm0 -> ptr[char] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val poly : ptr[{`x : int; `y : bool}] @ 'm0 -> ptr[bool] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val boxed : box[r] @ 'm0 -> box[inner] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val through : ptr[ptr[r]] @ 'm0 -> ptr[string] @ 'm1 with access('m0) <= access('m1) and ownership('m0) <= ownership('m1) and nonportable gc <= 'm1
+    val through : ptr[ptr[r]] @ 'm0 -> ptr[string] @ 'm1 with access('m0) <= access('m1) and nonportable gc <= 'm1
     val infer : ptr[r @@ 'm0] @ 'm1 -> ptr[inner @@ 'm0] @ 'm2 with 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
     |}]
 ;;
@@ -379,8 +379,8 @@ let field (q : ptr[int]) = let mut x = { a = q; b = 2 } in x.@(.a).* <- 1; (&x.b
   [%expect
     {|
     type r = { a : ptr[int]; b : int }
-    val global : ptr[int] @ 'm0 -> ptr[int] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global writable owned and nonportable <= 'm1
-    val field : ptr[int] @ 'm0 -> int @ _ with 'm0 <= global writable owned
+    val global : ptr[int] @ 'm0 -> ptr[int] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global writable and nonportable <= 'm1
+    val field : ptr[int] @ 'm0 -> int @ _ with 'm0 <= global writable
     |}]
 ;;
 
@@ -481,7 +481,7 @@ let pack_addressed_local_module (u : unit) =
     val external_local : string @ 'm0 -> string @ 'm1 with external <= 'm0 and 'm0 <= 'm1 and 'm0 <= global
     val local_ptr_free : unit @ _ -> int @ _
     val same_stage_splice : unit @ _ -> <int @ 'm0>{..'a} @ 'm1 with nonportable <= 'm0 and gc <= 'm1
-    val sealed_modalities : string @ 'm0 -> (ptr[int] @ 'm1 -> string * int * int @ 'm2) @ 'm3 with external <= 'm0 and 'm0 <= 'm3 and 'm0 <= global and read_only <= 'm1 and 'm1 <= global gc owned and nonportable external <= 'm2
+    val sealed_modalities : string @ 'm0 -> (ptr[int] @ 'm1 -> string * int * int @ 'm2) @ 'm3 with external <= 'm0 and 'm0 <= 'm3 and 'm0 <= global and read_only <= 'm1 and 'm1 <= global gc and nonportable external <= 'm2
     val pack_addressed_local_module : unit @ _ -> (module sig val x : int end) @ 'm0 with nonportable <= 'm0
     |}];
   check

@@ -19,34 +19,18 @@ type t =
   ; provenance : When.t
   ; locality : When.t
   ; access : When.t
-  ; ownership : When.t
   }
 [@@deriving sexp_of]
 
 let none =
-  { stage = Never
-  ; provenance = Never
-  ; locality = Never
-  ; access = Never
-  ; ownership = Never
-  }
+  { stage = Never; provenance = Never; locality = Never; access = Never }
 ;;
 
 let immediate =
-  { stage = Always
-  ; provenance = Always
-  ; locality = Always
-  ; access = Always
-  ; ownership = Always
-  }
+  { stage = Always; provenance = Always; locality = Always; access = Always }
 ;;
 
 let while_pointer_free layout =
   let when_ = When.While_pointer_free layout in
-  { stage = when_
-  ; provenance = when_
-  ; locality = when_
-  ; access = when_
-  ; ownership = when_
-  }
+  { stage = when_; provenance = when_; locality = when_; access = when_ }
 ;;

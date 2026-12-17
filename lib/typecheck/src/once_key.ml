@@ -409,7 +409,6 @@ module Error_key = struct
           ; error : t
           }
       | Writable_modality
-      | Owned_modality
       | Package_functor_sig
       | Package_polymorphic_value of string
       | Package_mode_polymorphic_value of string
@@ -683,7 +682,6 @@ module Error_key = struct
       | In_generated_declaration { declaration; generated = _; error } ->
         In_generated_declaration { declaration; error = of_kind error }
       | Writable_modality -> Writable_modality
-      | Owned_modality -> Owned_modality
       | Package_functor_sig -> Package_functor_sig
       | Package_polymorphic_value { name } -> Package_polymorphic_value name
       | Package_mode_polymorphic_value { name } ->

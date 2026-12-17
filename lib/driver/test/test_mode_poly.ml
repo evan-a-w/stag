@@ -24,7 +24,7 @@ let code2 = .<m>.
   [%expect
     {|
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val apply : ('a @ 'm0 -> 'b @ 'm1) @ _ -> 'a @ 'm2 -> 'b @ 'm3 with portable <= 'm0 and 'm1 <= 'm3 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0) and ownership('m2) <= ownership('m0)
+    val apply : ('a @ 'm0 -> 'b @ 'm1) @ _ -> 'a @ 'm2 -> 'b @ 'm3 with portable <= 'm0 and 'm1 <= 'm3 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0)
     val const_ : 'a @ 'm0 -> 'b @ _ -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val n : int
     val code : <int @ 'm0>{..'a} with portable <= 'm0
@@ -165,7 +165,7 @@ let both (x @ portable) = x
   [%expect
     {|
     val h : int @ 'm0 -> int @ 'm0
-    val chain : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm3) @ _ -> 'c @ 'm4 -> 'b @ 'm5 with 'm1 <= 'm5 and portable <= 'm2 and 'm3 <= 'm0 and 'm3 <= regional and stage('m4) <= stage('m2) and provenance('m4) <= provenance('m2) and meet(locality('m4), regional) <= locality('m2) and access('m4) <= access('m2) and ownership('m4) <= ownership('m2)
+    val chain : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm3) @ _ -> 'c @ 'm4 -> 'b @ 'm5 with 'm1 <= 'm5 and portable <= 'm2 and 'm3 <= 'm0 and 'm3 <= regional and stage('m4) <= stage('m2) and provenance('m4) <= provenance('m2) and meet(locality('m4), regional) <= locality('m2) and access('m4) <= access('m2)
     val fixed : int @ 'm0 -> int @ 'm1 with portable <= 'm0 and 'm0 <= portable and 'm1 <= portable
     val both : 'a @ 'm0 -> 'a @ 'm1 with portable <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= portable
     |}]
@@ -196,7 +196,7 @@ let wrap x = exclave_ stack_ (Ptr.make x)
     {|
     let mk_copy : ptr[int] @ 'm0 -> ptr[int @@ _] @ 'm1 with local <= 'm0 and local nonportable gc <= 'm1 = mk
     let pass_copy : ptr[int] @ 'm0 -> ptr[int] @ 'm1 with local <= 'm0 and 'm0 <= 'm1 = pass
-    let wrap_copy : 'a @ 'm0 -> ptr['a @@ 'm1] @ 'm2 with 'm0 <= 'm1 and 'm0 <= global writable owned and portable <= 'm1 and local nonportable gc <= 'm2 = wrap
+    let wrap_copy : 'a @ 'm0 -> ptr['a @@ 'm1] @ 'm2 with 'm0 <= 'm1 and 'm0 <= global writable and portable <= 'm1 and local nonportable gc <= 'm2 = wrap
     |}];
   (* Crossing: an [int] is the same value at every mode. *)
   round_trip
@@ -262,9 +262,9 @@ let fixed (x @ portable) : int @ portable = x
   [%expect
     {|
     let ident_copy : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) = ident
-    let apply_copy : ('a @ 'm0 -> 'b @ 'm1) @ _ -> 'a @ 'm2 -> 'b @ 'm3 with portable <= 'm0 and 'm1 <= 'm3 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0) and ownership('m2) <= ownership('m0) = apply
+    let apply_copy : ('a @ 'm0 -> 'b @ 'm1) @ _ -> 'a @ 'm2 -> 'b @ 'm3 with portable <= 'm0 and 'm1 <= 'm3 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0) = apply
     let const__copy : 'a @ 'm0 -> 'b @ _ -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) = const_
-    let chain_copy : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm3) @ _ -> 'c @ 'm4 -> 'b @ 'm5 with 'm1 <= 'm5 and portable <= 'm2 and 'm3 <= 'm0 and 'm3 <= regional and stage('m4) <= stage('m2) and provenance('m4) <= provenance('m2) and meet(locality('m4), regional) <= locality('m2) and access('m4) <= access('m2) and ownership('m4) <= ownership('m2) = chain
+    let chain_copy : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm3) @ _ -> 'c @ 'm4 -> 'b @ 'm5 with 'm1 <= 'm5 and portable <= 'm2 and 'm3 <= 'm0 and 'm3 <= regional and stage('m4) <= stage('m2) and provenance('m4) <= provenance('m2) and meet(locality('m4), regional) <= locality('m2) and access('m4) <= access('m2) = chain
     let f_copy : 'a @ 'm0 -> <'a @ 'm1>{..'b} @ 'm2 with portable <= 'm0 and access('m0) <= access('m1) and 'm0 <= global portable gc and gc <= 'm2 = f
     let g_copy : 'a @ 'm0 -> <'b @ 'm1>{h : 'b @ 'm2 <- _; ..'c} @ 'm3 with stage('m0) <= stage('m3) and 'm2 <= 'm1 = g
     let h_copy : int @ 'm0 -> int @ 'm0 = h
@@ -501,11 +501,11 @@ let swap_any p q = let v = p.* in p.* <- q.*; q.* <- v
     let closed_copy : 'a @ _ -> int @ _ -> int @ _ = closed
     let ints_copy : ptr[int] @ 'm0 -> unit @ _ with 'm0 <= writable = ints
     let strings_copy : ptr[string] @ 'm0 -> string @ 'm1 -> unit @ _ with 'm0 <= writable and 'm1 <= global gc = strings
-    let get_any_copy : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2) and ownership('m1) <= ownership('m2) = get_any
+    let get_any_copy : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2) = get_any
     let id_cell_copy : ptr['a @@ 'm0] @ 'm1 -> ptr['a @@ 'm0] @ 'm2 with 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) = id_cell
     let static_cell_copy : ptr[string @@ static] = static_cell
     let ext_cell_copy : ptr[string @@ external] = ext_cell
-    let swap_any_copy : ptr['a @@ 'm0] @ 'm1 -> ptr['a @@ 'm0] @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable owned and 'm2 <= writable owned = swap_any
+    let swap_any_copy : ptr['a @@ 'm0] @ 'm1 -> ptr['a @@ 'm0] @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= writable = swap_any
     |}]
 ;;
 
@@ -567,7 +567,7 @@ let apply f x = f x
     let fixed_stage_copy : 'a @ _ -> string @ 'm0 with nonportable gc <= 'm0 = fixed_stage
     let fixed_and_related_copy : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and nonportable <= 'm1 = fixed_and_related
     let local_closure_copy : 'a @ 'm0 -> int @ _ -> 'a @ 'm1 with local <= 'm0 and 'm0 <= 'm1 = local_closure
-    let apply_copy : ('a @ 'm0 -> 'b @ 'm1) @ _ -> 'a @ 'm2 -> 'b @ 'm3 with portable <= 'm0 and 'm1 <= 'm3 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0) and ownership('m2) <= ownership('m0) = apply
+    let apply_copy : ('a @ 'm0 -> 'b @ 'm1) @ _ -> 'a @ 'm2 -> 'b @ 'm3 with portable <= 'm0 and 'm1 <= 'm3 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0) = apply
     |}]
 ;;
 
@@ -581,7 +581,7 @@ let big_apply n =
 let%expect_test "printing: a large higher-order function" =
   round_trip (big_apply 4);
   [%expect
-    {| let big_copy : ('a @ 'm0 -> ('b @ 'm1 -> ('c @ 'm2 -> ('d @ 'm3 -> 'e @ 'm4) @ _) @ _) @ _) @ _ -> 'a @ 'm5 -> 'b @ 'm6 -> 'c @ 'm7 -> 'd @ 'm8 -> 'e @ 'm9 with portable <= 'm0 and portable <= 'm1 and portable <= 'm2 and portable <= 'm3 and 'm4 <= 'm9 and stage('m5) <= stage('m0) and provenance('m5) <= provenance('m0) and meet(locality('m5), regional) <= locality('m0) and access('m5) <= access('m0) and ownership('m5) <= ownership('m0) and stage('m6) <= stage('m1) and provenance('m6) <= provenance('m1) and meet(locality('m6), regional) <= locality('m1) and access('m6) <= access('m1) and ownership('m6) <= ownership('m1) and stage('m7) <= stage('m2) and provenance('m7) <= provenance('m2) and meet(locality('m7), regional) <= locality('m2) and access('m7) <= access('m2) and ownership('m7) <= ownership('m2) and stage('m8) <= stage('m3) and provenance('m8) <= provenance('m3) and meet(locality('m8), regional) <= locality('m3) and access('m8) <= access('m3) and ownership('m8) <= ownership('m3) = big |}];
+    {| let big_copy : ('a @ 'm0 -> ('b @ 'm1 -> ('c @ 'm2 -> ('d @ 'm3 -> 'e @ 'm4) @ _) @ _) @ _) @ _ -> 'a @ 'm5 -> 'b @ 'm6 -> 'c @ 'm7 -> 'd @ 'm8 -> 'e @ 'm9 with portable <= 'm0 and portable <= 'm1 and portable <= 'm2 and portable <= 'm3 and 'm4 <= 'm9 and stage('m5) <= stage('m0) and provenance('m5) <= provenance('m0) and meet(locality('m5), regional) <= locality('m0) and access('m5) <= access('m0) and stage('m6) <= stage('m1) and provenance('m6) <= provenance('m1) and meet(locality('m6), regional) <= locality('m1) and access('m6) <= access('m1) and stage('m7) <= stage('m2) and provenance('m7) <= provenance('m2) and meet(locality('m7), regional) <= locality('m2) and access('m7) <= access('m2) and stage('m8) <= stage('m3) and provenance('m8) <= provenance('m3) and meet(locality('m8), regional) <= locality('m3) and access('m8) <= access('m3) = big |}];
   let checked =
     Result.ok_or_failwith
       (Result.map_error (checked (big_apply 40)) ~f:(String.concat ~sep:"\n"))
@@ -595,7 +595,7 @@ let%expect_test "printing: a large higher-order function" =
   [%expect
     {|
     ( "(String.substr_index_all printed ~may_overlap:false ~pattern:\" and \") |>\
-     \n  List.length" 240)
+     \n  List.length" 200)
     |}]
 ;;
 
@@ -615,8 +615,8 @@ let global_int (x @ local) = let c = x in let r @ global = c in Int.add r 1
 |};
   [%expect
     {|
-    val g : ('a @ 'm0 -> ('b @ 'm1 -> int @ _) @ _) @ _ -> 'a @ 'm2 -> 'b @ 'm3 -> int @ _ with portable <= 'm0 and portable <= 'm1 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0) and ownership('m2) <= ownership('m0) and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1) and ownership('m3) <= ownership('m1)
-    val g2 : ('a @ 'm0 -> ('b @ 'm1 -> 'c @ 'm2) @ _) @ _ -> 'a @ 'm3 -> 'b @ 'm4 -> 'c @ 'm5 with portable <= 'm0 and portable <= 'm1 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm2 <= regional and stage('m3) <= stage('m0) and provenance('m3) <= provenance('m0) and meet(locality('m3), regional) <= locality('m0) and access('m3) <= access('m0) and ownership('m3) <= ownership('m0) and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and ownership('m4) <= ownership('m1)
+    val g : ('a @ 'm0 -> ('b @ 'm1 -> int @ _) @ _) @ _ -> 'a @ 'm2 -> 'b @ 'm3 -> int @ _ with portable <= 'm0 and portable <= 'm1 and stage('m2) <= stage('m0) and provenance('m2) <= provenance('m0) and meet(locality('m2), regional) <= locality('m0) and access('m2) <= access('m0) and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1)
+    val g2 : ('a @ 'm0 -> ('b @ 'm1 -> 'c @ 'm2) @ _) @ _ -> 'a @ 'm3 -> 'b @ 'm4 -> 'c @ 'm5 with portable <= 'm0 and portable <= 'm1 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm2 <= regional and stage('m3) <= stage('m0) and provenance('m3) <= provenance('m0) and meet(locality('m3), regional) <= locality('m0) and access('m3) <= access('m0) and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1)
     val global_int : int @ 'm0 -> int @ _ with local <= 'm0
     |}];
   (* Found not to cross: the error is reported then. *)
@@ -759,10 +759,10 @@ let two_meets : 'x @ 'a -> 'x @ 'b -> 'x @ 'c -> 'x @ 'd -> 'x @ 'e with meet('b
     val meet3_stage : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with meet(stage('m0), stage('m1), stage('m2)) <= stage('m3)
     val meet4 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 -> 'a @ 'm4 with meet('m0, 'm1, 'm2, 'm3) <= 'm4
     val nested : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with meet('m0, 'm1, 'm2) <= 'm3
-    val use : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with stage('m0) <= stage('m7) and provenance('m0) <= provenance('m7) and meet(locality('m0), regional) <= locality('m7) and access('m0) <= access('m7) and ownership('m0) <= ownership('m7) and stage('m1) <= stage('m8) and provenance('m1) <= provenance('m8) and meet(locality('m1), regional) <= locality('m8) and access('m1) <= access('m8) and ownership('m1) <= ownership('m8) and stage('m2) <= stage('m6) and provenance('m2) <= provenance('m6) and meet(locality('m2), regional) <= locality('m6) and access('m2) <= access('m6) and ownership('m2) <= ownership('m6) and portable <= 'm7 and portable <= 'm8 and meet('m7, 'm8) <= 'm5 and portable <= 'm6 and stage('m4) <= stage('m3) and provenance('m4) <= provenance('m3) and locality('m4) <= locality('m3) and access('m4) <= access('m3) and ownership('m4) <= ownership('m3) and meet('m5, 'm6) <= 'm4
+    val use : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with stage('m0) <= stage('m7) and provenance('m0) <= provenance('m7) and meet(locality('m0), regional) <= locality('m7) and access('m0) <= access('m7) and stage('m1) <= stage('m8) and provenance('m1) <= provenance('m8) and meet(locality('m1), regional) <= locality('m8) and access('m1) <= access('m8) and stage('m2) <= stage('m6) and provenance('m2) <= provenance('m6) and meet(locality('m2), regional) <= locality('m6) and access('m2) <= access('m6) and portable <= 'm7 and portable <= 'm8 and meet('m7, 'm8) <= 'm5 and portable <= 'm6 and stage('m4) <= stage('m3) and provenance('m4) <= provenance('m3) and locality('m4) <= locality('m3) and access('m4) <= access('m3) and meet('m5, 'm6) <= 'm4
     val bounded : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm3 <= static and meet('m0, 'm1, 'm2) <= 'm3
     val meet_portable : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> unit with meet(stage('m3), portable) <= stage('m2) and meet('m0, 'm1) <= 'm3
-    val disjunction : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with stage('m3) <= stage('m2) and locality('m3) <= locality('m2) and access('m3) <= access('m2) and ownership('m3) <= ownership('m2) and 'm3 <= static and meet('m0, 'm1) <= 'm3
+    val disjunction : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with stage('m3) <= stage('m2) and locality('m3) <= locality('m2) and access('m3) <= access('m2) and 'm3 <= static and meet('m0, 'm1) <= 'm3
     val meet7 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 -> 'a @ 'm4 -> 'a @ 'm5 -> 'a @ 'm6 -> 'a @ 'm7 with meet('m0, 'm1, 'm2, 'm3, 'm4, 'm5, 'm6) <= 'm7
     val two_meets : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ _ -> 'a @ 'm3 with meet('m1, 'm2) <= 'm0 and 'm3 <= 'm2 and meet('m0, 'm1) <= 'm3
     |}]

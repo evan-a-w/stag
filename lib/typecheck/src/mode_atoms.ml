@@ -9,7 +9,6 @@ let axis : Syntax.Mode_expr.Axis.t -> Mode.Axis.Any.t = function
   | Provenance -> T Provenance
   | Locality -> T Locality
   | Access -> T Access
-  | Ownership -> T Ownership
 ;;
 
 let point : Syntax.Mode_expr.Atom.t -> Point.t = function
@@ -24,8 +23,6 @@ let point : Syntax.Mode_expr.Atom.t -> Point.t = function
   | Local -> T (Locality, Local)
   | Writable -> T (Access, Writable)
   | Read_only -> T (Access, Read_only)
-  | Owned -> T (Ownership, Owned)
-  | Borrowed -> T (Ownership, Borrowed)
 ;;
 
 let invalid (atoms : Syntax.Mode_expr.Atom.t list) =
@@ -69,9 +66,7 @@ let locality : Syntax.Mode_expr.Atom.t -> Mode.Locality.t = function
     | Gc
     | External
     | Writable
-    | Read_only
-    | Owned
-    | Borrowed ) as atom ->
+    | Read_only ) as atom ->
     raise_s
       [%message
         "not a locality, as written with a mode variable"
@@ -90,13 +85,9 @@ let modality_error atoms : Typecheck_error.Kind.t option =
        | Gc
        | External
        | Writable
-       | Read_only
-       | Owned
-       | Borrowed -> false)
+       | Read_only -> false)
   then Some Relative_locality_modality
   else if List.mem atoms Writable ~equal:Syntax.Mode_expr.Atom.equal
   then Some Writable_modality
-  else if List.mem atoms Owned ~equal:Syntax.Mode_expr.Atom.equal
-  then Some Owned_modality
   else None
 ;;

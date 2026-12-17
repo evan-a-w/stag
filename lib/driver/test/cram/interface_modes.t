@@ -30,7 +30,7 @@ at exactly its inferred modes.
   type f = { run : (int -> int) @@ portable }
   val id : string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0)
   val stage_only : string @ 'm0 -> string @ exclave('m0)
-  val get : cell['a, 'm0] @ 'm1 -> 'a @ _[>= 'm0, >= access('m1), >= ownership('m1)]
+  val get : cell['a, 'm0] @ 'm1 -> 'a @ _[>= 'm0, >= access('m1)]
   val make_cell : string @ ('m0 <= global) -> cell[string, 'm0[>= portable]]
   val deref : ptr[string] @ _ -> string
   val boxed : string @ 'm0[<= global] -> box[string] @ ('m0 >= gc)
@@ -50,7 +50,7 @@ at exactly its inferred modes.
     type f = { run : (int -> int) @@ portable }
     val id : string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0)
     val stage_only : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val get : cell['a, 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2) and ownership('m1) <= ownership('m2)
+    val get : cell['a, 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2)
     val make_cell : string @ 'm0 -> cell[string, 'm1] with 'm0 <= 'm1 and 'm0 <= global and portable <= 'm1
     val deref : ptr[string] @ _ -> string
     val boxed : string @ 'm0 -> box[string] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
@@ -58,7 +58,7 @@ at exactly its inferred modes.
     val field : r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
     val borrow : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and local <= 'm1
     val run : f @ _ -> int @ _ -> int @ _
-    val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm0) @ _ -> 'c @ 'm3 -> 'b @ 'm1 with 'm0 <= regional and portable <= 'm2 and stage('m3) <= stage('m2) and provenance('m3) <= provenance('m2) and meet(locality('m3), regional) <= locality('m2) and access('m3) <= access('m2) and ownership('m3) <= ownership('m2)
+    val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm0) @ _ -> 'c @ 'm3 -> 'b @ 'm1 with 'm0 <= regional and portable <= 'm2 and stage('m3) <= stage('m2) and provenance('m3) <= provenance('m2) and meet(locality('m3), regional) <= locality('m2) and access('m3) <= access('m2)
     val mut count : int
     val ext : int -> int
     val k : int

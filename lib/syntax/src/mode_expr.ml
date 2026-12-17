@@ -6,7 +6,6 @@ module Axis = struct
     | Provenance
     | Locality
     | Access
-    | Ownership
   [@@deriving sexp_of, compare, equal]
 
   let to_string = function
@@ -14,7 +13,6 @@ module Axis = struct
     | Provenance -> "provenance"
     | Locality -> "locality"
     | Access -> "access"
-    | Ownership -> "ownership"
   ;;
 
   let of_string = function
@@ -22,7 +20,6 @@ module Axis = struct
     | "provenance" -> Some Provenance
     | "locality" -> Some Locality
     | "access" -> Some Access
-    | "ownership" -> Some Ownership
     | _ -> None
   ;;
 end
@@ -40,8 +37,6 @@ module Atom = struct
     | Local
     | Writable
     | Read_only
-    | Owned
-    | Borrowed
   [@@deriving sexp, compare, equal, enumerate]
 
   let axis : t -> Axis.t = function
@@ -49,7 +44,6 @@ module Atom = struct
     | Static | Gc | External -> Provenance
     | Global | Regional | Local -> Locality
     | Writable | Read_only -> Access
-    | Owned | Borrowed -> Ownership
   ;;
 
   let constructor_name t = Sexp.to_string (sexp_of_t t)

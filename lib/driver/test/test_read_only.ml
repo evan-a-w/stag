@@ -70,10 +70,10 @@ let%expect_test "read_only is deep: writes through any projection are rejected" 
     box: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:33-40)
     element: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:42-49)
     Array.get: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:42-59)
-    Array.iter: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:63-66), then it is dereferenced (at t.stag:5:63-66), then it is read from a pointer's cell, which may hold it (at t.stag:5:63-66), then its type turned out to be ptr['_a], which has pointers, then p is used (at t.stag:5:63-64), then p is passed to the function (at t.stag:5:53-72), then it is passed to a function (at <prelude>:384:8-15), then it is read from an array (at <prelude>:384:10-15), then it is read from a pointer's cell, which may hold it (at <prelude>:384:10-15), then a is used (at <prelude>:384:10-11), then a is passed to the function (at <prelude>:380:4-388:21)
+    Array.iter: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:63-66), then it is dereferenced (at t.stag:5:63-66), then it is read from a pointer's cell, which may hold it (at t.stag:5:63-66), then its type turned out to be ptr['_a], which has pointers, then p is used (at t.stag:5:63-64), then p is passed to the function (at t.stag:5:53-72), then it is passed to a function (at <prelude>:378:8-15), then it is read from an array (at <prelude>:378:10-15), then it is read from a pointer's cell, which may hold it (at <prelude>:378:10-15), then a is used (at <prelude>:378:10-11), then a is passed to the function (at <prelude>:374:4-382:21)
     Array.copy: but must be at most writable, because it is mutated
     Array.copy element: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:42-62)
-    Array.map: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:62-65), then it is dereferenced (at t.stag:5:62-65), then it is read from a pointer's cell, which may hold it (at t.stag:5:62-65), then its type turned out to be ptr['_a], which has pointers, then p is used (at t.stag:5:62-63), then p is passed to the function (at t.stag:5:52-71), then it is passed to a function (at <prelude>:396:17-26), then it is read from an array (at <prelude>:396:20-25), then it is read from a pointer's cell, which may hold it (at <prelude>:396:20-25), then a is used (at <prelude>:396:20-21), then a is passed to the function (at <prelude>:391:4-400:21)
+    Array.map: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:62-65), then it is dereferenced (at t.stag:5:62-65), then it is read from a pointer's cell, which may hold it (at t.stag:5:62-65), then its type turned out to be ptr['_a], which has pointers, then p is used (at t.stag:5:62-63), then p is passed to the function (at t.stag:5:52-71), then it is passed to a function (at <prelude>:390:17-26), then it is read from an array (at <prelude>:390:20-25), then it is read from a pointer's cell, which may hold it (at <prelude>:390:20-25), then a is used (at <prelude>:390:20-21), then a is passed to the function (at <prelude>:385:4-394:21)
     address: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:33-43)
     offset: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:33-42)
     Ptr.at: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:33-50)
@@ -303,7 +303,7 @@ let%expect_test "lifted raw_ptr keeps read_only access" =
     |}]
 ;;
 
-let%expect_test "Eq, Ord and Show take read_only, borrowed arguments" =
+let%expect_test "Eq, Ord and Show take read_only arguments" =
   (* A cutoff comparing an old and a new value it must not change (sink's gap
      H), at instances of the prelude and of a user's type. *)
   each
@@ -319,8 +319,8 @@ let%expect_test "Eq, Ord and Show take read_only, borrowed arguments" =
     ; ( "a list of pointers"
       , "implicit module Ptr_eq : Eq with type t = ptr[int] = struct\n\
         \  type t = ptr[int]\n\
-        \  let equal (a : t @ local read_only borrowed) (b : t @ local \
-         read_only borrowed) = Int.equal a.* b.*\n\
+        \  let equal (a : t @ local read_only) (b : t @ local read_only) = \
+         Int.equal a.* b.*\n\
          end\n\
          let f (a : list[ptr[int]] @ local read_only) (b : list[ptr[int]] @ \
          local read_only) = equal a b" )

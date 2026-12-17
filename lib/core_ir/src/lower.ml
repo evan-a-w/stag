@@ -94,7 +94,6 @@ module Const_scalar_eval = struct
     | Intrinsic_call { intrinsic; args; _ } ->
       (match intrinsic, args with
        | Assume_global, [| a |]
-       | Assume_owned, [| a |]
        | Raw_ptr_of_int, [| a |]
        | Raw_ptr_to_int, [| a |] -> go a
        | Int_lsl, [| a; b |] ->
@@ -203,7 +202,7 @@ module Const_scalar_eval = struct
           (Int64.bit_xor b Int64.min_value)
       in
       (match intrinsic, args with
-       | (Assume_global | Assume_owned), [| a |] -> go_b a
+       | Assume_global, [| a |] -> go_b a
        | Raw_ptr_is_null, [| a |] ->
          Option.map (go_i a) ~f:(fun v -> Int64.equal v 0L)
        | Raw_ptr_equal, [| a; b |] ->
@@ -244,8 +243,7 @@ module Const_scalar_eval = struct
         true
       | Exclave inner ->
         eval_into ~prog ~cache ~visiting ~buf ~relocs ~offset ~layout inner
-      | Intrinsic_call
-          { intrinsic = Assume_global | Assume_owned; args = [| inner |]; _ } ->
+      | Intrinsic_call { intrinsic = Assume_global; args = [| inner |]; _ } ->
         eval_into ~prog ~cache ~visiting ~buf ~relocs ~offset ~layout inner
       | Intrinsic_call
           { intrinsic = Raw_ptr_static_buf
@@ -646,7 +644,7 @@ let lower_intrinsic_saturated
     let blk_raw = Builder.as_raw b blk in
     Builder.copy_layout b a.layout ~src:a.addr ~dst:blk_raw;
     Ok ()
-  | Assume_global | Assume_owned | Transmute ->
+  | Assume_global | Transmute ->
     let a = args.(0) in
     Builder.copy_layout b a.layout ~src:a.addr ~dst;
     Ok ()
