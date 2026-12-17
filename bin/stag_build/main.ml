@@ -120,12 +120,18 @@ let test_command =
       ^ Test_and_correct.Mode.readme ~cache_dir:Action.compiled_dir
       ^ " "
       ^ Pipeline_config.limits_readme
-          ~phases:"compile time, evaluation and each test")
+          ~phases:"compile time, evaluation and each test"
+      ^ " With -j N, the tests of up to N files run at once, each file's in a \
+         process of its own, after the program's toplevel, so a test sees what \
+         earlier tests of its file did, but not what those of other files did. \
+         Results and corrections are as with -j 1 for tests that don't depend \
+         on other files' tests.")
     (let%map_open.Command names = anon (sequence ("NAME" %: string))
      and limits = Pipeline_config.limits_param ()
      and () = Timings.param
-     and mode = Test_and_correct.Mode.param in
-     fun () -> exit_unless (Action.test ~mode ~limits (load ()) names))
+     and mode = Test_and_correct.Mode.param
+     and jobs = Parallel_tests.jobs_param in
+     fun () -> exit_unless (Action.test ~mode ~jobs ~limits (load ()) names))
 ;;
 
 let promote_command =

@@ -18,14 +18,17 @@ module Program : sig
   val of_binary : Compiled_binary.t -> t
 end
 
-(** The results of [tests], in order, run by [program]. Its toplevel's output is
-    given to [toplevel_output]. A test raising an exception ends with that
-    error. A test crashing the runner, or taking longer than [time_limit], ends
-    with an error saying so, and a new runner runs the tests after it. An error
-    if the program's toplevel fails, with what it wrote to stderr. *)
+(** The results of [tests] from the index [start] (0 by default) up to [stop]
+    (all by default), in order, run by [program]. Its toplevel's output is given
+    to [toplevel_output]. A test raising an exception ends with that error. A
+    test crashing the runner, or taking longer than [time_limit], ends with an
+    error saying so, and a new runner runs the tests after it. An error if the
+    program's toplevel fails, with what it wrote to stderr. *)
 val run
   :  Program.t
   -> time_limit:Time_ns.Span.t option
   -> toplevel_output:(string -> unit)
+  -> ?start:int
+  -> ?stop:int
   -> Typed.Expect_test.t list
   -> Expect_test_runner.Test_result.t list Or_error.t

@@ -126,6 +126,7 @@ let error_diagnostic error =
 
 let run_compiled
   options
+  ~jobs
   ~cache_dir
   ?program_source
   ~limits
@@ -142,14 +143,15 @@ let run_compiled
       driver
       (Expect_tests (Set.to_list paths))
   in
-  Compiled_test_runner.run
+  Parallel_tests.compiled
+    ~jobs
     (Compiled_test_runner.Program.of_binary binary)
     ~time_limit:limits.Limits.time_limit
     ~toplevel_output
     tests
 ;;
 
-let run_js ~js_externals ~limits ~toplevel_output ~tests driver =
+let run_js ~jobs ~js_externals ~limits ~toplevel_output ~tests driver =
   let dir = Filename_unix.temp_dir "stag_js_test" "" in
   let output = dir ^/ "tests.mjs" in
   Exn.protect
@@ -171,7 +173,8 @@ let run_js ~js_externals ~limits ~toplevel_output ~tests driver =
           (List.map tests ~f:(fun (test : Typed.Expect_test.t) -> test.body))
       in
       Out_channel.write_all output ~data:source;
-      Compiled_test_runner.run
+      Parallel_tests.compiled
+        ~jobs
         { prog = "node"
         ; use_path = true
         ; args = [ output ]
@@ -188,12 +191,7 @@ let comparable
     Expect_test_runner.Test_result.t)
   =
   let line (loc : Loc.t) = sprintf "line %d" loc.start.#line in
-  let error =
-    Option.map error ~f:(fun error ->
-      match Stag_eval.Runtime_error.of_error error with
-      | Some error -> Stag_eval.Runtime_error.message error
-      | None -> Error.to_string_hum error)
-  in
+  let error = Option.map error ~f:(fun { Located.txt; loc = _ } -> txt) in
   [%sexp
     { mismatches =
         (List.map mismatches ~f:(fun { loc; actual; _ } -> line loc, actual)
@@ -223,6 +221,7 @@ let difference ~interpreted ~compiled (test : Typed.Expect_test.t) =
 
 let run
   ?(mode = Mode.Interpreted)
+  ?(jobs = 1)
   ?(js_externals = [])
   ~cache_dir
   ?program_source
@@ -250,11 +249,12 @@ let run
       report (Diagnostic.of_runtime_error error);
       false
   in
-  let interpreted () = Expect_test_runner.run ~limits ~files:paths driver in
+  let interpreted () = Parallel_tests.interpreted ~jobs ~limits driver tests in
   let compiled options ~toplevel_output =
     match
       run_compiled
         options
+        ~jobs
         ~cache_dir
         ?program_source
         ~limits
@@ -280,6 +280,7 @@ let run
     | Js ->
       (match
          run_js
+           ~jobs
            ~js_externals
            ~limits
            ~toplevel_output:print_string

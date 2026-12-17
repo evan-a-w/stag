@@ -64,6 +64,10 @@ val to_error : t -> Error.t
 (** The [t] an error was made from by [to_error], if any. *)
 val of_error : Error.t -> t option
 
+(** The [message] of the [t] an error was made from, at its [loc], or else the
+    error as text, at [Loc.none]. *)
+val located_message : Error.t -> string Located.t
+
 (** The exception an error raises, if it is one. *)
 val raised : Error.t -> Raised.t option
 

@@ -4387,8 +4387,9 @@ let call_init_fns b init_fns =
     Builder.emit_void b (Direct_call { callee = fid; args = [] }))
 ;;
 
-(* Runs the tests from the index [Test_start_index] on, each between markers,
-   reporting an exception it raises, see [c_runtime/stag_harness.c]. *)
+(* Runs the tests from the index [Test_start_index] up to [Test_stop_index],
+   each between markers, reporting an exception it raises, see
+   [c_runtime/stag_harness.c]. *)
 let lower_test_main (prog : Prog_ctx.t) ~entry_fn ~init_fns ~test_fns =
   let b = Builder.create ~id:entry_fn ~name:"stag_main" ~ret:None in
   let entry_bb, _ = Builder.new_block b () in
@@ -4396,16 +4397,30 @@ let lower_test_main (prog : Prog_ctx.t) ~entry_fn ~init_fns ~test_fns =
   let start =
     Builder.emit_val b I64 (Runtime_call { fn = Test_start_index; args = [] })
   in
+  let stop =
+    Builder.emit_val b I64 (Runtime_call { fn = Test_stop_index; args = [] })
+  in
   call_init_fns b init_fns;
   runtime_call b Test_marker [ cstr_arg prog b "ready" ];
   let exn_slot = Builder.alloc_exn_slot b in
   List.iteri test_fns ~f:(fun i fid ->
     let next_bb, _ = Builder.new_block b () in
+    let before_stop_bb, _ = Builder.new_block b () in
     let run_bb, _ = Builder.new_block b () in
     Builder.terminate
       b
       (Branch
          { cond = Builder.icmp b Sle start (Builder.const_int b i)
+         ; then_ = before_stop_bb
+         ; then_args = []
+         ; else_ = next_bb
+         ; else_args = []
+         });
+    Builder.switch_to b before_stop_bb;
+    Builder.terminate
+      b
+      (Branch
+         { cond = Builder.icmp b Slt (Builder.const_int b i) stop
          ; then_ = run_bb
          ; then_args = []
          ; else_ = next_bb

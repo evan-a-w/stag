@@ -6,6 +6,8 @@
    - STAG_HOST_FD: the file descriptor markers and replies are written to
      (stderr if unset);
    - STAG_TEST_START: the index of the first test to run (0 if unset);
+   - STAG_TEST_STOP: the index of the test before which to stop (none if
+     unset);
    - STAG_BENCH_FAKE_TICK_NS: unless 0, makes the bench clock fake, moving by
      this many nanoseconds at each read. */
 
@@ -61,6 +63,12 @@ static void flush_all(void) {
 int64_t stag_test_start_index(void) {
   setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
   return env_int("STAG_TEST_START");
+}
+
+int64_t stag_test_stop_index(void) {
+  const char *value = getenv("STAG_TEST_STOP");
+  return (value == NULL || *value == '\0') ? INT64_MAX
+                                           : (int64_t)strtoll(value, NULL, 10);
 }
 
 static void marker_prefix(const char *text) {

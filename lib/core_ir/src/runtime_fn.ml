@@ -56,6 +56,7 @@ type t =
   | Jit_run
   | Data_stack_contains
   | Test_start_index
+  | Test_stop_index
   | Test_marker
   | Test_marker_exn
   | Bench_next_session
@@ -122,6 +123,7 @@ let c_name = function
   | Jit_run -> "stag_jit_run"
   | Data_stack_contains -> "stag_data_stack_contains"
   | Test_start_index -> "stag_test_start_index"
+  | Test_stop_index -> "stag_test_stop_index"
   | Test_marker -> "stag_test_marker"
   | Test_marker_exn -> "stag_test_marker_exn"
   | Bench_next_session -> "stag_bench_next_session"
@@ -201,6 +203,7 @@ let parameters : t -> Param.t list =
   | Read_all_stdin
   | Argv
   | Test_start_index
+  | Test_stop_index
   | Bench_next_session
   | Bench_next_run
   | Bench_ready
@@ -251,6 +254,7 @@ let ret_ty : t -> Ty.t option = function
   | String_compare
   | Int_of_string
   | Test_start_index
+  | Test_stop_index
   | Bench_next_session
   | Bench_next_run
   | Exn_id

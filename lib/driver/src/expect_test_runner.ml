@@ -7,7 +7,7 @@ module Mismatch = struct
     ; actual : string
     ; parenthesize : Loc.t option [@sexp.option]
     }
-  [@@deriving sexp_of]
+  [@@deriving bin_io, sexp_of]
 end
 
 module Different_outputs = struct
@@ -15,7 +15,7 @@ module Different_outputs = struct
     { loc : Loc.t
     ; outputs : string list
     }
-  [@@deriving sexp_of]
+  [@@deriving bin_io, sexp_of]
 end
 
 module Test_result = struct
@@ -23,11 +23,11 @@ module Test_result = struct
     { name : string Located.t
     ; mismatches : Mismatch.t list
     ; different_outputs : Different_outputs.t list [@sexp.list]
-    ; error : Error.t option
+    ; error : string Located.t option
     ; output_before_error : string [@sexp_drop_if String.is_empty]
     ; generated : bool [@sexp.bool]
     }
-  [@@deriving sexp_of]
+  [@@deriving bin_io, sexp_of]
 
   let passed t =
     List.is_empty t.mismatches
@@ -154,7 +154,7 @@ module Recorder = struct
     { Test_result.name = test.name
     ; mismatches = Queue.to_list mismatches
     ; different_outputs = Queue.to_list different_outputs
-    ; error = Result.error result
+    ; error = Result.error result |> Option.map ~f:Runtime_error.located_message
     ; output_before_error
     ; generated = test.generated
     }
@@ -173,6 +173,10 @@ let run_test ~limits driver (test : Typed.Expect_test.t) =
         ~on_expect:(Recorder.expect recorder))
   in
   Recorder.finish recorder test result
+;;
+
+let run_one ?(limits = Limits.unlimited) driver test =
+  run_test ~limits driver test
 ;;
 
 let tests ?files driver =

@@ -219,11 +219,11 @@ let of_driver_error : Driver.Error.t -> t = function
 ;;
 
 let of_runtime_error error =
-  match Runtime_error.of_error error with
-  | Some ({ loc; kind = _ } as error) ->
-    create ~loc (Runtime_error.message error)
-  | None -> create ~loc:Loc.none (Error.to_string_hum error)
+  let { Located.txt; loc } = Runtime_error.located_message error in
+  create ~loc txt
 ;;
+
+let of_test_error ({ txt; loc } : string Located.t) = create ~loc txt
 
 let indented output =
   if String.is_empty output
@@ -242,7 +242,7 @@ let of_test_result
   let in_test = sprintf "Expect test %S" name.txt in
   let error =
     Option.map error ~f:(fun error ->
-      let diagnostic = of_runtime_error error in
+      let diagnostic = of_test_error error in
       let output =
         if String.is_empty output_before_error
         then ""

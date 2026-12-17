@@ -46,9 +46,11 @@ val compile
     [corrections_dir], mirroring its path, with the digest of the version it
     corrects, and the diff printed. A file whose tests pass, or whose target
     doesn't check or evaluate, has its stale correction removed. Run as [mode]
-    says, compiled binaries cached in [compiled_dir]. *)
+    says, compiled binaries cached in [compiled_dir], in up to [jobs] processes
+    at once (1 by default, see [Parallel_tests]). *)
 val test
   :  ?mode:Test_and_correct.Mode.t
+  -> ?jobs:int
   -> limits:Limits.t
   -> Project.t
   -> string list

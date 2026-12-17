@@ -828,9 +828,13 @@ function $engineFailure(e) {
 
 function $runTests(main, tests) {
   const start = Number($process.env.STAG_TEST_START || "0");
+  const stop = Math.min(
+    tests.length,
+    Number($process.env.STAG_TEST_STOP || String(tests.length))
+  );
   $runMain(main);
   $testMarker("ready");
-  for (let i = start; i < tests.length; i++) {
+  for (let i = start; i < stop; i++) {
     $testMarker("start " + i);
     try {
       $run(tests[i]());

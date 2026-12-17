@@ -56,6 +56,7 @@ type t =
   | Jit_run
   | Data_stack_contains
   | Test_start_index
+  | Test_stop_index
   | Test_marker
   | Test_marker_exn
   | Bench_next_session

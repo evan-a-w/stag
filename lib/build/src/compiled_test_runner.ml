@@ -133,8 +133,24 @@ module Outcome = struct
     | Toplevel_failed of string
 end
 
-let run (program : Program.t) ~time_limit ~toplevel_output tests =
+let run
+  (program : Program.t)
+  ~time_limit
+  ~toplevel_output
+  ?(start = 0)
+  ?stop
+  tests
+  =
   let tests = Array.of_list tests in
+  let stop = Option.value stop ~default:(Array.length tests) in
+  if start < 0 || stop > Array.length tests || start > stop
+  then
+    raise_s
+      [%message
+        "Compiled_test_runner.run: bad range"
+          (start : int)
+          (stop : int)
+          ~tests:(Array.length tests : int)];
   let results = Array.map tests ~f:(fun _ -> None) in
   let dir = Filename_unix.temp_dir "stag_test" "" in
   let stdout_file = Output_file.create (dir ^/ "stdout") in
@@ -152,7 +168,10 @@ let run (program : Program.t) ~time_limit ~toplevel_output tests =
         ~prog:program.prog
         ~use_path:program.use_path
         ~args:program.args
-        ~env:[ "STAG_TEST_START", Int.to_string start ]
+        ~env:
+          [ "STAG_TEST_START", Int.to_string start
+          ; "STAG_TEST_STOP", Int.to_string stop
+          ]
         ~stdin_pipe:false
         ~stdout:stdout_file.path
         ~stderr:stderr_file.path
@@ -210,7 +229,7 @@ let run (program : Program.t) ~time_limit ~toplevel_output tests =
       | `Line line ->
         let%bind.Or_error { stdout; stderr; kind } = Marker.parse line in
         let test i =
-          if i < 0 || i >= Array.length tests
+          if i < start || i >= stop
           then Or_error.error_s [%message "marker of an unknown test" line]
           else Ok tests.(i)
         in
@@ -268,7 +287,7 @@ let run (program : Program.t) ~time_limit ~toplevel_output tests =
       loop ~deadline:(new_deadline ()) ~ready:false)
   in
   let rec run_all start ~first =
-    if start >= Array.length tests && not first
+    if start >= stop && not first
     then Ok ()
     else (
       match%bind.Or_error run_from start ~first with
@@ -282,7 +301,7 @@ let run (program : Program.t) ~time_limit ~toplevel_output tests =
   in
   let outcome =
     Exn.protect
-      ~f:(fun () -> run_all 0 ~first:true)
+      ~f:(fun () -> run_all start ~first:true)
       ~finally:(fun () ->
         Output_file.close stdout_file;
         Output_file.close stderr_file;
@@ -290,8 +309,10 @@ let run (program : Program.t) ~time_limit ~toplevel_output tests =
         | Core_unix.Unix_error _ -> ())
   in
   let%bind.Or_error () = outcome in
-  Array.to_list results
+  Array.sub results ~pos:start ~len:(stop - start)
+  |> Array.to_list
   |> List.mapi ~f:(fun i result ->
+    let i = start + i in
     match result with
     | Some result -> Ok result
     | None ->

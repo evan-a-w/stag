@@ -29,6 +29,9 @@ type t =
   }
 [@@deriving compare, equal, hash]
 
+(** By file name, so it can be read by another process. *)
+include Binable.S with type t := t
+
 val create : file:string -> start:Pos.t -> stop:Pos.t -> t
 val file_name : t -> string
 

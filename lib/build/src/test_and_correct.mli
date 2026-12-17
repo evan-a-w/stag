@@ -55,7 +55,8 @@ module Mode : sig
 end
 
 (** Evaluates [driver], whose interpreter's output is as set, then runs the
-    tests in [files], within [limits], as [mode] says (interpreted by default).
+    tests in [files], within [limits], as [mode] says (interpreted by default),
+    in up to [jobs] processes at once (1 by default, see [Parallel_tests]).
     [driver] must be checked with [Mode.interpreter mode]. Compiled, binaries
     are cached in [cache_dir]. With [Js], the program imports [js_externals],
     each a specifier with the directory it is relative to, as
@@ -65,6 +66,7 @@ end
     reported too. *)
 val run
   :  ?mode:Mode.t
+  -> ?jobs:int
   -> ?js_externals:(string * string) list
   -> cache_dir:string
   -> ?program_source:Stag_jit.Program_source.t Or_error.t

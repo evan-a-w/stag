@@ -76,6 +76,12 @@ let of_error error =
   | _ -> None
 ;;
 
+let located_message error : string Located.t =
+  match of_error error with
+  | Some t -> { txt = message t; loc = t.loc }
+  | None -> { txt = Error.to_string_hum error; loc = Loc.none }
+;;
+
 let raised error =
   match of_error error with
   | Some { kind = Raised exn; loc = _ } -> Some exn
