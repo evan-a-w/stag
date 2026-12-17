@@ -118,3 +118,24 @@ let main =
     after freeing its copy: object 1 freed 1 time(s)
     |}]
 ;;
+
+let%expect_test "a body that breaks the convention by returning its capture" =
+  (* Not rejected: the convention is unchecked (docs/uniqueness.md designs the
+     check). The caller and the frame both own [t], so it is freed twice: this
+     pins that, for the check to change. *)
+  diff_source
+    (tracked
+     ^ {|
+let main =
+  let t = new_tracked () in
+  let mut c = fun (_ : unit) => (yield 1; t) in
+  let _ = resume (&c) () in
+  let r = match resume (&c) () with Return r -> r | Yield _ -> new_tracked () in
+  free c;
+  free r;
+  report t "after freeing the frame and what it returned"
+|}
+    );
+  [%expect
+    {| after freeing the frame and what it returned: object 1 freed 2 time(s) |}]
+;;
