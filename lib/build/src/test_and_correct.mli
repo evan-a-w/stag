@@ -39,9 +39,16 @@ module Mode : sig
     | Differential of Compiled_binary.Options.t
     (** Both, correcting by the interpreter's results, and reporting where the
         compiled results, or the toplevel's output, differ. *)
+    | Js
+    (** By a JavaScript program (see [Stag_js.Compile.emit_test_runner]) run by
+        [node], as [Compiled] runs them. *)
 
-  (** [-compiled] or [-differential], with [Compiled_binary.Options.param]. *)
+  (** [-compiled], [-differential] or [-js], with
+      [Compiled_binary.Options.param]. *)
   val param : t Command.Param.t
+
+  (** What the program must be checked with, see [run]. *)
+  val interpreter : t -> (module Interpreter_intf.S)
 
   (** Says what the modes do, for [-help]. *)
   val readme : cache_dir:string -> string
@@ -49,12 +56,16 @@ end
 
 (** Evaluates [driver], whose interpreter's output is as set, then runs the
     tests in [files], within [limits], as [mode] says (interpreted by default).
-    Compiled, [driver] must be of [Stag_runtime_eval], and binaries are cached
-    in [cache_dir]. Its diagnostics (stale expansions, a runtime error, failed
-    tests, differences) are given to [report], then each file's correction, or
-    [None] if it has none, to [write], whose error is reported too. *)
+    [driver] must be checked with [Mode.interpreter mode]. Compiled, binaries
+    are cached in [cache_dir]. With [Js], the program imports [js_externals],
+    each a specifier with the directory it is relative to, as
+    [Program.js_externals] gives them. Its diagnostics (stale expansions, a
+    runtime error, failed tests, differences) are given to [report], then each
+    file's correction, or [None] if it has none, to [write], whose error is
+    reported too. *)
 val run
   :  ?mode:Mode.t
+  -> ?js_externals:(string * string) list
   -> cache_dir:string
   -> ?program_source:Stag_jit.Program_source.t Or_error.t
   -> limits:Limits.t

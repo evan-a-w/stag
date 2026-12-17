@@ -1,5 +1,6 @@
 include Core
 module Loc = Stag_common.Loc
+module Located = Stag_common.Located
 module Stamp_counter = Stag_common.Stamp_counter
 module Canonical_name = Stag_types.Canonical_name
 module Prelude_name = Stag_types.Prelude_name

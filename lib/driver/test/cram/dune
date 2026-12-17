@@ -24,6 +24,7 @@
   interfaces
   interfaces_build
   test_compiled
+  test_js
   bench_compiled
   sealed_refs
   sealed_refs_views

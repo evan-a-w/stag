@@ -654,6 +654,7 @@ module Env = struct
     ; mutable persistent : Persistent.t option
     ; extra_top_fns : Stmt.t Queue.t
     ; mutable co_counter : int
+    ; expect_points : string Located.t Queue.t
     }
 end
 
@@ -662,6 +663,7 @@ let get_persistent (env : Env.t) = Option.value_exn env.persistent
 let reachability
   ~(program : Typed.Program.t)
   ~(eval_order : Typed.Toplevel_ident.t list)
+  ~(expect_tests : Typed.Expr.t list)
   ~(treewalk : Treewalk.t)
   =
   let by_id = Typed.Toplevel_ident.Table.create () in
@@ -840,6 +842,7 @@ let reachability
     | _ -> Typed.Expr.iter_children e ~f:(fun _ sub -> scan_expr sub)
   in
   List.iter eval_order ~f:enqueue_tid;
+  List.iter expect_tests ~f:scan_expr;
   while not (Queue.is_empty tid_queue) do
     let tid = Queue.dequeue_exn tid_queue in
     match Hashtbl.find by_id tid with
@@ -1218,12 +1221,14 @@ let rec emit_expr (env : Env.t) (ctx : Fn_ctx.t) (expr : Typed.Expr.t)
                , [ Expr.String (Loc.to_string expr.loc) ] ))
         ]
       , Expr.Undefined )
-  | Expect _ ->
+  | Expect expected ->
+    let index = Queue.length env.expect_points in
+    Queue.enqueue env.expect_points expected;
     Ok
       ( [ Stmt.Expr
             (Expr.Call
-               ( Expr.Ident (Ident.of_string "$runtimeError")
-               , [ Expr.String "[%expect] outside expect test" ] ))
+               ( Expr.Ident (Ident.of_string "$testMarker")
+               , [ Expr.String (sprintf "expect %d" index) ] ))
         ]
       , Expr.Undefined )
   | Yield _ | Yield_from _ ->
@@ -2256,11 +2261,7 @@ and stored_mask (env : Env.t) id : Expr.t option Or_error.t =
       [%message "A coroutine's literal is unknown" (id : Coroutine_id.t)]
   | Some (decl : Frame_decl.t) ->
     let held = Array.of_list decl.held in
-    let is_stored index =
-      match held.(index).storage with
-      | Value | Cell | Instance -> true
-      | Static -> false
-    in
+    let is_stored index = Frame_decl.Held.is_stored held.(index) in
     let all_stored =
       List.for_all decl.layout.captures ~f:is_stored
       && List.for_all decl.layout.live ~f:(List.for_all ~f:is_stored)
@@ -2350,11 +2351,13 @@ let toplevel_base_name (tid : Typed.Toplevel_ident.t) : string =
 ;;
 
 let emit_program
+  ?expect_tests
   ~(program : Typed.Program.t)
   ~(eval_order : Typed.Toplevel_ident.t list)
   ~(treewalk : Treewalk.t)
   ~(runtime_types : Runtime_types.t)
-  : Program.t Or_error.t
+  ()
+  : (Program.t * string Located.t list) Or_error.t
   =
   let ( by_id
       , reachable_tids
@@ -2362,7 +2365,11 @@ let emit_program
       , persistent_cells
       , persistent_exn_tags )
     =
-    reachability ~program ~eval_order ~treewalk
+    reachability
+      ~program
+      ~eval_order
+      ~expect_tests:(Option.value expect_tests ~default:[])
+      ~treewalk
   in
   let top_scope = Mangle.Scope.create () in
   let toplevel_info = Typed.Toplevel_ident.Table.create () in
@@ -2425,6 +2432,7 @@ let emit_program
     ; persistent = None
     ; extra_top_fns = Queue.create ()
     ; co_counter = 0
+    ; expect_points = Queue.create ()
     }
   in
   let persistent_hooks : Persistent.Hooks.t =
@@ -2556,7 +2564,7 @@ let emit_program
           ]
       }
   in
-  let%map () =
+  let%bind () =
     List.fold_result reachable_tids ~init:() ~f:(fun () tid ->
       match Hashtbl.find toplevel_info tid with
       | None -> Ok ()
@@ -2669,16 +2677,30 @@ let emit_program
           | Const_val _ )
       | None -> None)
   in
-  let run_main =
-    Stmt.Expr
-      (Expr.Call
-         ( Expr.Ident (Ident.of_string "$runMain")
-         , [ Expr.Arrow { params = []; body = Arrow_body.Block main_stmts } ] ))
+  let main = Expr.Arrow { params = []; body = Arrow_body.Block main_stmts } in
+  let%map run_main =
+    match expect_tests with
+    | None ->
+      Ok
+        (Stmt.Expr
+           (Expr.Call (Expr.Ident (Ident.of_string "$runMain"), [ main ])))
+    | Some tests ->
+      let%map tests =
+        List.map tests ~f:(fun test ->
+          let ctx = empty_ctx () in
+          let%map body = emit_stmt env ctx ~dest:Return test in
+          Expr.Arrow { params = []; body = Arrow_body.Block body })
+        |> Or_error.all
+      in
+      Stmt.Expr
+        (Expr.Call
+           (Expr.Ident (Ident.of_string "$runTests"), [ main; Expr.Array tests ]))
   in
-  Queue.to_list top_fn_stmts
-  @ Queue.to_list env.extra_top_fns
-  @ Persistent.stmts (get_persistent env)
-  @ Queue.to_list top_const_stmts
-  @ Queue.to_list top_lazy_stmts
-  @ [ run_main ]
+  ( Queue.to_list top_fn_stmts
+    @ Queue.to_list env.extra_top_fns
+    @ Persistent.stmts (get_persistent env)
+    @ Queue.to_list top_const_stmts
+    @ Queue.to_list top_lazy_stmts
+    @ [ run_main ]
+  , Queue.to_list env.expect_points )
 ;;

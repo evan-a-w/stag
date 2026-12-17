@@ -958,6 +958,8 @@ them to agree.
   end, each `[%expect]` reached and each uncaught exception, with the offsets
   of stdout and stderr then, to a descriptor the host passes
   (`STAG_HOST_FD`), or a bench server (see `c_runtime/stag_harness.c`).
+  `stag test -js` runs a JavaScript program (`Stag_js.Compile.emit_test_runner`)
+  writing the same markers.
 
 ## GC
 

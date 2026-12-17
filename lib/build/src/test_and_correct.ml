@@ -54,6 +54,7 @@ module Mode = struct
     | Interpreted
     | Compiled of Compiled_binary.Options.t
     | Differential of Compiled_binary.Options.t
+    | Js
 
   let param =
     let%map_open.Command mode =
@@ -63,6 +64,10 @@ module Mode = struct
             "compiled"
             (no_arg_some `Compiled)
             ~doc:" run the tests compiled to a native binary"
+        ; flag
+            "js"
+            (no_arg_some `Js)
+            ~doc:" run the tests compiled to JavaScript, by node"
         ; flag
             "differential"
             (no_arg_some `Differential)
@@ -80,10 +85,19 @@ module Mode = struct
     match mode with
     | Some `Compiled -> Compiled (compiled_options ())
     | Some `Differential -> Differential (compiled_options ())
+    | Some `Js ->
+      if Option.is_some options
+      then failwith "-runtime and -O need -compiled or -differential";
+      Js
     | None ->
       if Option.is_some options
       then failwith "-runtime and -O need -compiled or -differential";
       Interpreted
+  ;;
+
+  let interpreter = function
+    | Js -> Treewalk.interpreter
+    | Interpreted | Compiled _ | Differential _ -> Runtime_eval.interpreter
   ;;
 
   let readme ~cache_dir =
@@ -92,7 +106,9 @@ module Mode = struct
        and -O) and cached in %s/. A test crashing it, or taking longer than \
        -time-limit, fails, and the tests after it run in a new one. -fuel and \
        -max-depth don't apply to them. With -differential, the tests run both \
-       interpreted and compiled, and differences between them are errors."
+       interpreted and compiled, and differences between them are errors. With \
+       -js, the tests run compiled to JavaScript, by node (from PATH), as \
+       -compiled runs them in a binary."
       cache_dir
   ;;
 end
@@ -127,10 +143,42 @@ let run_compiled
       (Expect_tests (Set.to_list paths))
   in
   Compiled_test_runner.run
-    binary
+    (Compiled_test_runner.Program.of_binary binary)
     ~time_limit:limits.Limits.time_limit
     ~toplevel_output
     tests
+;;
+
+let run_js ~js_externals ~limits ~toplevel_output ~tests driver =
+  let dir = Filename_unix.temp_dir "stag_js_test" "" in
+  let output = dir ^/ "tests.mjs" in
+  Exn.protect
+    ~finally:(fun () ->
+      (try Core_unix.unlink output with
+       | Core_unix.Unix_error _ -> ());
+      try Core_unix.rmdir dir with
+      | Core_unix.Unix_error _ -> ())
+    ~f:(fun () ->
+      let extern_imports =
+        List.map js_externals ~f:(fun (base_dir, spec) ->
+          Stag_js.Import_path.resolve_for_output ~base_dir ~output spec)
+        |> List.stable_dedup ~compare:String.compare
+      in
+      let%bind.Or_error source, expect_points =
+        Stag_js.Compile.emit_test_runner
+          ~extern_imports
+          driver
+          (List.map tests ~f:(fun (test : Typed.Expect_test.t) -> test.body))
+      in
+      Out_channel.write_all output ~data:source;
+      Compiled_test_runner.run
+        { prog = "node"
+        ; args = [ output ]
+        ; expect_points = Array.of_list expect_points
+        }
+        ~time_limit:limits.Limits.time_limit
+        ~toplevel_output
+        tests)
 ;;
 
 (* What [-differential] compares of a test's result. *)
@@ -174,6 +222,7 @@ let difference ~interpreted ~compiled (test : Typed.Expect_test.t) =
 
 let run
   ?(mode = Mode.Interpreted)
+  ?(js_externals = [])
   ~cache_dir
   ?program_source
   ~limits
@@ -227,6 +276,19 @@ let run
       (match compiled options ~toplevel_output:print_string with
        | Some results -> true, results, []
        | None -> false, [], [])
+    | Js ->
+      (match
+         run_js
+           ~js_externals
+           ~limits
+           ~toplevel_output:print_string
+           ~tests
+           driver
+       with
+       | Ok results -> true, results, []
+       | Error error ->
+         report (error_diagnostic error);
+         false, [], [])
     | Differential options ->
       (* Compiled first, as the program isn't evaluated yet. *)
       let compiled_toplevel = Buffer.create 64 in

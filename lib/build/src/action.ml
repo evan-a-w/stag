@@ -521,9 +521,9 @@ let test_target project ~mode ~limits ~check (target : Project.Target.t) =
          &&
          match (mode : Test_and_correct.Mode.t) with
          | Interpreted | Differential _ -> true
-         | Compiled _ -> false ->
+         | Compiled _ | Js -> false ->
     printf
-      "%s: tests skipped: (compiled_only) runs them with -compiled only\n"
+      "%s: tests skipped: (compiled_only) runs them with -compiled or -js only\n"
       (Project.Target.name target);
     true
   | Some driver ->
@@ -531,6 +531,7 @@ let test_target project ~mode ~limits ~check (target : Project.Target.t) =
     let outcome =
       Test_and_correct.run
         ~mode
+        ~js_externals:(Program.js_externals project target)
         ~cache_dir:(root ^/ compiled_dir)
         ?program_source:(Program.program_source project target)
         ~limits
@@ -600,7 +601,12 @@ let test ?(mode = Test_and_correct.Mode.Interpreted) ~limits project names =
            project
            ~mode
            ~limits
-           ~check:(checker ~stale_are_errors:true ~limits project))
+           ~check:
+             (checker
+                ~interpreter:(Test_and_correct.Mode.interpreter mode)
+                ~stale_are_errors:true
+                ~limits
+                project))
 ;;
 
 let bench_dir = corrections_dir ^/ "bench"

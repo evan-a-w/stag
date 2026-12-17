@@ -153,12 +153,13 @@ let run_with_persistent_locals source =
       })
   in
   let program = { checked.program with sccs } in
-  let body_stmts =
+  let body_stmts, (_ : string Stag_common.Located.t list) =
     Stag_js.Emit.emit_program
       ~program
       ~eval_order:rest_tids
       ~treewalk:tw
       ~runtime_types:(Treewalk.runtime_types tw)
+      ()
     |> Or_error.ok_exn
   in
   let js =
@@ -422,12 +423,13 @@ let main =
       })
   in
   let program = { checked.program with sccs } in
-  let body_stmts =
+  let body_stmts, (_ : string Stag_common.Located.t list) =
     Stag_js.Emit.emit_program
       ~program
       ~eval_order:rest_tids
       ~treewalk:tw
       ~runtime_types:(Treewalk.runtime_types tw)
+      ()
     |> Or_error.ok_exn
   in
   let js =

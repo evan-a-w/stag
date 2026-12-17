@@ -99,6 +99,18 @@ module Output_file = struct
   ;;
 end
 
+module Program = struct
+  type t =
+    { prog : string
+    ; args : string list
+    ; expect_points : string Located.t array
+    }
+
+  let of_binary ({ path; expect_points } : Compiled_binary.t) =
+    { prog = path; args = []; expect_points }
+  ;;
+end
+
 module Running = struct
   type t =
     { index : int
@@ -120,7 +132,7 @@ module Outcome = struct
     | Toplevel_failed of string
 end
 
-let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
+let run (program : Program.t) ~time_limit ~toplevel_output tests =
   let tests = Array.of_list tests in
   let results = Array.map tests ~f:(fun _ -> None) in
   let dir = Filename_unix.temp_dir "stag_test" "" in
@@ -136,7 +148,8 @@ let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
   let run_from start ~first =
     let process =
       Runner_process.spawn
-        ~prog:binary.path
+        ~prog:program.prog
+        ~args:program.args
         ~env:[ "STAG_TEST_START", Int.to_string start ]
         ~stdin_pipe:false
         ~stdout:stdout_file.path
@@ -229,10 +242,10 @@ let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
              | None -> Or_error.error_s [%message "marker outside a test" line]
            in
            let%bind.Or_error point =
-             if point < 0 || point >= Array.length binary.expect_points
+             if point < 0 || point >= Array.length program.expect_points
              then
                Or_error.error_s [%message "marker of an unknown [%expect]" line]
-             else Ok binary.expect_points.(point)
+             else Ok program.expect_points.(point)
            in
            output_to r (Some stdout);
            Expect_test_runner.Recorder.expect r.recorder point;

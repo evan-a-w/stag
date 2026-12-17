@@ -36,6 +36,13 @@ run. `-fuel` and `-max-depth` don't apply. `-differential` runs the tests both
 interpreted (correcting by its results) and compiled, and reports where they,
 or the toplevels' output, differ, failing.
 
+`stag test -js` (and `stag-build test -js`) runs the tests compiled to
+JavaScript instead, by `node` from `PATH`, as `-compiled` runs them in a binary
+(with the same protocol, so the same output, corrections and handling of
+exits and timeouts). The program is checked as `compile --target=js` checks
+it, and in stag-build imports the stanzas' `(js_externals)`, so tests can call
+`[@@js]` externals, which no other mode can.
+
 A compiled program can only `Stag.Code.run` code (see
 [docs/syntax.md](docs/syntax.md#running-code)) if built with
 `stag compile -runtime-codegen` (or, in stag-build, the stanza field
@@ -101,8 +108,8 @@ The field `(runtime_codegen)` lets the target's compiled binary (`test
 
 The field `(compiled_only)` runs the target's tests only compiled: `test`
 (and `test -differential`) typechecks the target but skips running its tests,
-saying so, and `test -compiled` runs them. It suits tests too slow to
-interpret. It concerns only how `test` runs expect tests: `compile
+saying so, and `test -compiled` and `test -js` run them. It suits tests too
+slow to interpret. It concerns only how `test` runs expect tests: `compile
 --target=js` compiles executables, whose expect tests never run, so the field
 changes nothing there.
 

@@ -801,6 +801,41 @@ function $runMain(fn) {
     }
     throw e;
   }
+}
+
+/* The protocol of c_runtime/stag_harness.c: markers, each after the offsets of
+   stdout and stderr when it is written, to STAG_HOST_FD (stderr if unset). */
+function $fdOffset(fd) {
+  try {
+    return $fs.fstatSync(fd).size;
+  } catch (e) {
+    return -1;
+  }
+}
+
+function $testMarker(text) {
+  const host = Number($process.env.STAG_HOST_FD || "2");
+  $writeFd(host, $fdOffset(1) + " " + $fdOffset(2) + " " + text + "\n");
+}
+
+function $runTests(main, tests) {
+  const start = Number($process.env.STAG_TEST_START || "0");
+  $runMain(main);
+  $testMarker("ready");
+  for (let i = start; i < tests.length; i++) {
+    $testMarker("start " + i);
+    try {
+      $run(tests[i]());
+    } catch (e) {
+      if (e instanceof $Exn) {
+        $testMarker("exn " + i + " " + $formatUncaughtExn(e).slice(0, -1));
+        continue;
+      }
+      throw e;
+    }
+    $testMarker("end " + i);
+  }
+  $testMarker("done");
 }|}
 ;;
 

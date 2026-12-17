@@ -766,6 +766,7 @@ let test_command =
         | _ -> ());
        let driver =
          check
+           ~interpreter:(Test_and_correct.Mode.interpreter test_mode)
            ~print_interface_diffs:
              (match mode with
               | `Print_corrected -> false

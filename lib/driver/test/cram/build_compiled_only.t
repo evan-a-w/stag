@@ -12,18 +12,18 @@ differential runs typecheck it but skip its tests, saying so.
   > EOF
   $ cp slow/slow.stag fast/fast.stag
   $ stag-build test
-  slow: tests skipped: (compiled_only) runs them with -compiled only
+  slow: tests skipped: (compiled_only) runs them with -compiled or -js only
   $ stag-build test -differential
-  slow: tests skipped: (compiled_only) runs them with -compiled only
+  slow: tests skipped: (compiled_only) runs them with -compiled or -js only
   $ stag-build test -compiled
   $ stag-build test slow
-  slow: tests skipped: (compiled_only) runs them with -compiled only
+  slow: tests skipped: (compiled_only) runs them with -compiled or -js only
 
 Compiled, its tests do run (here, one whose expectation is wrong):
 
   $ sed -e 's/{| ran |}/{| not ran |}/' slow/slow.stag > slow/slow.tmp && mv slow/slow.tmp slow/slow.stag
   $ stag-build test slow
-  slow: tests skipped: (compiled_only) runs them with -compiled only
+  slow: tests skipped: (compiled_only) runs them with -compiled or -js only
   $ stag-build test slow -compiled
   --- slow/slow.stag
   +++ _stag/slow/slow.stag.corrected

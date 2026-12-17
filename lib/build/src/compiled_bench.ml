@@ -41,6 +41,7 @@ module Server = struct
     let process =
       Runner_process.spawn
         ~prog:t.binary.path
+        ~args:[]
         ~env:
           [ ( "STAG_BENCH_FAKE_TICK_NS"
             , Option.value_map t.fake_clock ~default:"0" ~f:(fun tick ->
