@@ -31,6 +31,7 @@ type t =
   ; libraries : string Located.t list
   ; compile_time_c_calls : bool
   ; runtime_codegen : bool
+  ; js_externals : string Located.t list
   ; loc : Loc.t
   }
 [@@deriving sexp_of]
@@ -100,6 +101,32 @@ let check_duplicate_libraries ~error libraries =
      : String.Set.t)
 ;;
 
+let js_external_atom ~path ~error (cst : Cst.t) =
+  match atom ~path cst with
+  | None ->
+    error (cst_loc ~path cst) "Expected a JS external path or specifier";
+    None
+  | Some ext when String.is_empty ext.txt ->
+    error ext.loc "JS external path cannot be empty";
+    None
+  | Some ext -> Some ext
+;;
+
+let check_duplicate_js_externals ~error externals =
+  ignore
+    (List.fold
+       externals
+       ~init:String.Set.empty
+       ~f:(fun seen (ext : string Located.t) ->
+         if Set.mem seen ext.txt
+         then
+           error
+             ext.loc
+             (sprintf "The JS external %s is listed more than once" ext.txt);
+         Set.add seen ext.txt)
+     : String.Set.t)
+;;
+
 (* The fields of a stanza, each [Some] once given: the name [Some None] if
    invalid. *)
 module Fields = struct
@@ -108,6 +135,7 @@ module Fields = struct
     ; mutable libraries : string Located.t list option
     ; mutable compile_time_c_calls : bool
     ; mutable runtime_codegen : bool
+    ; mutable js_externals : string Located.t list option
     }
 end
 
@@ -133,8 +161,8 @@ let field ~path ~error ~kind (fields : Fields.t) (cst : Cst.t) =
   | None ->
     error
       (cst_loc ~path cst)
-      "Expected a field: (name ...), (libraries ...), (compile_time_c_calls) \
-       or (runtime_codegen)"
+      "Expected a field: (name ...), (libraries ...), (compile_time_c_calls), \
+       (runtime_codegen) or (js_externals ...)"
   | Some (({ txt = "name"; _ } as field_name), args) ->
     let name =
       match args with
@@ -154,6 +182,13 @@ let field ~path ~error ~kind (fields : Fields.t) (cst : Cst.t) =
     check_duplicate_libraries ~error libraries;
     once field_name ~given:(Option.is_some fields.libraries) ~set:(fun () ->
       fields.libraries <- Some libraries)
+  | Some (({ txt = "js_externals"; _ } as field_name), args) ->
+    let js_externals =
+      List.filter_map args ~f:(js_external_atom ~path ~error)
+    in
+    check_duplicate_js_externals ~error js_externals;
+    once field_name ~given:(Option.is_some fields.js_externals) ~set:(fun () ->
+      fields.js_externals <- Some js_externals)
   | Some
       ( ({ txt = "compile_time_c_calls" | "runtime_codegen"; _ } as field_name)
       , args ) ->
@@ -178,8 +213,8 @@ let field ~path ~error ~kind (fields : Fields.t) (cst : Cst.t) =
     error
       field_name.loc
       (sprintf
-         "Unknown field %s: expected name, libraries, compile_time_c_calls or \
-          runtime_codegen"
+         "Unknown field %s: expected name, libraries, compile_time_c_calls, \
+          runtime_codegen or js_externals"
          field_name.txt)
 ;;
 
@@ -215,6 +250,7 @@ let stanza ~path ~error (cst : Cst.t) =
          ; libraries = None
          ; compile_time_c_calls = false
          ; runtime_codegen = false
+         ; js_externals = None
          }
        in
        List.iter field_csts ~f:(field ~path ~error ~kind fields);
@@ -234,6 +270,7 @@ let stanza ~path ~error (cst : Cst.t) =
             ; libraries = Option.value fields.libraries ~default:[]
             ; compile_time_c_calls = fields.compile_time_c_calls
             ; runtime_codegen = fields.runtime_codegen
+            ; js_externals = Option.value fields.js_externals ~default:[]
             ; loc = stanza_loc
             }))
 ;;

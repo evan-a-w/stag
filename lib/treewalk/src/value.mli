@@ -7,6 +7,7 @@ module Array_buf : sig
   val make : ?layout:Layout.t -> int64 -> 'a -> 'a t option
   val copy : 'a t -> dummy:'a -> 'a t
   val length : 'a t -> int
+  val backing_array : 'a t -> 'a array option
   val check_index : 'a t -> int64 -> int option
   val address : 'a t -> int -> 'a array * int
   val get_unchecked : 'a t -> int -> 'a
@@ -26,7 +27,10 @@ end
 module Field_path : sig
   module Step : sig
     type t =
-      | Field of int
+      | Field of
+          { index : int
+          ; name : string
+          }
       | Poly_field of string
     [@@deriving sexp_of, equal]
   end

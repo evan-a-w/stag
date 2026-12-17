@@ -351,7 +351,7 @@ and add_stmt buf ~indent = function
     Buffer.add_string buf "const ";
     Buffer.add_string buf id;
     Buffer.add_string buf " = ";
-    add_expr buf ~indent ~min_prec:0 expr;
+    add_expr buf ~indent ~min_prec:2 expr;
     Buffer.add_char buf ';'
   | Let (id, None) ->
     add_indent buf indent;
@@ -363,7 +363,7 @@ and add_stmt buf ~indent = function
     Buffer.add_string buf "let ";
     Buffer.add_string buf id;
     Buffer.add_string buf " = ";
-    add_expr buf ~indent ~min_prec:0 expr;
+    add_expr buf ~indent ~min_prec:2 expr;
     Buffer.add_char buf ';'
   | Assign (lhs, rhs) ->
     add_indent buf indent;
@@ -465,7 +465,7 @@ and add_stmt buf ~indent = function
     Buffer.add_string buf "export const ";
     Buffer.add_string buf id;
     Buffer.add_string buf " = ";
-    add_expr buf ~indent ~min_prec:0 expr;
+    add_expr buf ~indent ~min_prec:2 expr;
     Buffer.add_char buf ';'
   | Raw s ->
     let trimmed = String.rstrip s ~drop:(Char.equal '\n') in

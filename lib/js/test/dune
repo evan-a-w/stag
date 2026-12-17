@@ -9,4 +9,14 @@
   core_unix.sys_unix
   core_unix.filename_unix
   stag_types
+  stag_syntax
+  stag_ir
+  stag_eval
+  stag_typecheck
+  stag_treewalk
+  stag_driver
   stag_js))
+
+(cram
+ (applies_to compile)
+ (deps %{bin:stag} %{bin:stag-build}))

@@ -56,6 +56,57 @@ let exec_command =
        | None | Some [] -> exit_unless (Action.exec ~limits project name))
 ;;
 
+let compile_command =
+  Command.basic
+    ~summary:"Typecheck and compile an executable to native or JavaScript"
+    ~readme:(fun () -> Pipeline_config.limits_readme ~phases:"compile time")
+    (let%map_open.Command name = anon ("NAME" %: string)
+     and target =
+       flag
+         "target"
+         ~aliases:[ "--target" ]
+         (optional_with_default "native" string)
+         ~doc:"TARGET compilation target: native (default) or js"
+     and output =
+       flag
+         "o"
+         (optional string)
+         ~doc:"PATH output path (default: NAME for native, NAME.mjs for js)"
+     and js_externs =
+       flag
+         "js-extern"
+         ~aliases:[ "--js-extern" ]
+         (listed string)
+         ~doc:
+           "PATH JS external .mjs module path or ESM specifier (repeatable, \
+            --target=js only)"
+     and limits = Pipeline_config.limits_param ()
+     and () = Timings.param in
+     fun () ->
+       let target =
+         match Action.Target.of_string target with
+         | Ok target -> target
+         | Error err ->
+           eprintf "Error: %s\n%!" (Error.to_string_hum err);
+           exit 2
+       in
+       (match target, js_externs with
+        | Native, _ :: _ ->
+          eprintf "Error: --js-extern can't be used with --target=native\n%!";
+          exit 2
+        | _ -> ());
+       let output =
+         Option.value
+           output
+           ~default:
+             (match target with
+              | Native -> name
+              | Js -> name ^ ".mjs")
+       in
+       exit_unless
+         (Action.compile ~target ~output ~js_externs ~limits (load ()) name))
+;;
+
 let test_command =
   Command.basic
     ~summary:"Run the expect tests of the named libraries and tests, or all"
@@ -129,14 +180,22 @@ let fmt_command =
        exit_unless (Action.fmt (load ()) ~mode))
 ;;
 
+let normalize_compile_flags =
+  Cli_flags.normalize_subcommand_flags
+    ~subcommand:"compile"
+    ~value_flags:Cli_flags.shared_compile_value_flags
+;;
+
 let () =
   let argv, fake_clock =
-    Bench_command.take_fake_clock (Array.to_list (Sys.get_argv ()))
+    Bench_command.take_fake_clock
+      (normalize_compile_flags (Array.to_list (Sys.get_argv ())))
   in
   Command.group
     ~summary:"Build stag projects"
     [ "build", build_command
     ; "exec", exec_command
+    ; "compile", compile_command
     ; "test", test_command
     ; "promote", promote_command
     ; "bench", bench_command ~fake_clock

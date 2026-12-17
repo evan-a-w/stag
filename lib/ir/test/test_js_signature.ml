@@ -29,25 +29,65 @@ let%expect_test "Js_signature.of_type and External_kind.arity" =
     "(int -> int) -> int"
     (Type.arrow (Type.arrow Type.int Type.int) Type.int);
   show
+    "(unit -> int) -> int"
+    (Type.arrow (Type.arrow Type.unit Type.int) Type.int);
+  show
+    "(int -> int -> int) -> int"
+    (Type.arrow (Type.arrow Type.int (Type.arrow Type.int Type.int)) Type.int);
+  show
+    "((int -> int) -> int) -> int"
+    (Type.arrow (Type.arrow (Type.arrow Type.int Type.int) Type.int) Type.int);
+  show
     "int -> int -> int -> int"
     (Type.arrow Type.int (Type.arrow Type.int (Type.arrow Type.int Type.int)));
   show "linked_arrow" linked_arrow;
   show "int -> linked_arrow" (Type.arrow Type.int linked_arrow);
   [%expect
     {|
-    (int (js_sig ((arity 0) (unit_arg false))) (arity 0))
-    (string (js_sig ((arity 0) (unit_arg false))) (arity 0))
-    (unit (js_sig ((arity 0) (unit_arg false))) (arity 0))
-    (tvar (js_sig ((arity 0) (unit_arg false))) (arity 0))
-    ("unit -> int" (js_sig ((arity 1) (unit_arg true))) (arity 1))
-    ("unit -> unit" (js_sig ((arity 1) (unit_arg true))) (arity 1))
-    ("linked_unit -> int" (js_sig ((arity 1) (unit_arg true))) (arity 1))
-    ("int -> int" (js_sig ((arity 1) (unit_arg false))) (arity 1))
-    ("unit -> int -> int" (js_sig ((arity 2) (unit_arg false))) (arity 2))
-    ("int -> unit -> int" (js_sig ((arity 2) (unit_arg false))) (arity 2))
-    ("(int -> int) -> int" (js_sig ((arity 1) (unit_arg false))) (arity 1))
-    ("int -> int -> int -> int" (js_sig ((arity 3) (unit_arg false))) (arity 3))
-    (linked_arrow (js_sig ((arity 1) (unit_arg false))) (arity 1))
-    ("int -> linked_arrow" (js_sig ((arity 2) (unit_arg false))) (arity 2))
+    (int (js_sig ((arity 0) (unit_arg false) (arg_shapes ()))) (arity 0))
+    (string (js_sig ((arity 0) (unit_arg false) (arg_shapes ()))) (arity 0))
+    (unit (js_sig ((arity 0) (unit_arg false) (arg_shapes ()))) (arity 0))
+    (tvar (js_sig ((arity 0) (unit_arg false) (arg_shapes ()))) (arity 0))
+    ("unit -> int" (js_sig ((arity 1) (unit_arg true) (arg_shapes (Value))))
+     (arity 1))
+    ("unit -> unit" (js_sig ((arity 1) (unit_arg true) (arg_shapes (Value))))
+     (arity 1))
+    ("linked_unit -> int"
+     (js_sig ((arity 1) (unit_arg true) (arg_shapes (Value)))) (arity 1))
+    ("int -> int" (js_sig ((arity 1) (unit_arg false) (arg_shapes (Value))))
+     (arity 1))
+    ("unit -> int -> int"
+     (js_sig ((arity 2) (unit_arg false) (arg_shapes (Value Value)))) (arity 2))
+    ("int -> unit -> int"
+     (js_sig ((arity 2) (unit_arg false) (arg_shapes (Value Value)))) (arity 2))
+    ("(int -> int) -> int"
+     (js_sig
+      ((arity 1) (unit_arg false)
+       (arg_shapes ((Fn (args (Value)) (unit_arg false) (ret Value))))))
+     (arity 1))
+    ("(unit -> int) -> int"
+     (js_sig
+      ((arity 1) (unit_arg false)
+       (arg_shapes ((Fn (args (Value)) (unit_arg true) (ret Value))))))
+     (arity 1))
+    ("(int -> int -> int) -> int"
+     (js_sig
+      ((arity 1) (unit_arg false)
+       (arg_shapes ((Fn (args (Value Value)) (unit_arg false) (ret Value))))))
+     (arity 1))
+    ("((int -> int) -> int) -> int"
+     (js_sig
+      ((arity 1) (unit_arg false)
+       (arg_shapes
+        ((Fn (args ((Fn (args (Value)) (unit_arg false) (ret Value))))
+          (unit_arg false) (ret Value))))))
+     (arity 1))
+    ("int -> int -> int -> int"
+     (js_sig ((arity 3) (unit_arg false) (arg_shapes (Value Value Value))))
+     (arity 3))
+    (linked_arrow (js_sig ((arity 1) (unit_arg false) (arg_shapes (Value))))
+     (arity 1))
+    ("int -> linked_arrow"
+     (js_sig ((arity 2) (unit_arg false) (arg_shapes (Value Value)))) (arity 2))
     |}]
 ;;

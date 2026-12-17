@@ -151,6 +151,13 @@ module Array_buf = struct
   ;;
 
   let length t = t.length
+
+  let backing_array t =
+    match t.data with
+    | Storage.Dense data -> Some data
+    | Zero _ | Paged _ -> None
+  ;;
+
   let address t i = Storage.address t.data i
   let get_unchecked t i = Storage.read t.data i
 
@@ -206,7 +213,10 @@ end
 module Field_path = struct
   module Step = struct
     type t =
-      | Field of int
+      | Field of
+          { index : int
+          ; name : string
+          }
       | Poly_field of string
     [@@deriving sexp_of, equal]
   end
@@ -448,7 +458,7 @@ let ptr value = Ptr { cell = Slot { value = This value }; path = [] }
 let rec project (value : t) (path : Field_path.t) =
   match path with
   | [] -> Ok value
-  | Field index :: path ->
+  | Field { index; name = _ } :: path ->
     (match value with
      | Record (_, values) when index < Array.length values ->
        project values.(index) path
@@ -471,7 +481,7 @@ let rec project (value : t) (path : Field_path.t) =
 let rec update (value : t) (path : Field_path.t) ~value_to_store =
   match path with
   | [] -> Ok value_to_store
-  | Field index :: path ->
+  | Field { index; name = _ } :: path ->
     (match value with
      | Record (record_type, values) when index < Array.length values ->
        let%map.Or_error inner = update values.(index) path ~value_to_store in

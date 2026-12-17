@@ -29,6 +29,19 @@ val captures
 (** Drops dead weak-table entries (such as [observes_memo]). *)
 val collect : t -> unit
 
+(** The runtime type resolver (with all type declarations and coroutine frames
+    registered during checking). *)
+val runtime_types : t -> Runtime_types.t
+
+(** The canonical name recorded for a compile-time [Fresh_exn] id, if any. *)
+val fresh_exn_name : t -> int64 -> Canonical_name.t option
+
+(** The stamp counter used during checking and evaluation. *)
+val stamps : t -> Stamp_counter.t
+
+(** The global env slot of [ident], if bound (for persistent value lifting). *)
+val find_slot : t -> ident:Typed.Ident.t -> Value.t Env.Slot.t option
+
 (** The number of entries of each table that grows as code is built and run, for
     tests that what running code adds is freed after it. *)
 val table_sizes : t -> (string * int) list

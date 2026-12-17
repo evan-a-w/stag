@@ -479,44 +479,66 @@ let run_command =
 
 let compile_command =
   Command.basic
-    ~summary:"Compile the program of the files to a native executable or object"
+    ~summary:
+      "Compile the program of the files to a native executable/object or \
+       JavaScript"
     ~readme:(fun () -> Pipeline_config.limits_readme ~phases:"compile time")
     (let%map_open.Command paths = files_param
+     and target =
+       flag
+         "target"
+         ~aliases:[ "--target" ]
+         (optional_with_default "native" string)
+         ~doc:"TARGET compilation target: native (default) or js"
      and output =
        flag
          "o"
          (optional string)
-         ~doc:"PATH output path (default: a.out, or a.o with -c/--freestanding)"
+         ~doc:
+           "PATH output path (default: a.out, a.o with -c/--freestanding, or \
+            a.mjs with --target=js)"
+     and js_externs =
+       flag
+         "js-extern"
+         ~aliases:[ "--js-extern" ]
+         (listed string)
+         ~doc:
+           "PATH JS external .mjs module path or ESM specifier (repeatable, \
+            --target=js only)"
      and compile_only =
        flag
          "c"
          no_arg
-         ~doc:" compile to a relocatable object file (.o) without linking"
+         ~doc:
+           " compile to a relocatable object file (.o) without linking (native \
+            only)"
      and freestanding =
        flag
          "freestanding"
          ~aliases:[ "--freestanding" ]
          no_arg
-         ~doc:" compile freestanding (zero Stag runtime dependency; implies -c)"
+         ~doc:
+           " compile freestanding (zero Stag runtime dependency; implies -c; \
+            native only)"
      and emit_llvm =
        flag
          "emit-llvm"
          ~aliases:[ "--emit-llvm" ]
          (optional string)
-         ~doc:"PATH write emitted LLVM IR to PATH"
+         ~doc:"PATH write emitted LLVM IR to PATH (native only)"
      and opt =
        flag
          "O"
-         (optional_with_default 2 int)
-         ~doc:"LEVEL optimization level 0..3 (default: 2)"
+         (optional int)
+         ~doc:"LEVEL optimization level 0..3 (default: 2; native only)"
      and runtime =
        flag
          "runtime"
          ~aliases:[ "--runtime" ]
-         (optional_with_default "c" string)
+         (optional string)
          ~doc:
-           "RUNTIME runtime archive to link: c (default) or stag (ignored with \
-            -c/--freestanding)"
+           "RUNTIME runtime archive to link: c (default) or stag (native only; \
+            ignored with -c/--freestanding)"
      and runtime_codegen =
        flag
          "runtime-codegen"
@@ -524,126 +546,177 @@ let compile_command =
          no_arg
          ~doc:
            " compile the code Stag.Code.run runs when it runs (needs clang at \
-            run time)"
+            run time; native only)"
      and limits = Pipeline_config.limits_param ()
      and warnings = Pipeline_config.warnings_param
      and () = Timings.param in
      fun () ->
-       let object_only = compile_only || freestanding in
        let fail_with err =
          write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
          exit_flushing 1
        in
-       if runtime_codegen && object_only
-       then (
-         write_stderr
-           "Error: -runtime-codegen can't be used with -c or --freestanding\n";
-         exit_flushing 2);
-       let output =
-         Option.value output ~default:(if object_only then "a.o" else "a.out")
-       in
-       let opt_level =
-         match Llvm.Opt_level.of_int opt with
-         | Ok level -> level
+       let target =
+         match Compile_target.of_string target with
+         | Ok target -> target
          | Error err ->
            write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
            exit_flushing 2
        in
-       let runtime_kind =
-         match Compiled_binary.Runtime.of_string runtime with
-         | Ok kind -> kind
-         | Error err ->
-           write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
-           exit_flushing 2
-       in
-       let files = read_files paths in
-       let config = Pipeline_config.create ~warnings ~limits paths in
-       let driver = check ~interpreter:Runtime_eval.interpreter config files in
-       warn_stale files driver;
-       let runtime_codegen =
-         if not runtime_codegen
-         then None
-         else (
-           let prelude =
-             match config.prelude with
-             | Embedded -> Ok None
-             | Checkout checkout ->
-               Stdlib_checkout.sources checkout
-               |> Result.map ~f:Option.some
-               |> Result.map_error ~f:(fun diagnostic ->
-                 Error.of_string
-                   (Diagnostic.to_string_hum
-                      ~contents:(Fn.const None)
-                      diagnostic))
-           in
-           match Or_error.both prelude (Stag_jit.Jit_lib.find ()) with
-           | Error err -> fail_with err
-           | Ok (prelude, lib) ->
-             Some
-               { Core_ir.Runtime_codegen.program =
-                   Stag_jit.Program_source.to_string
-                     (Stag_jit.Program_source.create ?prelude files)
-               ; lib
-               })
-       in
-       let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
-       let lowered =
-         Exn.protect
-           ~finally:(fun () -> Runtime_eval.destroy rt)
-           ~f:(fun () ->
-             Core_ir.Lower.of_lower
-               (Runtime_eval.lower rt)
-               ~state:(Runtime_eval.runtime_state rt)
-               ~freestanding
-               ?runtime_codegen
-               ~toplevels:(Driver.eval_order driver)
-               ())
-       in
-       let program =
-         match lowered with
-         | Ok program -> program
-         | Error err ->
-           write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
-           exit_flushing 1
-       in
-       if freestanding
-       then (
-         match Core_ir.Verify.check_freestanding program with
-         | Ok () -> ()
-         | Error err ->
-           write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
-           exit_flushing 1)
-       else (
-         match Core_ir.Verify.check_program program with
-         | Ok () -> ()
-         | Error err ->
+       match target with
+       | Js ->
+         let invalid_js_flags =
+           List.filter_opt
+             [ Option.some_if compile_only "-c"
+             ; Option.some_if freestanding "--freestanding"
+             ; Option.map emit_llvm ~f:(Fn.const "--emit-llvm")
+             ; Option.map runtime ~f:(Fn.const "--runtime")
+             ; Option.some_if runtime_codegen "--runtime-codegen"
+             ; Option.map opt ~f:(Fn.const "-O")
+             ]
+         in
+         if not (List.is_empty invalid_js_flags)
+         then (
            write_stderr
-             (sprintf "Internal error: %s\n" (Error.to_string_hum err));
-           exit_flushing 1);
-       let compiled =
-         if object_only
-         then
-           Llvm.Compile.compile_to_object
-             ~opt_level
-             ~freestanding
-             ?emit_llvm
-             program
-             ~output
-         else
-           Llvm.Compile.compile_to_exe
-             ~opt_level
-             ~runtime_codegen:(Option.is_some runtime_codegen)
-             ?rt_archive:(Compiled_binary.Runtime.rt_archive runtime_kind)
-             ?emit_llvm
-             program
-             ~output
-       in
-       (match compiled with
-        | Ok () -> ()
-        | Error err ->
-          write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
-          exit_flushing 1);
-       exit_flushing 0)
+             (sprintf
+                "Error: %s can't be used with --target=js\n"
+                (String.concat ~sep:", " invalid_js_flags));
+           exit_flushing 2);
+         let output = Option.value output ~default:"a.mjs" in
+         let files = read_files paths in
+         let config = Pipeline_config.create ~warnings ~limits paths in
+         let driver = check ~interpreter:Treewalk.interpreter config files in
+         warn_stale files driver;
+         let cwd = Sys_unix.getcwd () in
+         let extern_imports =
+           List.map js_externs ~f:(fun spec ->
+             Js.Import_path.resolve_for_output ~cwd ~base_dir:cwd ~output spec)
+           |> List.stable_dedup ~compare:String.compare
+         in
+         (match Js.Compile.compile_to_file ~extern_imports driver ~output with
+          | Ok () -> exit_flushing 0
+          | Error err -> fail_with err)
+       | Native ->
+         if not (List.is_empty js_externs)
+         then (
+           write_stderr
+             "Error: --js-extern can't be used with --target=native\n";
+           exit_flushing 2);
+         let object_only = compile_only || freestanding in
+         if runtime_codegen && object_only
+         then (
+           write_stderr
+             "Error: -runtime-codegen can't be used with -c or --freestanding\n";
+           exit_flushing 2);
+         let output =
+           Option.value output ~default:(if object_only then "a.o" else "a.out")
+         in
+         let opt_level =
+           match Llvm.Opt_level.of_int (Option.value opt ~default:2) with
+           | Ok level -> level
+           | Error err ->
+             write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+             exit_flushing 2
+         in
+         let runtime_kind =
+           match
+             Compiled_binary.Runtime.of_string
+               (Option.value runtime ~default:"c")
+           with
+           | Ok kind -> kind
+           | Error err ->
+             write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+             exit_flushing 2
+         in
+         let files = read_files paths in
+         let config = Pipeline_config.create ~warnings ~limits paths in
+         let driver =
+           check ~interpreter:Runtime_eval.interpreter config files
+         in
+         warn_stale files driver;
+         let runtime_codegen =
+           if not runtime_codegen
+           then None
+           else (
+             let prelude =
+               match config.prelude with
+               | Embedded -> Ok None
+               | Checkout checkout ->
+                 Stdlib_checkout.sources checkout
+                 |> Result.map ~f:Option.some
+                 |> Result.map_error ~f:(fun diagnostic ->
+                   Error.of_string
+                     (Diagnostic.to_string_hum
+                        ~contents:(Fn.const None)
+                        diagnostic))
+             in
+             match Or_error.both prelude (Stag_jit.Jit_lib.find ()) with
+             | Error err -> fail_with err
+             | Ok (prelude, lib) ->
+               Some
+                 { Core_ir.Runtime_codegen.program =
+                     Stag_jit.Program_source.to_string
+                       (Stag_jit.Program_source.create ?prelude files)
+                 ; lib
+                 })
+         in
+         let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+         let lowered =
+           Exn.protect
+             ~finally:(fun () -> Runtime_eval.destroy rt)
+             ~f:(fun () ->
+               Core_ir.Lower.of_lower
+                 (Runtime_eval.lower rt)
+                 ~state:(Runtime_eval.runtime_state rt)
+                 ~freestanding
+                 ?runtime_codegen
+                 ~toplevels:(Driver.eval_order driver)
+                 ())
+         in
+         let program =
+           match lowered with
+           | Ok program -> program
+           | Error err ->
+             write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+             exit_flushing 1
+         in
+         if freestanding
+         then (
+           match Core_ir.Verify.check_freestanding program with
+           | Ok () -> ()
+           | Error err ->
+             write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+             exit_flushing 1)
+         else (
+           match Core_ir.Verify.check_program program with
+           | Ok () -> ()
+           | Error err ->
+             write_stderr
+               (sprintf "Internal error: %s\n" (Error.to_string_hum err));
+             exit_flushing 1);
+         let compiled =
+           if object_only
+           then
+             Llvm.Compile.compile_to_object
+               ~opt_level
+               ~freestanding
+               ?emit_llvm
+               program
+               ~output
+           else
+             Llvm.Compile.compile_to_exe
+               ~opt_level
+               ~runtime_codegen:(Option.is_some runtime_codegen)
+               ?rt_archive:(Compiled_binary.Runtime.rt_archive runtime_kind)
+               ?emit_llvm
+               program
+               ~output
+         in
+         (match compiled with
+          | Ok () -> ()
+          | Error err ->
+            write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+            exit_flushing 1);
+         exit_flushing 0)
 ;;
 
 let compiled_dir = "_stag/compiled"
@@ -914,43 +987,25 @@ let lsp_command =
        Stag_lsp.Server.run ~limits (Stag_lsp.Transport.of_stdio ()) |> exit)
 ;;
 
-let normalize_runtime_flag =
-  let takes_value = function
-    | "-o"
-    | "-O"
-    | "-emit-llvm"
-    | "--emit-llvm"
-    | "-runtime"
-    | "--runtime"
-    | "-w"
-    | "-fuel"
-    | "-max-depth"
-    | "-time-limit" -> true
-    | _ -> false
+let normalize_compile_flags =
+  let value_flags : Cli_flags.Value_flag.t list =
+    Cli_flags.shared_compile_value_flags
+    @ [ { name = "-O"; aliases = []; allow_equals = false }
+      ; { name = "-w"; aliases = []; allow_equals = false }
+      ; { name = "--emit-llvm"
+        ; aliases = [ "-emit-llvm" ]
+        ; allow_equals = true
+        }
+      ; { name = "--runtime"; aliases = [ "-runtime" ]; allow_equals = true }
+      ]
   in
-  let rec loop acc = function
-    | [] -> List.rev acc
-    | "--" :: rest -> List.rev_append acc ("--" :: rest)
-    | flag :: value :: rest when takes_value flag ->
-      loop (value :: flag :: acc) rest
-    | arg :: rest ->
-      (match
-         Option.first_some
-           (String.chop_prefix arg ~prefix:"--runtime=")
-           (String.chop_prefix arg ~prefix:"-runtime=")
-       with
-       | Some value -> loop (value :: "--runtime" :: acc) rest
-       | None -> loop (arg :: acc) rest)
-  in
-  function
-  | prog :: "compile" :: rest -> prog :: "compile" :: loop [] rest
-  | argv -> argv
+  Cli_flags.normalize_subcommand_flags ~subcommand:"compile" ~value_flags
 ;;
 
 let () =
   let argv, fake_clock =
     Bench_command.take_fake_clock
-      (normalize_runtime_flag (Array.to_list (Sys.get_argv ())))
+      (normalize_compile_flags (Array.to_list (Sys.get_argv ())))
   in
   Command.group
     ~summary:"The stag language"

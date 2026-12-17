@@ -1691,7 +1691,8 @@ let rec kind_message (kind : Kind.t) ~show =
     sprintf "The external %s has no C signature: %s" symbol problem
   | Invalid_external_symbol symbol ->
     sprintf
-      "The C symbol %S is invalid: it must be non-empty, with no NUL character"
+      "The external symbol %S is invalid: it must be non-empty, with no NUL \
+       character"
       symbol
   | Invalid_js_attribute ->
     "`[@@js]` is only allowed on `external` declarations"

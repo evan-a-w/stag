@@ -65,12 +65,16 @@ function $escapeBytes(s) {
   return out + '"';
 }
 
-function $formatUncaughtExn(e) {
-  let out = "Uncaught exception " + (e.$exnName || "<unknown>");
+function $formatExnBrief(e) {
+  let out = e.$exnName || "<unknown>";
   if (e.$args && e.$args.length === 1 && typeof e.$args[0] === "string") {
     out += " " + $escapeBytes(e.$args[0]);
   }
-  return out + "\n";
+  return out;
+}
+
+function $formatUncaughtExn(e) {
+  return "Uncaught exception " + $formatExnBrief(e) + "\n";
 }
 
 function $matchFailure(loc) {
@@ -312,8 +316,43 @@ function $box(v) {
   return { $box: v };
 }
 
+class $Cell {
+  constructor(v) {
+    this.$v = v;
+  }
+}
+
 function $cell(v) {
-  return { $v: v };
+  return new $Cell(v);
+}
+
+function $derefPlace(p) {
+  if ("$box" in p) return $ptr($cell(p.$box));
+  return p;
+}
+
+function $polyObj(props) {
+  return Object.assign(Object.create(null), props);
+}
+
+function $polyExtend(added, base) {
+  return Object.assign(Object.create(null), base, added);
+}
+
+function $polyUpdate(base, updates) {
+  return Object.assign(Object.create(null), base, updates);
+}
+
+function $polyRestrict(base, key) {
+  const out = Object.assign(Object.create(null), base);
+  delete out[key];
+  return out;
+}
+
+function $polyRest(base, excluded) {
+  const out = Object.assign(Object.create(null), base);
+  for (let i = 0; i < excluded.length; i++) delete out[excluded[i]];
+  return out;
 }
 
 function $ptr(cell, path = []) {
@@ -405,10 +444,6 @@ function $arrLen(a) {
   return BigInt(a.$len);
 }
 
-function $arrCap(a) {
-  return BigInt(a.$buf.length);
-}
-
 function $arrGet(a, i) {
   if (i < 0n || i >= BigInt(a.$len)) {
     throw $makeExn($exnInvalidArgument, ["index out of bounds"]);
@@ -472,10 +507,46 @@ function $run(v) {
   return v;
 }
 
-function $coResume(co, arg) {
+function $jsCallback(fn, arity, unitArg) {
+  if (unitArg) {
+    return () => $run(fn(undefined));
+  }
+  if (arity === 1) {
+    return (a) => $run(fn(a));
+  }
+  return (...args) => {
+    let cur = fn;
+    for (let i = 0; i < arity; i++) {
+      cur = $run(cur(args[i]));
+    }
+    return cur;
+  };
+}
+
+function $coResumePtr(p, arg) {
+  const co = $deref(p);
   if (co.$state === 1) throw $makeExn($exnCoroutineRunning);
   if (co.$state === 2) throw $makeExn($exnCoroutineDone);
-  return $run(co.$step(co, arg));
+  const next = {
+    $step: co.$step,
+    $state: co.$state,
+    $cap: co.$cap,
+    $live: co.$live,
+  };
+  $store(p, next);
+  return $run(next.$step(next, arg));
+}
+
+function $coCopyVal(v, fn) {
+  if (v instanceof $Cell) {
+    return $cell(fn ? $run(fn(v.$v)) : v.$v);
+  }
+  return fn ? $run(fn(v)) : v;
+}
+
+function $coFreeVal(v, fn) {
+  if (!fn) return;
+  $run(fn(v instanceof $Cell ? v.$v : v));
 }
 
 function $coCopy(co, capFns, liveFns) {
@@ -485,14 +556,14 @@ function $coCopy(co, capFns, liveFns) {
       ? null
       : co.$cap.map((v, i) => {
           const fn = capFns && capFns[i];
-          return fn ? $run(fn(v)) : v;
+          return $coCopyVal(v, fn);
         });
   let live = null;
   if (co.$live != null && co.$state >= 3) {
     const fns = liveFns && liveFns[co.$state - 3];
     live = co.$live.map((v, i) => {
       const fn = fns && fns[i];
-      return fn ? $run(fn(v)) : v;
+      return $coCopyVal(v, fn);
     });
   }
   return {
@@ -505,21 +576,19 @@ function $coCopy(co, capFns, liveFns) {
 
 function $coFree(co, capFns, liveFns) {
   if (co.$state === 1) throw $makeExn($exnCoroutineRunning);
+  if (co.$cap != null) {
+    for (let i = 0; i < co.$cap.length; i++) {
+      const fn = capFns && capFns[i];
+      $coFreeVal(co.$cap[i], fn);
+    }
+  }
   if (co.$live != null && co.$state >= 3) {
     const fns = liveFns && liveFns[co.$state - 3];
     for (let i = 0; i < co.$live.length; i++) {
       const fn = fns && fns[i];
-      if (fn) $run(fn(co.$live[i]));
+      $coFreeVal(co.$live[i], fn);
     }
   }
-  if (co.$cap != null) {
-    for (let i = 0; i < co.$cap.length; i++) {
-      const fn = capFns && capFns[i];
-      if (fn) $run(fn(co.$cap[i]));
-    }
-  }
-  co.$state = 2;
-  co.$live = null;
 }
 
 function $sysErrMsg(prefix, err) {
@@ -667,9 +736,31 @@ function $exit(code) {
   $process.exit(Number(code));
 }
 
+const $extIndex = Object.create(null);
+const $EXT_DUP = Symbol("dup");
+
+function $registerExterns(mods) {
+  for (let i = 0; i < mods.length; i++) {
+    const mod = mods[i];
+    const keys = Object.keys(mod);
+    for (let j = 0; j < keys.length; j++) {
+      const k = keys[j];
+      if (Object.prototype.hasOwnProperty.call($extIndex, k)) {
+        $extIndex[k] = $EXT_DUP;
+      } else {
+        $extIndex[k] = mod;
+      }
+    }
+  }
+}
+
 function $getExt(sym) {
-  if (Object.prototype.hasOwnProperty.call($ext, sym)) {
-    return $ext[sym];
+  if (Object.prototype.hasOwnProperty.call($extIndex, sym)) {
+    const mod = $extIndex[sym];
+    if (mod === $EXT_DUP) {
+      $runtimeError("duplicate JS external export: " + sym);
+    }
+    return mod[sym];
   }
   const g = globalThis.__stag_externals;
   if (g != null && Object.prototype.hasOwnProperty.call(g, sym)) {
@@ -704,19 +795,18 @@ let prelude_stmts ~extern_imports =
       alias, Stmt.Import_namespace { alias; from })
   in
   let ext_imports = List.map ext_aliases ~f:snd in
-  let ext_obj_expr =
-    let null_obj =
-      Expr.Call (Expr.Field (Expr.Ident "Object", "create"), [ Expr.Null ])
-    in
+  let ext_register =
     match ext_aliases with
-    | [] -> null_obj
+    | [] -> []
     | _ ->
-      Expr.Call
-        ( Expr.Field (Expr.Ident "Object", "assign")
-        , null_obj
-          :: List.map ext_aliases ~f:(fun (alias, _) -> Expr.Ident alias) )
+      [ Stmt.Expr
+          (Expr.Call
+             ( Expr.Ident (Ident.of_string "$registerExterns")
+             , [ Expr.Array
+                   (List.map ext_aliases ~f:(fun (alias, _) -> Expr.Ident alias))
+               ] ))
+      ]
   in
-  let ext_binding = Stmt.Const (Ident.of_string "$ext", ext_obj_expr) in
   let builtin_exn_defs =
     List.map builtin_exns ~f:(fun (canon, ident, display_name) ->
       Stmt.Const
@@ -729,9 +819,10 @@ let prelude_stmts ~extern_imports =
   in
   builtin_imports
   @ ext_imports
-  @ [ ext_binding; Stmt.Raw exn_and_fatal_js ]
+  @ [ Stmt.Raw exn_and_fatal_js ]
   @ builtin_exn_defs
   @ [ Stmt.Raw core_runtime_js ]
+  @ ext_register
 ;;
 
 let prelude ~extern_imports =

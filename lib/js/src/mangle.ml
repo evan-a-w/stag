@@ -93,7 +93,6 @@ let reserved_words =
 ;;
 
 let is_reserved s = Set.mem reserved_words s
-let is_runtime_ident s = String.is_prefix s ~prefix:"$"
 
 let sanitize raw =
   let buf = Buffer.create (String.length raw + 4) in
@@ -139,15 +138,5 @@ module Scope = struct
         Js_ast.Ident.of_string candidate)
     in
     pick start
-  ;;
-
-  let fresh_ident_with_stamp t ~base ~stamp =
-    let sanitized = Js_ast.Ident.to_string (sanitize base) in
-    let candidate = sprintf "%s$%d" sanitized stamp in
-    if not (Hash_set.mem t.used candidate)
-    then (
-      Hash_set.add t.used candidate;
-      Js_ast.Ident.of_string candidate)
-    else fresh_ident t base
   ;;
 end

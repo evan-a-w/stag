@@ -48,9 +48,11 @@ val prelude_choice
   -> Pipeline_config.Prelude_choice.t
 
 (** [Pipeline.check] of [parsed], by default [parse_recovering], with the
-    [compile_time_c_calls] and [prelude_choice] of [target] and [limits]. *)
+    [compile_time_c_calls] and [prelude_choice] of [target] and [limits].
+    [interpreter] defaults to [Stag_runtime_eval.interpreter]. *)
 val check
-  :  ?load_prelude:
+  :  ?interpreter:(module Interpreter_intf.S)
+  -> ?load_prelude:
        (Pipeline_config.Prelude_choice.t
         -> (Pipeline_config.Loaded_prelude.t, Diagnostic.t) Result.t)
   -> ?record_references:bool
@@ -62,6 +64,11 @@ val check
   -> ( Pipeline_config.Loaded_prelude.t * Pipeline.Checked.t
        , Diagnostic.t )
        Result.t
+
+(** The [(js_externals ...)] of the libraries [target] depends on (in dependency
+    order) followed by [target]'s own, each paired with the directory of the
+    stanza that declared it. *)
+val js_externals : Project.t -> Project.Target.t -> (string * string) list
 
 (** With [(runtime_codegen)], the sources of [target]'s program for
     [Compiled_binary.build]. *)

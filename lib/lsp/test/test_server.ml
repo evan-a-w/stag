@@ -1004,7 +1004,7 @@ let%expect_test "files changed on disk, project errors, closing" =
       [%expect
         {|
         diagnostics lib/stag:
-          0:10-0:13 error: Unknown field nme: expected name, libraries, compile_time_c_calls or runtime_codegen
+          0:10-0:13 error: Unknown field nme: expected name, libraries, compile_time_c_calls, runtime_codegen or js_externals
           0:0-0:19 error: The library stanza has no name: add (name ...)
         diagnostics lib/b.stag: none
         |}];

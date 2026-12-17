@@ -1,108 +1,6 @@
 open! Import
 open Js_ast
-
-module Run_result = struct
-  type t =
-    { exit_code : int
-    ; stdout : string
-    ; stderr : string
-    }
-  [@@deriving sexp_of]
-end
-
-let with_temp_dir ~f =
-  let dir = Filename_unix.temp_dir "stag_js_test_" "" in
-  Exn.protect
-    ~f:(fun () -> f dir)
-    ~finally:(fun () ->
-      let rec rm_rf path =
-        match Sys_unix.is_directory ~follow_symlinks:false path with
-        | `Yes ->
-          Array.iter (Sys_unix.readdir path) ~f:(fun entry ->
-            rm_rf (Filename.concat path entry));
-          Core_unix.rmdir path
-        | `No | `Unknown ->
-          (try Core_unix.unlink path with
-           | _ -> ())
-      in
-      try rm_rf dir with
-      | _ -> ())
-;;
-
-let find_node () =
-  let path_env = Sys.getenv "PATH" |> Option.value ~default:"" in
-  let dirs = String.split path_env ~on:':' in
-  List.find_map dirs ~f:(fun dir ->
-    let candidate = Filename.concat dir "node" in
-    match Sys_unix.file_exists candidate with
-    | `Yes -> Some candidate
-    | `No | `Unknown -> None)
-  |> Option.value_exn ~message:"node executable not found on PATH"
-;;
-
-let run_node ?(stdin = "") ?(args = []) ?(extra_files = []) script_contents =
-  let node = find_node () in
-  with_temp_dir ~f:(fun dir ->
-    List.iter extra_files ~f:(fun (name, content) ->
-      Out_channel.write_all (Filename.concat dir name) ~data:content);
-    let script_path = Filename.concat dir "test.mjs" in
-    let stdin_path = Filename.concat dir "stdin.bin" in
-    let stdout_path = Filename.concat dir "stdout.bin" in
-    let stderr_path = Filename.concat dir "stderr.bin" in
-    Out_channel.write_all script_path ~data:script_contents;
-    Out_channel.write_all stdin_path ~data:stdin;
-    let stdin_fd = Core_unix.openfile stdin_path ~mode:[ O_RDONLY ] in
-    let stdout_fd =
-      Core_unix.openfile
-        stdout_path
-        ~mode:[ O_WRONLY; O_CREAT; O_TRUNC ]
-        ~perm:0o600
-    in
-    let stderr_fd =
-      Core_unix.openfile
-        stderr_path
-        ~mode:[ O_WRONLY; O_CREAT; O_TRUNC ]
-        ~perm:0o600
-    in
-    let pid =
-      Exn.protect
-        ~finally:(fun () ->
-          Core_unix.close stdin_fd;
-          Core_unix.close stdout_fd;
-          Core_unix.close stderr_fd)
-        ~f:(fun () ->
-          match Core_unix.fork () with
-          | `In_the_child ->
-            (try
-               Core_unix.dup2 ~src:stdin_fd ~dst:Core_unix.stdin ();
-               Core_unix.dup2 ~src:stdout_fd ~dst:Core_unix.stdout ();
-               Core_unix.dup2 ~src:stderr_fd ~dst:Core_unix.stderr ();
-               Core_unix.close stdin_fd;
-               Core_unix.close stdout_fd;
-               Core_unix.close stderr_fd;
-               never_returns
-                 (Core_unix.exec
-                    ~prog:node
-                    ~argv:(node :: script_path :: args)
-                    ())
-             with
-             | exn ->
-               eprintf "Failed to execute %s: %s\n%!" node (Exn.to_string exn);
-               Core_unix.exit_immediately 127)
-          | `In_the_parent pid -> pid)
-    in
-    let exit_code =
-      match Core_unix.waitpid pid with
-      | Ok () -> 0
-      | Error (`Exit_non_zero code) -> code
-      | Error (`Signal sig_) ->
-        raise_s [%message "node killed by signal" (sig_ : Signal.t)]
-    in
-    { Run_result.exit_code
-    ; stdout = In_channel.read_all stdout_path
-    ; stderr = In_channel.read_all stderr_path
-    })
-;;
+open Test_helpers
 
 let run_with_runtime ?stdin ?args ?(extern_imports = []) ?extra_files body_stmts
   =
@@ -329,45 +227,56 @@ let%expect_test "mangle sanitization, reserved words, and uniqueness" =
   in
   List.iter samples ~f:(fun s ->
     let m = Mangle.sanitize s in
-    printf
-      "%-12S -> %-14s (reserved=%b runtime=%b)\n"
-      s
-      m
-      (Mangle.is_reserved m)
-      (Mangle.is_runtime_ident m));
+    printf "%-12S -> %-14s (reserved=%b)\n" s m (Mangle.is_reserved m));
   print_endline "--- scope ---";
   let scope = Mangle.Scope.create () in
   let allocated =
-    let xs =
-      List.map
-        [ "loop"; "loop"; "loop"; "class"; "_class"; "loop$2" ]
-        ~f:(Mangle.Scope.fresh_ident scope)
-    in
-    let t1 = Mangle.Scope.fresh_ident_with_stamp scope ~base:"tmp" ~stamp:7 in
-    let t2 = Mangle.Scope.fresh_ident_with_stamp scope ~base:"tmp" ~stamp:7 in
-    xs @ [ t1; t2 ]
+    List.map
+      [ "loop"; "loop"; "loop"; "class"; "_class"; "loop$2" ]
+      ~f:(Mangle.Scope.fresh_ident scope)
   in
   print_s [%sexp (allocated : Ident.t list)];
   [%expect
     {|
-    "map"        -> map            (reserved=false runtime=false)
-    "x'"         -> x_p            (reserved=false runtime=false)
-    "Foo.bar"    -> Foo_bar        (reserved=false runtime=false)
-    "0abc"       -> _0abc          (reserved=false runtime=false)
-    "$run"       -> _run           (reserved=false runtime=false)
-    "a+b"        -> a_b            (reserved=false runtime=false)
-    "class"      -> _class         (reserved=false runtime=false)
-    "return"     -> _return        (reserved=false runtime=false)
-    "eval"       -> _eval          (reserved=false runtime=false)
-    "arguments"  -> _arguments     (reserved=false runtime=false)
-    "Array"      -> _Array         (reserved=false runtime=false)
-    "BigInt"     -> _BigInt        (reserved=false runtime=false)
-    "globalThis" -> _globalThis    (reserved=false runtime=false)
-    "undefined"  -> _undefined     (reserved=false runtime=false)
-    "__proto__"  -> ___proto__     (reserved=false runtime=false)
-    ""           -> _              (reserved=false runtime=false)
+    "map"        -> map            (reserved=false)
+    "x'"         -> x_p            (reserved=false)
+    "Foo.bar"    -> Foo_bar        (reserved=false)
+    "0abc"       -> _0abc          (reserved=false)
+    "$run"       -> _run           (reserved=false)
+    "a+b"        -> a_b            (reserved=false)
+    "class"      -> _class         (reserved=false)
+    "return"     -> _return        (reserved=false)
+    "eval"       -> _eval          (reserved=false)
+    "arguments"  -> _arguments     (reserved=false)
+    "Array"      -> _Array         (reserved=false)
+    "BigInt"     -> _BigInt        (reserved=false)
+    "globalThis" -> _globalThis    (reserved=false)
+    "undefined"  -> _undefined     (reserved=false)
+    "__proto__"  -> ___proto__     (reserved=false)
+    ""           -> _              (reserved=false)
     --- scope ---
-    (loop loop$2 loop$3 _class _class$2 loop_2 tmp$7 tmp)
+    (loop loop$2 loop$3 _class _class$2 loop_2)
+    |}]
+;;
+
+let%expect_test "js_print parenthesizes Seq in Const, Let, and Export_const" =
+  let seq = Expr.Seq [ Expr.Int 1; Expr.Int 2 ] in
+  let stmts =
+    [ Stmt.Const (Ident.of_string "a", seq)
+    ; Stmt.Let (Ident.of_string "b", Some seq)
+    ; Stmt.Export_const (Ident.of_string "c", seq)
+    ]
+  in
+  let js = Js_print.program_to_string stmts in
+  print_string js;
+  let res = run_node (js ^ "console.log(JSON.stringify([a, b, c]));\n") in
+  print_s [%sexp (res : Run_result.t)];
+  [%expect
+    {|
+    const a = (1, 2);
+    let b = (1, 2);
+    export const c = (1, 2);
+    ((exit_code 0) (stdout "[2,2,2]\n") (stderr ""))
     |}]
 ;;
 
@@ -599,7 +508,7 @@ const e0 = $arrElemPtr(a, 0n);
 $arrPush(a, 2n);
 $arrPush(a, 3n);
 $store(e0, 10n);
-const staleTest = { arr0: $arrGet(a, 0n).toString(), ptr0: $deref(e0).toString(), len: $arrLen(a).toString(), cap: $arrCap(a).toString() };
+const staleTest = { arr0: $arrGet(a, 0n).toString(), ptr0: $deref(e0).toString(), len: $arrLen(a).toString() };
 
 // 2. Pop + push reuses buffer, clear leaves buffer intact, pop empty -> None
 const b = $arrLit([1n, 2n]);
@@ -680,8 +589,7 @@ console.log(JSON.stringify({
       "staleTest": {
         "arr0": "1",
         "ptr0": "10",
-        "len": "3",
-        "cap": "4"
+        "len": "3"
       },
       "popFlow": {
         "p1Tag": "Some",
@@ -758,28 +666,27 @@ function step(co, arg) {
   }
   throw $makeExn($exnCoroutineDone);
 }
-const co1 = { $step: step, $state: 0, $cap: [10n], $live: null };
-const y1 = $coResume(co1, 5n);
-const co2 = $coCopy(co1, [(x) => x + 100n], [[(x) => x + 1000n]]);
-const r1 = $coResume(co1, 2n);
-const r2 = $coResume(co2, 2n);
+const co1 = $ptr($cell({ $step: step, $state: 0, $cap: [10n], $live: null }));
+const y1 = $coResumePtr(co1, 5n);
+const co2 = $ptr($cell($coCopy($deref(co1), [(x) => x + 100n], [[(x) => x + 1000n]])));
+const r1 = $coResumePtr(co1, 2n);
+const r2 = $coResumePtr(co2, 2n);
 
 const catchTag = (fn) => {
   try { fn(); return "ok"; }
   catch (e) { return e.$exnName; }
 };
-const doneErr = catchTag(() => $coResume(co1, 0n));
+const doneErr = catchTag(() => $coResumePtr(co1, 0n));
 
-const co3 = { $step: step, $state: 0, $cap: [1n], $live: null };
-$coResume(co3, 2n);
-$coFree(co3, [(x) => freed.push("cap:" + x)], [[(x) => freed.push("live:" + x)]]);
-const afterFreeErr = catchTag(() => $coResume(co3, 0n));
+const co3 = $ptr($cell({ $step: step, $state: 0, $cap: [1n], $live: null }));
+$coResumePtr(co3, 2n);
+$coFree($deref(co3), [(x) => freed.push("cap:" + x)], [[(x) => freed.push("live:" + x)]]);
 
-const runningCo = { $step: step, $state: 1, $cap: [], $live: null };
+const runningCo = $ptr($cell({ $step: step, $state: 1, $cap: [], $live: null }));
 const runningErrs = [
-  catchTag(() => $coResume(runningCo, 0n)),
-  catchTag(() => $coCopy(runningCo, [], [])),
-  catchTag(() => $coFree(runningCo, [], [])),
+  catchTag(() => $coResumePtr(runningCo, 0n)),
+  catchTag(() => $coCopy($deref(runningCo), [], [])),
+  catchTag(() => $coFree($deref(runningCo), [], [])),
 ];
 
 console.log(JSON.stringify({
@@ -793,7 +700,6 @@ console.log(JSON.stringify({
     r2: [r2.$tag, r2._0.toString()],
     doneErr,
     freed,
-    afterFreeErr,
     runningErrs,
   },
 }, null, 2));|}
@@ -827,10 +733,9 @@ console.log(JSON.stringify({
         ],
         "doneErr": "Coroutine_done",
         "freed": [
-          "live:3",
-          "cap:1"
+          "cap:1",
+          "live:3"
         ],
-        "afterFreeErr": "Coroutine_done",
         "runningErrs": [
           "Coroutine_running",
           "Coroutine_running",

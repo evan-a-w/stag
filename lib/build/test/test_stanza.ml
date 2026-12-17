@@ -16,7 +16,8 @@ let%expect_test "stanzas" =
     {|
     (((kind Library) (name (foo @ dir/stag:1:15-18))
       (libraries ((bar @ dir/stag:1:31-34) (baz @ dir/stag:1:35-38)))
-      (compile_time_c_calls false) (runtime_codegen false) (loc dir/stag:1:0-40)))
+      (compile_time_c_calls false) (runtime_codegen false) (js_externals ())
+      (loc dir/stag:1:0-40)))
     |}];
   parse {|; a comment
 (executable
@@ -26,19 +27,21 @@ let%expect_test "stanzas" =
     {|
     (((kind Executable) (name (main @ dir/stag:3:7-11))
       (libraries ((foo @ dir/stag:4:12-15))) (compile_time_c_calls false)
-      (runtime_codegen false) (loc dir/stag:2:0-4:17)))
+      (runtime_codegen false) (js_externals ()) (loc dir/stag:2:0-4:17)))
     |}];
   parse "(test (name foo_test2))";
   [%expect
     {|
     (((kind Test) (name (foo_test2 @ dir/stag:1:12-21)) (libraries ())
-      (compile_time_c_calls false) (runtime_codegen false) (loc dir/stag:1:0-23)))
+      (compile_time_c_calls false) (runtime_codegen false) (js_externals ())
+      (loc dir/stag:1:0-23)))
     |}];
   parse "(library (libraries) (name foo))";
   [%expect
     {|
     (((kind Library) (name (foo @ dir/stag:1:27-30)) (libraries ())
-      (compile_time_c_calls false) (runtime_codegen false) (loc dir/stag:1:0-32)))
+      (compile_time_c_calls false) (runtime_codegen false) (js_externals ())
+      (loc dir/stag:1:0-32)))
     |}]
 ;;
 
@@ -124,19 +127,19 @@ let%expect_test "invalid fields" =
     File "dir/stag", line 1, characters 24-29:
     1 | (executable (name foo) (modes byte) name () ((x)))
                                 ^^^^^
-    Error: Unknown field modes: expected name, libraries, compile_time_c_calls or runtime_codegen
+    Error: Unknown field modes: expected name, libraries, compile_time_c_calls, runtime_codegen or js_externals
     File "dir/stag", line 1, characters 36-40:
     1 | (executable (name foo) (modes byte) name () ((x)))
                                             ^^^^
-    Error: Expected a field: (name ...), (libraries ...), (compile_time_c_calls) or (runtime_codegen)
+    Error: Expected a field: (name ...), (libraries ...), (compile_time_c_calls), (runtime_codegen) or (js_externals ...)
     File "dir/stag", line 1, characters 41-43:
     1 | (executable (name foo) (modes byte) name () ((x)))
                                                  ^^
-    Error: Expected a field: (name ...), (libraries ...), (compile_time_c_calls) or (runtime_codegen)
+    Error: Expected a field: (name ...), (libraries ...), (compile_time_c_calls), (runtime_codegen) or (js_externals ...)
     File "dir/stag", line 1, characters 44-49:
     1 | (executable (name foo) (modes byte) name () ((x)))
                                                     ^^^^^
-    Error: Expected a field: (name ...), (libraries ...), (compile_time_c_calls) or (runtime_codegen)
+    Error: Expected a field: (name ...), (libraries ...), (compile_time_c_calls), (runtime_codegen) or (js_externals ...)
     |}];
   parse "(library (name foo) (name bar) (libraries) (libraries x))";
   [%expect
@@ -203,7 +206,8 @@ let%expect_test "compile_time_c_calls" =
   [%expect
     {|
     (((kind Library) (name (foo @ dir/stag:1:15-18)) (libraries ())
-      (compile_time_c_calls true) (runtime_codegen false) (loc dir/stag:1:0-43)))
+      (compile_time_c_calls true) (runtime_codegen false) (js_externals ())
+      (loc dir/stag:1:0-43)))
     |}];
   parse "(library (name foo) (compile_time_c_calls yes))";
   [%expect
@@ -220,5 +224,57 @@ let%expect_test "compile_time_c_calls" =
     1 | (library (name foo) (compile_time_c_calls) (compile_time_c_calls))
                                                     ^^^^^^^^^^^^^^^^^^^^
     Error: The field compile_time_c_calls is given more than once
+    |}]
+;;
+
+let%expect_test "js_externals" =
+  parse "(library (name foo) (js_externals host.mjs ../shared/util.mjs))";
+  [%expect
+    {|
+    (((kind Library) (name (foo @ dir/stag:1:15-18)) (libraries ())
+      (compile_time_c_calls false) (runtime_codegen false)
+      (js_externals
+       ((host.mjs @ dir/stag:1:34-42) (../shared/util.mjs @ dir/stag:1:43-61)))
+      (loc dir/stag:1:0-63)))
+    |}];
+  parse "(executable (name app) (js_externals \"my ext.mjs\" node:crypto))";
+  [%expect
+    {|
+    (((kind Executable) (name (app @ dir/stag:1:18-21)) (libraries ())
+      (compile_time_c_calls false) (runtime_codegen false)
+      (js_externals
+       (("my ext.mjs" @ dir/stag:1:37-49) (node:crypto @ dir/stag:1:50-61)))
+      (loc dir/stag:1:0-63)))
+    |}];
+  parse "(library (name foo) (js_externals))";
+  [%expect
+    {|
+    (((kind Library) (name (foo @ dir/stag:1:15-18)) (libraries ())
+      (compile_time_c_calls false) (runtime_codegen false) (js_externals ())
+      (loc dir/stag:1:0-35)))
+    |}];
+  parse "(library (name foo) (js_externals (bad.mjs) \"\" a.mjs a.mjs))";
+  [%expect
+    {|
+    File "dir/stag", line 1, characters 34-43:
+    1 | (library (name foo) (js_externals (bad.mjs) "" a.mjs a.mjs))
+                                          ^^^^^^^^^
+    Error: Expected a JS external path or specifier
+    File "dir/stag", line 1, characters 44-46:
+    1 | (library (name foo) (js_externals (bad.mjs) "" a.mjs a.mjs))
+                                                    ^^
+    Error: JS external path cannot be empty
+    File "dir/stag", line 1, characters 53-58:
+    1 | (library (name foo) (js_externals (bad.mjs) "" a.mjs a.mjs))
+                                                             ^^^^^
+    Error: The JS external a.mjs is listed more than once
+    |}];
+  parse "(library (name foo) (js_externals a.mjs) (js_externals b.mjs))";
+  [%expect
+    {|
+    File "dir/stag", line 1, characters 42-54:
+    1 | (library (name foo) (js_externals a.mjs) (js_externals b.mjs))
+                                                  ^^^^^^^^^^^^
+    Error: The field js_externals is given more than once
     |}]
 ;;

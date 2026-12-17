@@ -26,6 +26,9 @@ type t =
   ; runtime_codegen : bool
   (** [(runtime_codegen)]: whether its compiled tests and benches may
       [Stag.Code.run] code, compiling it at run time. *)
+  ; js_externals : string Located.t list
+  (** [(js_externals PATH ...)]: JS external module paths (relative to the
+      stanza's directory) or ESM specifiers to import when compiling to JS. *)
   ; loc : Loc.t
   }
 [@@deriving sexp_of]

@@ -1743,7 +1743,11 @@ and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
     let%bindl.Local_result { global = place } =
       store_place t ~env ~level ~type_subst inner
     in
-    Eval_result.return { place with path = place.path @ [ Field field.index ] }
+    let step =
+      Value.Field_path.Step.Field
+        { index = field.index; name = field.record.fields.(field.index).name }
+    in
+    Eval_result.return { place with path = place.path @ [ step ] }
   | Poly_field (inner, label) ->
     let%bindl.Local_result { global = place } =
       store_place t ~env ~level ~type_subst inner
@@ -2164,7 +2168,13 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
       let e = Typed.Expr.unwrap e in
       match e.desc with
       | Field (inner, field) ->
-        steps inner (Value.Field_path.Step.Field field.index :: acc)
+        let step =
+          Value.Field_path.Step.Field
+            { index = field.index
+            ; name = field.record.fields.(field.index).name
+            }
+        in
+        steps inner (step :: acc)
       | Poly_field (inner, label) -> steps inner (Poly_field label :: acc)
       | _ -> acc
     in
@@ -3668,6 +3678,15 @@ let eval_toplevel t ~ident =
 ;;
 
 let collect t = Observes_modes.Memo.clean t.observes_memo
+let runtime_types t = t.runtime_types
+let fresh_exn_name t id = Hashtbl.find t.fresh_exn_names id
+let stamps t = t.stamps
+
+let find_slot t ~ident =
+  match Env.find_slot t.env ~fallback:t.env ident with
+  | This slot -> Some slot
+  | Null -> None
+;;
 
 let table_sizes t =
   Scope.table_sizes t.root

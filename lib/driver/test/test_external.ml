@@ -293,8 +293,8 @@ external fine : int -> int = "labs"
 |};
   [%expect
     {|
-    The C symbol "" is invalid: it must be non-empty, with no NUL character
-    The C symbol "labs\000junk" is invalid: it must be non-empty, with no NUL character
+    The external symbol "" is invalid: it must be non-empty, with no NUL character
+    The external symbol "labs\000junk" is invalid: it must be non-empty, with no NUL character
     |}]
 ;;
 
@@ -922,20 +922,33 @@ let exported_second (x : int) = x [@@export "shared_sym2"]
     val js_after_export : int -> int
     val js_before_export : string -> string
     val exported_second : int -> int
-    (M.make (symbol makeHandle) (kind (Js ((arity 1) (unit_arg false)))))
-    (doc (symbol document) (kind (Js ((arity 0) (unit_arg false)))))
-    (now (symbol Date.now) (kind (Js ((arity 1) (unit_arg true)))))
-    (alias_unit (symbol aliasUnit) (kind (Js ((arity 1) (unit_arg true)))))
-    (js_add (symbol add) (kind (Js ((arity 2) (unit_arg false)))))
-    (unit_first (symbol unitFirst) (kind (Js ((arity 2) (unit_arg false)))))
-    (map_arr (symbol mapArr) (kind (Js ((arity 2) (unit_arg false)))))
-    (poly_id (symbol id) (kind (Js ((arity 1) (unit_arg false)))))
-    (poly_opt (symbol opt) (kind (Js ((arity 1) (unit_arg false)))))
-    (poly_val (symbol noneVal) (kind (Js ((arity 0) (unit_arg false)))))
+    (M.make (symbol makeHandle)
+     (kind (Js ((arity 1) (unit_arg false) (arg_shapes (Value))))))
+    (doc (symbol document)
+     (kind (Js ((arity 0) (unit_arg false) (arg_shapes ())))))
+    (now (symbol Date.now)
+     (kind (Js ((arity 1) (unit_arg true) (arg_shapes (Value))))))
+    (alias_unit (symbol aliasUnit)
+     (kind (Js ((arity 1) (unit_arg true) (arg_shapes (Value))))))
+    (js_add (symbol add)
+     (kind (Js ((arity 2) (unit_arg false) (arg_shapes (Value Value))))))
+    (unit_first (symbol unitFirst)
+     (kind (Js ((arity 2) (unit_arg false) (arg_shapes (Value Value))))))
+    (map_arr (symbol mapArr)
+     (kind
+      (Js
+       ((arity 2) (unit_arg false)
+        (arg_shapes ((Fn (args (Value)) (unit_arg false) (ret Value)) Value))))))
+    (poly_id (symbol id)
+     (kind (Js ((arity 1) (unit_arg false) (arg_shapes (Value))))))
+    (poly_opt (symbol opt)
+     (kind (Js ((arity 1) (unit_arg false) (arg_shapes (Value))))))
+    (poly_val (symbol noneVal)
+     (kind (Js ((arity 0) (unit_arg false) (arg_shapes ())))))
     (js_after_export (symbol shared_sym)
-     (kind (Js ((arity 1) (unit_arg false)))))
+     (kind (Js ((arity 1) (unit_arg false) (arg_shapes (Value))))))
     (js_before_export (symbol shared_sym2)
-     (kind (Js ((arity 1) (unit_arg false)))))
+     (kind (Js ((arity 1) (unit_arg false) (arg_shapes (Value))))))
     |}]
 ;;
 
