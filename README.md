@@ -137,6 +137,16 @@ leaving it, a correction whose source is not in the project or has changed
 since. Executables cannot take arguments yet (`exec NAME -- ARGS` is
 rejected). Nothing else is written: programs are interpreted.
 
+`stag-build test -j N` runs the tests of up to `N` files at once (default: the
+number of cores), in every mode. Each file's tests run in order in a process of
+their own, forked after the program's toplevels are evaluated (or, compiled and
+in JavaScript, in a runner of their own, which evaluates them again, their
+output shown once): a test sees what earlier tests of its file did, but not
+what tests of other files did. Diagnostics, diffs and corrections are printed
+in the same order as with `-j 1`, which runs every test in one process, so they
+are the same for tests that don't depend on other files' tests. A test that
+crashes its process fails, and the tests after it in its file run in a new one.
+
 ## Benchmarking
 
 `let%bench "name" = e` and `let%bench "name" x in [a; b] = e` (see

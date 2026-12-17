@@ -50,6 +50,11 @@
   (source_tree ../../../../stdlib/prelude)))
 
 (cram
- (applies_to interface_round_trip)
+ (applies_to
+  interface_round_trip_0
+  interface_round_trip_1
+  interface_round_trip_2
+  interface_round_trip_3)
  (deps
+  interface_round_trip.sh
   (source_tree ../../../../tests)))

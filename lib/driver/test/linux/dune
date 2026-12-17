@@ -12,5 +12,6 @@
   stag_common
   stag_syntax
   stag_driver
+  stag_eval
   stag_treewalk
   stag_runtime_eval))

@@ -1,0 +1,5 @@
+(library
+ (name stag_common_test_support)
+ (preprocess
+  (pps ppx_jane))
+ (libraries core))

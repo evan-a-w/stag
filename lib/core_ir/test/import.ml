@@ -9,3 +9,4 @@ module Driver = Stag_driver.Driver
 module Bitmap = Stag_runtime.Bitmap
 module Runtime_eval = Stag_runtime_eval
 module Core_ir = Stag_core_ir
+module Corpus = Stag_common_test_support.Corpus

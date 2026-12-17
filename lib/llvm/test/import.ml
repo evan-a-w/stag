@@ -24,3 +24,4 @@ module Code_wire = Stag_code_wire.Code_wire
 module Stamp_counter = Stag_common.Stamp_counter
 module Type = Stag_types.Type
 module Mode = Stag_mode
+module Corpus = Stag_common_test_support.Corpus
