@@ -69,6 +69,23 @@ let declare
                     "`[@@implicit.fallback]` requires an implicit module")))
          : Error_sink.Reported.t)
     | _ -> ());
+  let js_attrs =
+    List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
+      if String.equal attr.name.txt "js" then Some attr.name.loc else None)
+  in
+  let is_js =
+    match js_attrs, toplevel.txt with
+    | [], _ -> false
+    | _ :: _, External _ -> true
+    | attr_loc :: _, _ ->
+      ignore
+        (Program_env.report
+           program
+           (wrap_error
+              (Typecheck_error.create ~loc:attr_loc Invalid_js_attribute))
+         : Error_sink.Reported.t);
+      false
+  in
   let export_attrs =
     List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
       if String.equal attr.name.txt "export"
@@ -280,26 +297,33 @@ let declare
        expr
    | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
    | External { name; ty; symbol }, _ ->
-     (match Hashtbl.find program.exports symbol.txt with
-      | Some other_loc ->
-        ignore
-          (Program_env.report
-             program
-             (wrap_error
-                (Typecheck_error.create
-                   ~loc:symbol.loc
-                   (Export_external_collision { symbol = symbol.txt; other_loc })))
-           : Error_sink.Reported.t)
-      | None -> ());
-     if not (Hashtbl.mem program.externals symbol.txt)
-     then Hashtbl.set program.externals ~key:symbol.txt ~data:symbol.loc;
-     let at_compile_time =
-       Compile_time_c_calls.policy
-         program.compile_time_c_calls
-         ~external_:(Module_scope.canonical_name module_ name.txt)
+     let abi : Toplevel_binding.External.Abi.t =
+       if is_js
+       then Js
+       else (
+         (match Hashtbl.find program.exports symbol.txt with
+          | Some other_loc ->
+            ignore
+              (Program_env.report
+                 program
+                 (wrap_error
+                    (Typecheck_error.create
+                       ~loc:symbol.loc
+                       (Export_external_collision
+                          { symbol = symbol.txt; other_loc })))
+               : Error_sink.Reported.t)
+          | None -> ());
+         if not (Hashtbl.mem program.externals symbol.txt)
+         then Hashtbl.set program.externals ~key:symbol.txt ~data:symbol.loc;
+         let at_compile_time =
+           Compile_time_c_calls.policy
+             program.compile_time_c_calls
+             ~external_:(Module_scope.canonical_name module_ name.txt)
+         in
+         C { at_compile_time })
      in
      add_toplevel
-       (External { ty; symbol; at_compile_time })
+       (External { ty; symbol; abi })
        name
        Syntax.Annot.none
        (Located.create ~loc:toplevel.loc (Syntax.Expr.Lit Unit))

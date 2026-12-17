@@ -408,6 +408,7 @@ module Kind = struct
         ; problem : C_signature.Problem.t
         }
     | Invalid_external_symbol of string
+    | Invalid_js_attribute
     | Invalid_export of
         { symbol : string
         ; reason : string
@@ -746,6 +747,7 @@ let splice_evaluation_error t =
     | Invalid_mode _
     | Invalid_external _
     | Invalid_external_symbol _
+    | Invalid_js_attribute
     | Invalid_export _
     | Duplicate_export _
     | Export_external_collision _
@@ -1689,8 +1691,11 @@ let rec kind_message (kind : Kind.t) ~show =
     sprintf "The external %s has no C signature: %s" symbol problem
   | Invalid_external_symbol symbol ->
     sprintf
-      "The C symbol %S is invalid: it must be non-empty, with no NUL character"
+      "The external symbol %S is invalid: it must be non-empty, with no NUL \
+       character"
       symbol
+  | Invalid_js_attribute ->
+    "`[@@js]` is only allowed on `external` declarations"
   | Invalid_export { symbol; reason } ->
     sprintf "Invalid [@@export %S]: %s" symbol reason
   | Duplicate_export { symbol; first_loc } ->

@@ -2045,30 +2045,40 @@ let lower_expr
             ~placement
             ~arg_slots
             ~dst)
-      | External_call
-          { symbol; signature; at_compile_time = _; args; arg_slots; loc = _ }
-        ->
-        let%bind () = lower_args args arg_slots in
-        if_live (fun () ->
-          let arg_locs =
-            Array.map arg_slots ~f:(fun slot ->
-              { Lower_prim.Arg_loc.layout = slot.layout
-              ; addr = Fn_ctx.slot_addr ctx slot
-              })
-          in
-          Lower_prim.lower_extern_call
-            ctx
-            ~symbol
-            ~signature
-            ~args:arg_locs
-            ~dst;
-          Ok ())
-      | External_val { symbol; signature; at_compile_time = _ } ->
-        let%map _apply_ids, static_id =
-          get_extern_apply_chain ctx.prog ~symbol ~signature
-        in
-        let p = Builder.emit_val b (Ptr Gc) (Static_addr static_id) in
-        Builder.store b ~ptr:dst ~offset:0 ~value:p (Ptr Gc)
+      | External_call { symbol; kind; args; arg_slots; loc = _ } ->
+        (match kind with
+         | Js _ ->
+           Or_error.error_s
+             [%message
+               "Cannot compile JS external to native code" (symbol : string)]
+         | C { signature; at_compile_time = _ } ->
+           let%bind () = lower_args args arg_slots in
+           if_live (fun () ->
+             let arg_locs =
+               Array.map arg_slots ~f:(fun slot ->
+                 { Lower_prim.Arg_loc.layout = slot.layout
+                 ; addr = Fn_ctx.slot_addr ctx slot
+                 })
+             in
+             Lower_prim.lower_extern_call
+               ctx
+               ~symbol
+               ~signature
+               ~args:arg_locs
+               ~dst;
+             Ok ()))
+      | External_val { symbol; kind; loc = _ } ->
+        (match kind with
+         | Js _ ->
+           Or_error.error_s
+             [%message
+               "Cannot compile JS external to native code" (symbol : string)]
+         | C { signature; at_compile_time = _ } ->
+           let%map _apply_ids, static_id =
+             get_extern_apply_chain ctx.prog ~symbol ~signature
+           in
+           let p = Builder.emit_val b (Ptr Gc) (Static_addr static_id) in
+           Builder.store b ~ptr:dst ~offset:0 ~value:p (Ptr Gc))
       | Tuple items | Record items ->
         Array.fold items ~init:(Ok ()) ~f:(fun acc (place, sub) ->
           let%bind () = acc in

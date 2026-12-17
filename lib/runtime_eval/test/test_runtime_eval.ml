@@ -2375,3 +2375,68 @@ let r7 = generic_fn_local_inner_region 11
      (triggered_gc true) (roots 0))
     |}]
 ;;
+
+let%expect_test "js externals agree between runtime_eval and treewalk" =
+  let show label ~tops source =
+    let res = run_diff_with_segments ~tops source |> fst in
+    print_s
+      [%message
+        label
+          (res : [ `Ok of (string * string) list * string | `Error of string ])]
+  in
+  show
+    "define_and_partial"
+    ~tops:[ "log"; "add"; "partial"; "ok" ]
+    {|
+external log : string -> unit = "console.log" [@@js]
+external add : int -> int -> int = "jsAdd" [@@js]
+let partial = add 1
+let ok = Int.add 20 22
+|};
+  show
+    "zero_arg_eval"
+    ~tops:[ "doc" ]
+    {|
+external doc : string = "document" [@@js]
+|};
+  show
+    "direct_call"
+    ~tops:[ "res" ]
+    {|
+external now : unit -> int = "Date.now" [@@js]
+let res = now ()
+|};
+  show
+    "indirect_saturated_call"
+    ~tops:[ "res" ]
+    {|
+external add : int -> int -> int = "jsAdd" [@@js]
+let f = add 1
+let res = f 2
+|};
+  show
+    "zero_arg_poly_applied"
+    ~tops:[ "res" ]
+    {|
+external dyn : 'a = "dynFn" [@@js]
+let res : int = dyn 1
+|};
+  [%expect
+    {|
+    (define_and_partial
+     (res (Ok (((log <fun>) (add <fun>) (partial <fun>) (ok 42)) ""))))
+    (zero_arg_eval
+     (res
+      (Error
+       "JS external \"document\" cannot be evaluated outside the JS backend")))
+    (direct_call
+     (res
+      (Error "JS external \"Date.now\" cannot be called outside the JS backend")))
+    (indirect_saturated_call
+     (res
+      (Error "JS external \"jsAdd\" cannot be called outside the JS backend")))
+    (zero_arg_poly_applied
+     (res
+      (Error "JS external \"dynFn\" cannot be evaluated outside the JS backend")))
+    |}]
+;;

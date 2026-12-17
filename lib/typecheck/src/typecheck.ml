@@ -1517,11 +1517,11 @@ and check_toplevel_in
   then Program_env.with_specialize_depth program ~f:(fun _ -> run ())
   else run ()
 
-(* Its modes are as declared: C code is trusted to keep to them. *)
+(* Its modes are as declared: external code is trusted to keep to them. *)
 and check_external
   t
   (scope : Scope.t)
-  ({ ty = declared; symbol; at_compile_time } : Toplevel_binding.External.t)
+  ({ ty = declared; symbol; abi } : Toplevel_binding.External.t)
   ~ty
   : Typed.Expr.t
   =
@@ -1531,9 +1531,32 @@ and check_external
     ignore (Scope.unifies t scope ~ty1:ty ~ty2:Type.error ~loc : bool);
     { Typed.Expr.desc = Error []; ty; loc; made = Typed.Expr.Made.none }
   in
-  match
-    Type_env.elaborate_declared scope.program.type_env scope.module_ declared
-  with
+  let elaborated =
+    match abi with
+    | C _ ->
+      Type_env.elaborate_declared scope.program.type_env scope.module_ declared
+    | Js ->
+      let vars =
+        Type_env.Annotation_vars.create
+          ~signature:true
+          scope.program.type_env
+          ~module_:scope.module_
+          ~rank:scope.rank
+      in
+      Type_env.Annotation_vars.pre_register_unsized vars declared;
+      let open Result.Let_syntax in
+      let%bind ty, _ =
+        Type_env.elaborate
+          scope.program.type_env
+          scope.module_
+          vars
+          declared
+          ~splices:true
+      in
+      let%map () = Type_env.Annotation_vars.verify_unsized vars in
+      ty
+  in
+  match elaborated with
   | Error e -> error e
   | Ok _ when String.is_empty symbol.txt || String.mem symbol.txt '\000' ->
     error
@@ -1541,26 +1564,38 @@ and check_external
          ~loc:symbol.loc
          (Invalid_external_symbol symbol.txt))
   | Ok declared_ty ->
-    (match C_signature.of_type declared_ty with
-     | Error problem ->
-       error
-         (Typecheck_error.create
-            ~loc:declared.loc
-            (Invalid_external { symbol = symbol.txt; problem }))
-     | Ok signature ->
-       ignore
-         (Scope.unifies
-            t
-            scope
-            ~ty1:ty
-            ~ty2:(C_signature.value_type declared_ty)
-            ~loc
-          : bool);
-       { desc = External { symbol = symbol.txt; signature; at_compile_time }
+    (match abi with
+     | Js ->
+       let js_sig = Js_signature.of_type declared_ty in
+       ignore (Scope.unifies t scope ~ty1:ty ~ty2:declared_ty ~loc : bool);
+       { desc = External { symbol = symbol.txt; kind = Js js_sig }
        ; ty
        ; loc
        ; made = Typed.Expr.Made.none
-       })
+       }
+     | C { at_compile_time } ->
+       (match C_signature.of_type declared_ty with
+        | Error problem ->
+          error
+            (Typecheck_error.create
+               ~loc:declared.loc
+               (Invalid_external { symbol = symbol.txt; problem }))
+        | Ok signature ->
+          ignore
+            (Scope.unifies
+               t
+               scope
+               ~ty1:ty
+               ~ty2:(C_signature.value_type declared_ty)
+               ~loc
+             : bool);
+          { desc =
+              External
+                { symbol = symbol.txt; kind = C { signature; at_compile_time } }
+          ; ty
+          ; loc
+          ; made = Typed.Expr.Made.none
+          }))
 
 (* A function's body, in a closure of mode [closure]. Its parameters are of the
    modes of its arrows' arguments, and its value of the last one's result. The

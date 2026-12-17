@@ -861,8 +861,7 @@ module Expr = struct
       | Expect of string Located.t
       | External of
           { symbol : string
-          ; signature : C_signature.t
-          ; at_compile_time : Compile_time_c_calls.Policy.t
+          ; kind : External_kind.t
           }
       | Type of Syntax.Type_expr.t
       (** [type t], its types named by canonical names ([Resolved]). *)

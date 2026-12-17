@@ -1052,7 +1052,12 @@ let collect_reachable_fns
                    let arg_ty = List.nth_exn arg_tys i in
                    Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
                      walk_value ~ty:arg_ty ~layout:snap.layout ~src:addr))
-               | Some (External { signature; applied; _ }) ->
+               | Some (External { symbol; kind = Js _; _ }) ->
+                 Or_error.error_s
+                   [%message
+                     "Cannot compile JS external to native code"
+                       (symbol : string)]
+               | Some (External { kind = C { signature; _ }; applied; _ }) ->
                  List.foldi applied ~init:(Ok ()) ~f:(fun i acc snap ->
                    let%bind () = acc in
                    let arg_ty = c_arg_ty (List.nth_exn signature.args i) in
@@ -1326,7 +1331,8 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src =
                    let arg_ty = List.nth_exn arg_tys i in
                    Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
                      go ~ty:arg_ty ~layout:snap.layout ~src:addr))
-               | Some (External { signature; applied; _ }) ->
+               | Some (External { kind = Js _; _ }) -> false
+               | Some (External { kind = C { signature; _ }; applied; _ }) ->
                  List.for_alli applied ~f:(fun i snap ->
                    let arg_ty = c_arg_ty (List.nth_exn signature.args i) in
                    Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
@@ -1836,7 +1842,12 @@ let lower_persistent_global
                  ~apply_fn_id:apply_ids.(List.length applied)
                  ~arg_tys:(Array.of_list arg_tys)
                  ~applied)
-           | Some (External { symbol; signature; applied; _ }) ->
+           | Some (External { symbol; kind = Js _; _ }) ->
+             Or_error.error_s
+               [%message
+                 "Cannot compile JS external to native code" (symbol : string)]
+           | Some (External { symbol; kind = C { signature; _ }; applied; _ })
+             ->
              let%bind apply_ids, static_closure =
                callable_chains.extern ~symbol ~signature
              in

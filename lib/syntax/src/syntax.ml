@@ -160,12 +160,23 @@ module Attribute = struct
             "%s: `export` is an item's attribute, as in `let f x = ... \
              [@@export \"sym\"]`"
             written )
+    | "js", Item, None -> Ok ()
+    | "js", Item, Some payload ->
+      Error (payload.loc, "`[@@js]` does not take a payload")
+    | "js", (Expr | Floating), _ ->
+      Error
+        ( name.loc
+        , sprintf
+            "%s: `js` is an item's attribute, as in `external f : ... = \
+             \"...\" [@@js]`"
+            written )
     | _ ->
       Error
         ( name.loc
         , sprintf
-            "unknown attribute %s: the attributes are `[@nontail]` and \
-             `[%swarning \"spec\"]`"
+            "unknown attribute %s: the attributes are `[@nontail]`, \
+             `[%swarning \"spec\"]`, `[@@export \"sym\"]`, `[@@js]`, and \
+             `[@@implicit.fallback]`"
             written
             ats )
   ;;

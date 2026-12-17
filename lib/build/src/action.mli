@@ -18,6 +18,29 @@ val build : ?explain:bool -> limits:Limits.t -> Project.t -> bool
 (** Checks and evaluates the executable [name]. *)
 val exec : limits:Limits.t -> Project.t -> string -> bool
 
+module Target : sig
+  type t =
+    | Native
+    | Js
+  [@@deriving sexp_of, equal, enumerate]
+
+  val to_string : t -> string
+  val of_string : string -> t Or_error.t
+end
+
+(** Checks and compiles the executable [name] to [output] for [target].
+    [js_externs] are additional JS external module paths/specifiers (rejected
+    for [Native]); for [Js], transitive [(js_externals ...)] from the
+    executable's dependency closure are included before [js_externs]. *)
+val compile
+  :  target:Target.t
+  -> output:string
+  -> js_externs:string list
+  -> limits:Limits.t
+  -> Project.t
+  -> string
+  -> bool
+
 (** Runs the expect tests in the files of each library and test named, or all of
     them. A file whose tests fail has its corrected version written to
     [corrections_dir], mirroring its path, with the digest of the version it

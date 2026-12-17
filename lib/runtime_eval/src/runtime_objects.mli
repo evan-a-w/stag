@@ -158,8 +158,7 @@ module Callable : sig
         }
     | External of
         { symbol : string
-        ; signature : C_signature.t
-        ; at_compile_time : Compile_time_c_calls.Policy.t
+        ; kind : External_kind.t
         ; applied : Value_snapshot.t list
         }
   [@@deriving sexp_of]

@@ -478,16 +478,15 @@ module Expr = struct
         }
     | External_call of
         { symbol : string
-        ; signature : C_signature.t
-        ; at_compile_time : Compile_time_c_calls.Policy.t
+        ; kind : External_kind.t
         ; args : t array
         ; arg_slots : Slot.t array
         ; loc : Loc.t
         }
     | External_val of
         { symbol : string
-        ; signature : C_signature.t
-        ; at_compile_time : Compile_time_c_calls.Policy.t
+        ; kind : External_kind.t
+        ; loc : Loc.t
         }
     | Tuple of (Layout.Place.t * t) array
     | Array of

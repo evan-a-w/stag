@@ -293,8 +293,8 @@ external fine : int -> int = "labs"
 |};
   [%expect
     {|
-    The C symbol "" is invalid: it must be non-empty, with no NUL character
-    The C symbol "labs\000junk" is invalid: it must be non-empty, with no NUL character
+    The external symbol "" is invalid: it must be non-empty, with no NUL character
+    The external symbol "labs\000junk" is invalid: it must be non-empty, with no NUL character
     |}]
 ;;
 
@@ -850,5 +850,217 @@ let uncaught_missing =
     (missing <fun>)
     ("The external stag_no_such_symbol could not be called: there is no such C symbol"
      @ t.stag:4:8-17)
+    |}]
+;;
+
+let%expect_test "js externals typecheck with arbitrary stag types and no C \
+                 collision"
+  =
+  let source =
+    {|
+type color = Red | Green | Blue
+type u = unit
+
+module M : sig
+  type handle
+  val make : string -> handle
+end = struct
+  type handle = int
+  external make : string -> handle = "makeHandle" [@@js]
+end
+
+external doc : string = "document" [@@js]
+external now : unit -> int = "Date.now" [@@js]
+external alias_unit : u -> int = "aliasUnit" [@@js]
+external js_add : int -> int -> int = "add" [@@js]
+external unit_first : unit -> int -> color = "unitFirst" [@@js]
+external map_arr : (int -> int) -> array[int] -> array[int] = "mapArr" [@@js]
+external poly_id : 'a -> 'a = "id" [@@js]
+external poly_opt : 'a -> option['a] = "opt" [@@js]
+external poly_val : option['a] = "noneVal" [@@js]
+let use_poly (_ : unit) = (poly_id 1, poly_id "a", poly_opt true)
+
+(* No collision with C [@@export] of the same symbol name, in either order. *)
+let exported_first (x : int) = x [@@export "shared_sym"]
+external js_after_export : int -> int = "shared_sym" [@@js]
+external js_before_export : string -> string = "shared_sym2" [@@js]
+let exported_second (x : int) = x [@@export "shared_sym2"]
+|}
+  in
+  (match typecheck source with
+   | None -> ()
+   | Some t ->
+     print_signature t;
+     List.iter (members t) ~f:(fun (top : Typed.Toplevel.t) ->
+       match top.body.desc with
+       | External { symbol; kind } ->
+         let name =
+           Canonical_name.to_string (Typed.Toplevel_ident.name top.ident)
+         in
+         print_s
+           [%message name (symbol : string) (kind : Stag_ir.External_kind.t)]
+       | _ -> ()));
+  [%expect
+    {|
+    type color = Red | Green | Blue
+    type u = unit
+    module M : sig
+      type handle
+      val make : string -> handle
+    end
+    val doc : string
+    val now : unit -> int
+    val alias_unit : u -> int
+    val js_add : int -> int -> int
+    val unit_first : unit -> int -> color
+    val map_arr : (int -> int) -> array[int] -> array[int]
+    val poly_id : 'a -> 'a
+    val poly_opt : 'a -> option['a]
+    val poly_val : option['a]
+    val use_poly : unit -> int * string * option[bool]
+    val exported_first : int -> int
+    val js_after_export : int -> int
+    val js_before_export : string -> string
+    val exported_second : int -> int
+    (M.make (symbol makeHandle)
+     (kind (Js ((arity 1) (unit_arg false) (arg_shapes (Value))))))
+    (doc (symbol document)
+     (kind (Js ((arity 0) (unit_arg false) (arg_shapes ())))))
+    (now (symbol Date.now)
+     (kind (Js ((arity 1) (unit_arg true) (arg_shapes (Value))))))
+    (alias_unit (symbol aliasUnit)
+     (kind (Js ((arity 1) (unit_arg true) (arg_shapes (Value))))))
+    (js_add (symbol add)
+     (kind (Js ((arity 2) (unit_arg false) (arg_shapes (Value Value))))))
+    (unit_first (symbol unitFirst)
+     (kind (Js ((arity 2) (unit_arg false) (arg_shapes (Value Value))))))
+    (map_arr (symbol mapArr)
+     (kind
+      (Js
+       ((arity 2) (unit_arg false)
+        (arg_shapes ((Fn (args (Value)) (unit_arg false) (ret Value)) Value))))))
+    (poly_id (symbol id)
+     (kind (Js ((arity 1) (unit_arg false) (arg_shapes (Value))))))
+    (poly_opt (symbol opt)
+     (kind (Js ((arity 1) (unit_arg false) (arg_shapes (Value))))))
+    (poly_val (symbol noneVal)
+     (kind (Js ((arity 0) (unit_arg false) (arg_shapes ())))))
+    (js_after_export (symbol shared_sym)
+     (kind (Js ((arity 1) (unit_arg false) (arg_shapes (Value))))))
+    (js_before_export (symbol shared_sym2)
+     (kind (Js ((arity 1) (unit_arg false) (arg_shapes (Value))))))
+    |}]
+;;
+
+let%expect_test "invalid js attributes and symbols at typecheck time" =
+  check {|let x = 1 [@@js]|};
+  check {|let f (x : int) = x [@@js]|};
+  check {|let mut x = 1 [@@js]|};
+  check {|type t = int [@@js]|};
+  check {|module M = struct let x = 1 end [@@js]|};
+  check {|exception E [@@js]|};
+  check {|external bad_empty : int = "" [@@js]|};
+  check {|external bad_nul : int -> int = "a\000b" [@@js]|};
+  [%expect
+    {|
+    (Invalid_js_attribute @ t.stag:1:13-15)
+    (Invalid_js_attribute @ t.stag:1:23-25)
+    (Invalid_js_attribute @ t.stag:1:17-19)
+    (Invalid_js_attribute @ t.stag:1:16-18)
+    (Invalid_js_attribute @ t.stag:1:35-37)
+    (Invalid_js_attribute @ t.stag:1:15-17)
+    ((Invalid_external_symbol "") @ t.stag:1:27-29)
+    ((Invalid_external_symbol "a\000b") @ t.stag:1:32-40)
+    |}]
+;;
+
+let%expect_test "js externals runtime behavior in treewalk" =
+  (* Defining function JS externals and partially applying them succeeds. *)
+  run
+    {|
+external log : string -> unit = "console.log" [@@js]
+external js_add : int -> int -> int = "jsAdd" [@@js]
+let partial = js_add 1
+let ok = Int.add 20 22
+|};
+  [%expect
+    {|
+    val log : string -> unit
+    val js_add : int -> int -> int
+    val partial : int -> int
+    val ok : int
+    -- evaluated at compile time
+    -- evaluated
+    (log <fun>)
+    (js_add <fun>)
+    (partial <fun>)
+    (ok 42)
+    |}];
+  (* Evaluating a 0-arg JS external gives a clean runtime error. *)
+  run {|
+external doc : string = "document" [@@js]
+|};
+  [%expect
+    {|
+    val doc : string
+    -- evaluated at compile time
+    -- evaluated
+    ("JS external \"document\" cannot be evaluated outside the JS backend" @
+     t.stag:2:15-34)
+    |}];
+  (* Calling a JS external directly gives a clean runtime error. *)
+  run {|
+external now : unit -> int = "Date.now" [@@js]
+let t = now ()
+|};
+  [%expect
+    {|
+    val now : unit -> int
+    val t : int
+    -- evaluated at compile time
+    -- evaluated
+    (now <fun>)
+    ("JS external \"Date.now\" cannot be called outside the JS backend" @
+     t.stag:3:8-14)
+    |}];
+  (* Saturating a partially-applied JS external gives a clean runtime error. *)
+  run
+    {|
+external js_add : int -> int -> int = "jsAdd" [@@js]
+let f = js_add 1
+let res = f 2
+|};
+  [%expect
+    {|
+    val js_add : int -> int -> int
+    val f : int -> int
+    val res : int
+    -- evaluated at compile time
+    -- evaluated
+    (js_add <fun>)
+    (f <fun>)
+    ("JS external \"jsAdd\" cannot be called outside the JS backend" @
+     t.stag:4:10-13)
+    |}];
+  (* Calling a JS external at compile time gives a clean compile-time error. *)
+  check
+    {|
+external now : unit -> int = "Date.now" [@@js]
+let x = .~(let _ = now () in .<1>.)
+|};
+  [%expect
+    {|
+    ((Splice_evaluation_failed
+      (code
+       (Let (ident _/14) (args ()) (generalized false)
+        (body
+         (App (Var (Bound (Toplevel now/4)) : "unit -> int") (Lit Unit : unit) :
+          int))
+        (in_ (Quote (Lit (Int 1) : int) : "<int @ const static>{}")) :
+        "<int @ const static>{}"))
+      (error
+       ("JS external \"Date.now\" cannot be called outside the JS backend" @
+        t.stag:3:19-25)))
+     @ t.stag:3:8-35)
     |}]
 ;;

@@ -111,6 +111,7 @@ let prelude_choice project target =
 ;;
 
 let check
+  ?interpreter
   ?load_prelude
   ?record_references
   ?output
@@ -120,6 +121,7 @@ let check
   target
   =
   Pipeline.check
+    ?interpreter
     ~compile_time_c_calls:(compile_time_c_calls project target)
     ?load_prelude
     ?record_references
@@ -131,6 +133,18 @@ let check
     (match parsed with
      | Some parsed -> parsed
      | None -> parse_recovering project target)
+;;
+
+let js_externals project (target : Project.Target.t) =
+  Project.closure project target @ [ target ]
+  |> List.concat_map ~f:(fun (t : Project.Target.t) ->
+    let base_dir =
+      if String.equal t.dir "."
+      then Project.root project
+      else Project.root project ^/ t.dir
+    in
+    List.map t.stanza.js_externals ~f:(fun (ext : string Located.t) ->
+      base_dir, ext.txt))
 ;;
 
 let program_source project (target : Project.Target.t) =

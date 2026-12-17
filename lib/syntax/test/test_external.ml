@@ -104,3 +104,36 @@ let x : int @ global external = 1
     t.stag:1:29-37: `gc` and `external` are both provenance modes
     |}]
 ;;
+
+let%expect_test "js externals syntax" =
+  prog {|external doc : string = "document" [@@js]|};
+  prog {|external now : unit -> int = "Date.now" [@@js]|};
+  prog {|external add : int -> int -> int = "add" [@@js]|};
+  print {|external log : string -> unit = "console.log" [@@js]|};
+  [%expect
+    {|
+    ((Attributed (External (name doc) (ty (Con string ())) (symbol document))
+      ((name js) (payload ()))))
+    ((Attributed
+      (External (name now) (ty (Arrow (Con unit ()) (Con int ())))
+       (symbol Date.now))
+      ((name js) (payload ()))))
+    ((Attributed
+      (External (name add)
+       (ty (Arrow (Con int ()) (Arrow (Con int ()) (Con int ())))) (symbol add))
+      ((name js) (payload ()))))
+    external log : string -> unit = "console.log" [@@js]
+    |}]
+;;
+
+let%expect_test "invalid js attributes" =
+  prog {|external f : int -> int = "f" [@@js "payload"]|};
+  prog {|let x = 1 [@js]|};
+  prog {|[@@@js] let x = 1|};
+  [%expect
+    {|
+    t.stag:1:36-45: `[@@js]` does not take a payload
+    t.stag:1:12-14: `[@js]`: `js` is an item's attribute, as in `external f : ... = "..." [@@js]`
+    t.stag:1:4-6: `[@@@js]`: `js` is an item's attribute, as in `external f : ... = "..." [@@js]`
+    |}]
+;;

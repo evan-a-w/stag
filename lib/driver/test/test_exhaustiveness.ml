@@ -238,7 +238,7 @@ let%expect_test "bad attributes" =
   [%expect
     {|
     t.stag:1:22-33: unknown warning `nonsense`: the warnings are `non-exhaustive`, `unused-arm`, and `all` names every one
-    t.stag:1:14-24: unknown attribute `[@frobnicate]`: the attributes are `[@nontail]` and `[@warning "spec"]`
+    t.stag:1:14-24: unknown attribute `[@frobnicate]`: the attributes are `[@nontail]`, `[@warning "spec"]`, `[@@export "sym"]`, `[@@js]`, and `[@@implicit.fallback]`
     t.stag:1:14-21: `[@warning]` takes a warning spec, as in `[@warning "-unused-arm"]`
     ok
     ok
