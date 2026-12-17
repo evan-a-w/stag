@@ -503,11 +503,14 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
        | Let ({ ident; args; body; in_; _ } as let_) ->
          let%bind value =
            match args with
-           | [] when not (let_.generalized && not (suspends ctx body)) ->
+           | []
+             when ident.wildcard
+                  || not (let_.generalized && not (suspends ctx body)) ->
              split b ctx ~kind:Value ~stable:false body
            | _ ->
              (* A function, [let rec f x = body in f], or a generalised value,
-                kept a [Let] for its instances. *)
+                kept a [Let] for its instances (a wildcard has none, and is
+                never referred to). *)
              let ty =
                match Typed.Ident.find_info ident with
                | Some info -> info.ty

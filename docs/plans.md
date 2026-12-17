@@ -2522,6 +2522,19 @@ from the scope that made it (`Scope.syntax_splice`): applications are made
 in `Module_scope`, which has no expression scope. Recording the splice in
 the application record when it is made would remove the table.
 
+## JavaScript backend: gaps
+
+- `Stag.Layout.size_of` of a type the JS program doesn't know statically (a
+  type variable of polymorphic code, eg. `size_of (type 'a ...)` in a
+  function over `ptr['a]`) is 8 (`Emit`'s `Type _` default and
+  `Layout_size_of`'s `$bytes`), where Treewalk substitutes the type passed at
+  run time and the compiled engines monomorphise. Code deciding by sizes so
+  runs otherwise on JS: sink's checkpoint limit by frame bytes makes its
+  sweeps' counts differ (`stag-build test -js`). The fix is to pass the
+  layouts polymorphic code needs at run time (as Treewalk's type
+  substitution does), or to specialise such code per instance; until then
+  the default should be an error rather than a guess.
+
 ## Open questions
 
 - `&` through constructor payloads (see section 1).
