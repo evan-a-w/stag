@@ -225,6 +225,8 @@ type t =
   ; cache : Cache.t
   ; layouts : Layout.t Or_error.t Shape.Table.t
   ; ids : int ref
+  ; declared_ids : int ref
+  ; shapes : Shape.t Int.Table.t
   }
 
 let create ?(ptr_name = default_ptr_name) resolver =
@@ -234,6 +236,8 @@ let create ?(ptr_name = default_ptr_name) resolver =
   ; cache = Cache.create ()
   ; layouts = Shape.Table.create ()
   ; ids = ref 0
+  ; declared_ids = ref 0
+  ; shapes = Int.Table.create ()
   }
 ;;
 
@@ -497,6 +501,8 @@ and declared t context ~name ~args =
               in
               Repr.Record fields
           in
+          incr t.declared_ids;
+          let repr = Repr.Declared { id = !(t.declared_ids); repr } in
           Cache.add
             t.cache
             ~name
@@ -630,7 +636,9 @@ and frame t context ~id ~args =
     let%bind.Result ty = expand_sealed t ~id ~args in
     shape t context ty
   | Literal literal ->
-    let%bind.Result decl, held = literal_held t ~ids:context.ids literal ~args in
+    let%bind.Result decl, held =
+      literal_held t ~ids:context.ids literal ~args
+    in
     let context =
       { context with bindings = Int.Map.empty; resolving = Int.Set.empty }
     in
@@ -724,7 +732,7 @@ let guard f =
 ;;
 
 let repr t ty = guard (fun () -> shape t (context t) ty)
-let shape t ty = Result.map (repr t ty) ~f:Repr.to_shape
+let shape t ty = Result.map (repr t ty) ~f:(Repr.to_shape t.shapes)
 
 module Frame_parts = struct
   type t =
