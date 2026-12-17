@@ -34,8 +34,14 @@ let g_err_buf = Unsafe.Raw_ptr.static_buf 512
 let mut g_inv_err = false
 
 let init (_ : unit) : unit =
-  g_space_overhead <- default_overhead;
-  g_min_words <- default_min_words;
+  (* With State.g_debug, no threshold: every allocation collects. *)
+  (match State.g_debug with
+   | true ->
+     g_space_overhead <- 0;
+     g_min_words <- 0
+   | false ->
+     g_space_overhead <- default_overhead;
+     g_min_words <- default_min_words);
   g_live_footprint_words <- 0;
   g_allocated_words <- 0;
   g_total_heap_words <- 0;
@@ -499,16 +505,11 @@ let should_collect (words : int) : bool =
   | true -> true
   | false -> Int.ugt g_allocated_words (Int.sub threshold words)
 
-let wants_collect (words : int) : bool =
-  match State.g_debug with
-  | true -> true
-  | false -> should_collect words
-
 let alloc (header : int) : Unsafe.Raw_ptr.t =
   State.require_init ();
   Heap.validate_alloc_header header;
   let fp = Heap.footprint_words header in
-  (match wants_collect fp with
+  (match should_collect fp with
    | true -> collect ()
    | false -> ());
   let block = Heap.alloc header in
@@ -520,7 +521,7 @@ let alloc_array (desc : Unsafe.Raw_ptr.t) (capacity : int) : Unsafe.Raw_ptr.t =
   State.require_init ();
   let words = Heap.array_alloc_size_words desc capacity in
   let fp = Heap.footprint_words_for_size words in
-  (match wants_collect fp with
+  (match should_collect fp with
    | true -> collect ()
    | false -> ());
   let block = Heap.alloc_array desc capacity in

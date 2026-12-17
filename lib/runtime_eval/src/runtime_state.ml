@@ -93,8 +93,8 @@ let destroy t =
     Rt.destroy t.rt)
 ;;
 
-let create ?(gc_config = Rt.Gc_config.default) () =
-  let rt = Rt.create ~gc_config () in
+let create ?gc_config () =
+  let rt = Rt.create ?gc_config () in
   let root_table = Root_table.create rt in
   let t =
     { rt

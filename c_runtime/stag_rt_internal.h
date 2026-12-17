@@ -209,10 +209,10 @@ typedef struct {
 } stag_capture_pool_t;
 
 /* Opt-in checks for testing, from the environment variable STAG_GC_DEBUG
- * (see lib/llvm/src/gc_debug.mli): collect at every allocation, and fill
- * freed heap blocks with junk so reads through a dangling pointer show. */
+ * (see lib/llvm/src/gc_debug.mli): a default GC configuration collecting at
+ * every allocation (an explicit one replaces it), and freed heap blocks
+ * filled with junk so reads through a dangling pointer show. */
 typedef struct {
-  bool collect_every_alloc;
   bool junk_freed;
 } stag_rt_debug_t;
 

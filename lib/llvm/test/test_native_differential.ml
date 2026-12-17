@@ -8,7 +8,10 @@ let jit_lib = "../../jit/runner/stag_jit_runner.so"
 let corpus_limits =
   { Limits.fuel = Some 100_000_000
   ; max_depth = Some 100_000
-  ; time_limit = Some (Time_ns.Span.of_int_sec 60)
+  ; time_limit =
+      (* Collecting at every allocation makes evaluation much slower. *)
+      Some
+        (Time_ns.Span.of_int_sec (if Llvm.Gc_debug.enabled () then 600 else 60))
   }
 ;;
 

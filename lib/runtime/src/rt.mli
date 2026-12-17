@@ -17,8 +17,6 @@ module Gc_config : sig
     ; min_words : int
     }
   [@@deriving sexp_of]
-
-  val default : t
 end
 
 module Gc_stats : sig
@@ -58,6 +56,9 @@ end
 
 type t
 
+(** Without [gc_config], the runtime's default: collecting at every allocation
+    when the environment variable [STAG_GC_DEBUG] is set (see
+    docs/perf-calls.md). *)
 val create : ?gc_config:Gc_config.t -> unit -> t
 
 (** Frees the C runtime and clears the OCaml handle table. Idempotent. *)

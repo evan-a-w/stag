@@ -1,8 +1,6 @@
 open! Import
 module Addr = Memory.Addr
 
-let manual = { Rt.Gc_config.space_overhead = 100; min_words = Int.max_value }
-
 let scanned ?rt ?(color = Header.Color.Unmarked) ?(scalar = 0) words =
   mixed_header ?rt ~size_words:words ~scalar_words:scalar color
 ;;

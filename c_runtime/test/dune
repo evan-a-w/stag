@@ -51,4 +51,4 @@
    test_rt_debug.exe)))
 
 (cram
- (deps test_rt.exe test_rt_debug.exe))
+ (deps test_rt.exe test_rt_debug.exe (env_var STAG_GC_DEBUG)))

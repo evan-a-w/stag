@@ -489,7 +489,7 @@ static bool should_collect(const stag_gc_state_t *gc, uint64_t words) {
 
 static void *gc_alloc_trusted(stag_rt_t *rt, uint64_t header) {
   uint64_t footprint = stag_heap_footprint_words_rt(rt, header);
-  if (rt->debug.collect_every_alloc || should_collect(&rt->gc, footprint)) {
+  if (should_collect(&rt->gc, footprint)) {
     stag_rt_gc_collect(rt);
   }
   void *block = stag_heap_alloc_trusted_rt(rt, header);
@@ -516,7 +516,7 @@ void *stag_rt_gc_alloc_array(stag_rt_t *rt,
   uint64_t words = stag_array_alloc_size_words(desc, capacity,
                                                "stag_rt_gc_alloc_array");
   uint64_t footprint = stag_heap_footprint_words_for_size_rt(rt, words);
-  if (rt->debug.collect_every_alloc || should_collect(&rt->gc, footprint)) {
+  if (should_collect(&rt->gc, footprint)) {
     stag_rt_gc_collect(rt);
   }
   void *block = stag_heap_alloc_array_rt(rt, desc, capacity);

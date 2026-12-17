@@ -608,7 +608,8 @@ void stag_code_erase(void *code_handle,
                      uint64_t root_ty_id);
 void stag_quote_register_seals(const void *entries, uint64_t count);
 /* Serializes the typed AST of [code_handle] into a Stag string stored in
-   [*dst_ast_bytes_p] (for [stag_jit_run]), and returns a block of
+   [*dst_ast_bytes_p] (for [stag_jit_run]; it must be a GC root, as the
+   result is allocated after), and returns a block of
    [count][type id of each], then the boxed value of each captured local. */
 void *stag_code_erase_run(void *code_handle,
                           const char *loc,

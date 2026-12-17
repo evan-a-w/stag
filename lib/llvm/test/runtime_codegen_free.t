@@ -638,17 +638,24 @@ churning distinct run-local polymorphic captures stays bounded:
   $ stag compile -runtime-codegen -runtime stag poly_run_local.stag -o poly_run_local_stag_rt
   $ STAG_JIT_DEBUG=1 ./poly_run_local_stag_rt 2> poly_run_local_stag_rt.log
   30 42
+
+How many are unloaded, and when, depends on when collections happen, so the
+counts are checked against bounds: without unloading, all 62 would be loaded
+at the end.
+
   $ for log in poly_run_local.log poly_run_local_stag_rt.log; do
   >   grep -c 'compiling' $log
-  >   grep -c 'unloading' $log
-  >   sed -n 's/.*(\([0-9]*\) loaded)$/\1/p' $log | sort -n | tail -1
+  >   unloaded=$(grep -c 'unloading' $log)
+  >   max_loaded=$(sed -n 's/.*(\([0-9]*\) loaded)$/\1/p' $log | sort -n | tail -1)
+  >   echo "most unloaded: $([ $unloaded -ge 31 ] && echo yes || echo no)"
+  >   echo "at most half loaded at once: $([ $max_loaded -le 31 ] && echo yes || echo no)"
   >   sed -n 's/.*(\([0-9]*\) items emitted).*/\1/p' $log | sort -n | tail -1
   > done
   62
-  43
-  21
+  most unloaded: yes
+  at most half loaded at once: yes
   4
   62
-  43
-  21
+  most unloaded: yes
+  at most half loaded at once: yes
   4

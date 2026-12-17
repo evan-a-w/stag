@@ -158,12 +158,7 @@ let alloc_cells rt ~n =
 ;;
 
 let%expect_test "no OCaml allocation in Rt.gc_alloc fast path" =
-  let rt =
-    Rt.create
-      ~gc_config:
-        { Rt.Gc_config.space_overhead = 100; min_words = Int.max_value }
-      ()
-  in
+  let rt = Rt.create ~gc_config:manual () in
   let root = Rt.shadow_push rt ~slots:1 in
   store_addr root (Addr.null ());
   for _ = 1 to 2_000 do

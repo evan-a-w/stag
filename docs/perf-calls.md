@@ -118,21 +118,33 @@ runtime is called only when crossing a chunk boundary.
 
 Setting the environment variable `STAG_GC_DEBUG` (`Llvm.Gc_debug`) turns on
 checks of what the GC and compiled code assume of each other, for testing:
-compiling with it fills the frame words the GC doesn't trace with junk when
-a frame is allocated (so reading a scalar before writing it changes the
-output), and running with it makes both runtimes collect at every allocation
-and fill freed heap blocks with junk (so a missing root or a dangling pointer
-changes the output). The shadow stack's own tests
-(`lib/llvm/test/test_shadow_chunks.ml`) run with it always.
 
-Run over `c_runtime/test`, `stag_runtime/test` and `lib/llvm/test`, it changes
-no program's output except one test reading padding through
-`Unsafe.transmute` (undefined: the test relied on frames being zeroed, and
-was fixed) and `runtime_codegen_free.t`'s counts of JIT'd modules unloaded
-and loaded at once, which depend on when collections happen. `lib/runtime/test` drives `Rt` by hand and
-keeps addresses in OCaml variables across allocations before rooting them, so
-collecting at every allocation frees them: those diffs are the tests', not
-the runtime's.
+- Compiling with it fills the frame words the GC doesn't trace with junk
+  when a frame is allocated, so reading a scalar before writing it changes
+  the output.
+- Running with it makes both runtimes' default GC configuration collect at
+  every allocation (no threshold: `space_overhead = min_words = 0`), so a
+  pointer not rooted across an allocation is freed, and fills freed heap
+  blocks with junk, so reading through it changes the output. A GC
+  configuration set explicitly (`Rt.create ~gc_config`,
+  `stag_rt_set_gc_config`) replaces the default: tests of what a collection
+  does at a given point ask for collections only when they collect
+  (`manual` in `lib/runtime/test/import.ml`, `manual_gc` in
+  `c_runtime/test/test_rt.c`), and may then leave garbage unrooted.
+
+`scripts/runtest-gc-debug.sh` runs `c_runtime/test`, `lib/runtime/test`,
+`stag_runtime/test` and `lib/llvm/test` with it; they pass with it as without
+(the tests depend on the variable, so dune reruns them when it changes). The
+shadow stack's own tests (`lib/llvm/test/test_shadow_chunks.ml`) run with it
+always.
+
+What it found when first run: a test reading padding through
+`Unsafe.transmute` (undefined; it relied on frames being zeroed), tests of
+`Rt` and `libstag_rt.a` keeping addresses unrooted across allocations, or
+passing a C local as `stag_code_erase_run`'s `dst_ast_bytes_p` (which must be
+a root, as compiled code's is), and counts of JIT'd modules unloaded that
+depend on when collections happen (now checked against bounds). None was in
+the runtimes or the compiler.
 
 ## Results
 

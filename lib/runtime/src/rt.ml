@@ -11,8 +11,6 @@ module Gc_config = struct
     ; min_words : int
     }
   [@@deriving sexp_of]
-
-  let default = { space_overhead = 120; min_words = 32768 }
 end
 
 module Gc_stats = struct
@@ -431,7 +429,7 @@ let set_gc_config t ({ space_overhead; min_words } : Gc_config.t) =
   set_gc_config_raw t.raw space_overhead min_words
 ;;
 
-let create ?(gc_config = Gc_config.default) () =
+let create ?gc_config () =
   let raw = create_raw () in
   let t =
     { raw
@@ -440,7 +438,7 @@ let create ?(gc_config = Gc_config.default) () =
     ; destroyed = false
     }
   in
-  set_gc_config t gc_config;
+  Option.iter gc_config ~f:(set_gc_config t);
   t
 ;;
 

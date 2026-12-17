@@ -41,10 +41,7 @@ module Code = struct
   ;;
 end
 
-let create_rt ?(config = Rt.Gc_config.default) () =
-  Rt.create ~gc_config:config ()
-;;
-
+let create_rt ?config () = Rt.create ?gc_config:config ()
 let word block = Int64_u.to_int (Memory.load_64 block)
 let store_word block n = Memory.store_64 block (Int64_u.of_int n)
 
@@ -91,13 +88,16 @@ let scanned rt = Rt.gc_alloc rt (Header.ptr_only ~size_words:1 Unmarked)
 
 let%expect_test "handle reachability and slot reuse" =
   let rt = create_rt () in
-  let root = Rt.shadow_push rt ~slots:1 in
+  let root = Rt.shadow_push rt ~slots:2 in
   let parent = scanned rt in
   Memory.store_addr root parent;
   let kept = Rt.alloc_handle rt name_kind "kept" in
-  let dead = Rt.alloc_handle rt name_kind "dead" in
-  let old_id = word dead in
   Memory.store_addr parent kept;
+  let dead = Rt.alloc_handle rt name_kind "dead" in
+  (* Rooted until there are no more allocations before the collection. *)
+  Memory.store_addr (Addr.add root 8) dead;
+  let old_id = word dead in
+  Memory.store_addr (Addr.add root 8) (Addr.null ());
   let collect () =
     let stats = Rt.gc_collect rt in
     Rt.check_invariants rt |> ok_exn;
@@ -232,11 +232,17 @@ let%expect_test "many refs, in a large block" =
   let rt = create_rt () in
   let root = Rt.shadow_push rt ~slots:1 in
   (* 1200 refs -> size_words = 1201 > 1024: genuine large Handle block. *)
-  let refs = Array.create ~len:1200 (Addr.null ()) in
-  for i = 0 to Array.length refs - 1 do
-    refs.(i) <- scanned rt
+  let n = 1200 in
+  let ref_roots = Rt.shadow_push rt ~slots:n in
+  for i = 0 to n - 1 do
+    Memory.store_addr (Addr.add ref_roots (i * 8)) (scanned rt)
+  done;
+  let refs = Array.create ~len:n (Addr.null ()) in
+  for i = 0 to n - 1 do
+    refs.(i) <- Memory.load_addr (Addr.add ref_roots (i * 8))
   done;
   let handle = Rt.alloc_handle rt captures_kind refs in
+  Rt.shadow_pop_frame rt;
   Memory.store_addr root handle;
   let stats = Rt.gc_collect rt in
   Rt.check_invariants rt |> ok_exn;
@@ -300,8 +306,10 @@ let%expect_test "a handle named only by another's payload lives as long as it" =
    bare address then finds the other's payload, but a [Handle_ref.t] nothing. *)
 let%expect_test "a stale handle reference" =
   let rt = create_rt () in
-  let root = Rt.shadow_push rt ~slots:1 in
+  let root = Rt.shadow_push rt ~slots:2 in
   let callee = Rt.alloc_handle rt Code.kind { name = "callee"; calls = [] } in
+  (* Rooted until there are no more allocations before the collection. *)
+  Memory.store_addr (Addr.add root 8) callee;
   let callee_ref = Rt.handle_ref rt callee in
   let caller =
     Rt.alloc_handle
@@ -310,6 +318,7 @@ let%expect_test "a stale handle reference" =
       { name = "caller"; calls = [ callee_ref ] }
   in
   Memory.store_addr root caller;
+  Memory.store_addr (Addr.add root 8) (Addr.null ());
   let stats = Rt.gc_collect rt in
   report rt;
   let other = Rt.alloc_handle rt Code.kind { name = "other"; calls = [] } in
@@ -364,7 +373,9 @@ let%expect_test "get_handle_checked of a handle with a corrupt ID" =
 
 let%expect_test "handle_ref of anything but a handle raises" =
   let rt = create_rt () in
+  let root = Rt.shadow_push rt ~slots:1 in
   let block = scanned rt in
+  Memory.store_addr root block;
   let handle = Rt.alloc_handle rt name_kind "handle" in
   let raises addr =
     Expect_test_helpers_core.require_does_raise (fun () ->
@@ -374,6 +385,7 @@ let%expect_test "handle_ref of anything but a handle raises" =
   raises (Addr.add handle 8);
   raises (Addr.null ());
   print_s [%sexp (Rt.handle_ref rt handle : Rt.Handle_ref.t)];
+  Rt.shadow_pop_frame rt;
   Rt.destroy rt;
   [%expect
     {|
@@ -415,7 +427,9 @@ let%expect_test "check_invariants reports refs a handle lacks" =
   let root = Rt.shadow_push rt ~slots:4 in
   let slot i = Addr.add root (i * 8) in
   let first = scanned rt in
+  Memory.store_addr (slot 2) first;
   let second = scanned rt in
+  Memory.store_addr (slot 3) second;
   let payload = [| first; second |] in
   let handle = Rt.alloc_handle rt captures_kind payload in
   Memory.store_addr (slot 0) handle;
@@ -455,8 +469,8 @@ let%expect_test "metadata consistency" =
   let rt = create_rt () in
   let root = Rt.shadow_push rt ~slots:2 in
   let first = Rt.alloc_handle rt name_kind "first" in
-  let second = Rt.alloc_handle rt name_kind "second" in
   Memory.store_addr root first;
+  let second = Rt.alloc_handle rt name_kind "second" in
   Memory.store_addr (Addr.add root 8) second;
   report rt;
   (* [first] claims [second]'s ID. *)
@@ -498,10 +512,13 @@ let%expect_test "a corrupt ID does not remove another block's metadata, but \
                  leaks its own"
   =
   let rt = create_rt () in
-  let root = Rt.shadow_push rt ~slots:1 in
+  let root = Rt.shadow_push rt ~slots:2 in
   let doomed = Rt.alloc_handle rt name_kind "doomed" in
+  (* Rooted until there are no more allocations before the collection. *)
+  Memory.store_addr (Addr.add root 8) doomed;
   let kept = Rt.alloc_handle rt name_kind "kept" in
   Memory.store_addr root kept;
+  Memory.store_addr (Addr.add root 8) (Addr.null ());
   (* [doomed] claims [kept]'s ID, and is swept. Its own entry, under the ID it
      had, is never removed. *)
   store_word doomed (word kept);
@@ -588,9 +605,13 @@ let%expect_test "alloc_handle rejects refs that collect the referenced block" =
   let root = Rt.shadow_push rt ~slots:1 in
   Memory.store_addr root sibling;
   let x = scanned rt in
+  let collected = ref false in
   let kind =
     Handle_kind.create ~name:"collecting" Unit.sexp_of_t ~refs:(fun () ->
-      if Rt.gc_collections rt = 0 then ignore (Rt.gc_collect rt : Rt.Gc_stats.t);
+      if not !collected
+      then (
+        collected := true;
+        ignore (Rt.gc_collect rt : Rt.Gc_stats.t));
       [| x |])
   in
   Expect_test_helpers_core.require_does_raise (fun () ->

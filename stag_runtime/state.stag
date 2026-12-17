@@ -4,8 +4,8 @@
 let mut g_initialized = false
 
 (* Opt-in checks for testing, from the environment variable STAG_GC_DEBUG, as
-   in the C runtime: collect at every allocation, and fill freed heap blocks
-   with junk_byte. *)
+   in the C runtime: a default GC configuration collecting at every
+   allocation, and freed heap blocks filled with junk_byte. *)
 let mut g_debug = false
 let junk_byte = 165 (* 0xA5 *)
 let mut g_argc = 0

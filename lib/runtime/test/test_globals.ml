@@ -40,8 +40,6 @@ let check_invariants_sexp rt =
     [%sexp Error (normalize_addrs (Error.to_string_hum err) : string)]
 ;;
 
-let manual = { Rt.Gc_config.space_overhead = 100; min_words = Int.max_value }
-
 let%expect_test "registered global roots keep heap blocks alive until \
                  unregistered"
   =

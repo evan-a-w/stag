@@ -10,7 +10,6 @@ let scanned_rt rt ~size ~scalars =
 ;;
 
 let word block i = Addr.add block (i * 8)
-let manual = { Rt.Gc_config.space_overhead = 100; min_words = Int.max_value }
 
 let normalize_addrs s =
   let len = String.length s in
