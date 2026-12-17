@@ -19,6 +19,7 @@
   module_type_self_reference
   build_limits
   build_runtime_codegen
+  build_compiled_only
   runtime_codegen_modes
   interfaces
   interfaces_build

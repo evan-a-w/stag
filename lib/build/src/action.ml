@@ -378,6 +378,16 @@ let test_target project ~mode ~limits ~check (target : Project.Target.t) =
     |> Result.combine_errors_unit
     |> Result.iter_error ~f:(report project);
     false
+  | Some (_ : Driver.t)
+    when target.stanza.compiled_only
+         &&
+         match (mode : Test_and_correct.Mode.t) with
+         | Interpreted | Differential _ -> true
+         | Compiled _ -> false ->
+    printf
+      "%s: tests skipped: (compiled_only) runs them with -compiled only\n"
+      (Project.Target.name target);
+    true
   | Some driver ->
     Interpreter.set_output (Driver.interpreter driver) print_string;
     let outcome =

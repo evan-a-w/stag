@@ -99,6 +99,11 @@ The field `(runtime_codegen)` lets the target's compiled binary (`test
 -compiled`, `bench -compiled`) run code with `Stag.Code.run`, as
 `stag compile -runtime-codegen` does (see above).
 
+The field `(compiled_only)` runs the target's tests only compiled: `test`
+(and `test -differential`) typechecks the target but skips running its tests,
+saying so, and `test -compiled` runs them. It suits tests too slow to
+interpret.
+
 ```
 stag-build build [-explain]  # typecheck every stanza
 stag-build exec NAME         # typecheck and evaluate an executable

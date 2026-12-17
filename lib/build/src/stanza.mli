@@ -26,6 +26,9 @@ type t =
   ; runtime_codegen : bool
   (** [(runtime_codegen)]: whether its compiled tests and benches may
       [Stag.Code.run] code, compiling it at run time. *)
+  ; compiled_only : bool
+  (** [(compiled_only)]: its tests run only compiled ([test -compiled]): [test]
+      and [test -differential] check it but skip running them. *)
   ; loc : Loc.t
   }
 [@@deriving sexp_of]
