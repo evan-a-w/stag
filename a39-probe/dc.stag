@@ -1,0 +1,14 @@
+module Resource = struct
+  type t = { id : int }
+  implicit module Copy : Copy with type t = t = struct
+    type nonrec t = t
+    let free (_ : t @ local) = ()
+    let copy (x : t) = x
+  end
+  let make id = { id = id }
+end
+let main =
+  let r = Resource.make 1 in
+  let r2 = copy r in
+  free r;
+  print_int r2.id

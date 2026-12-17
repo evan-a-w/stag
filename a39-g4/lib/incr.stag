@@ -1,0 +1,5 @@
+module Reader = Graph.Reader
+type req = Graph.req
+let get (r : Reader.t) = r.n
+let node {C : Copy with type t = (Reader.t =[req]=> 'a)['k]} (body : C.t) : 'a =
+  Runners.run {C} body

@@ -1,0 +1,6 @@
+module Reader : sig
+  type t
+end
+type req
+val get : Reader.t -> int
+val node : {C : Copy with type t = (Reader.t =[req]=> 'a)['k]} -> C.t -> 'a

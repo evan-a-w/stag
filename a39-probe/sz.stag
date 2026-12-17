@@ -1,0 +1,13 @@
+type r = { a : int; b : int * bool }
+type v = A | B of int * int
+let size_behind (_ : ptr['a] @ local) : int = Stag.Layout.size_of (type 'a : Stag.Type.t['a])
+let gen (x : 'a) : int =
+  let mut y = x in
+  size_behind &y [@nontail]
+let main =
+  print_endline (Int.to_string (Stag.Layout.size_of (type int : Stag.Type.t[int])));
+  print_endline (Int.to_string (Stag.Layout.size_of (type r : Stag.Type.t[r])));
+  print_endline (Int.to_string (Stag.Layout.size_of (type v : Stag.Type.t[v])));
+  let mut z = { a = 1; b = (2, true) } in
+  print_endline (Int.to_string (size_behind &z));
+  print_endline (Int.to_string (gen (1, 2)))

@@ -1,0 +1,4 @@
+module Reader = struct
+  type t = { n : int }
+end
+type req = int

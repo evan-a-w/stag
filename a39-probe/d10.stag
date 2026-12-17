@@ -1,0 +1,16 @@
+module Resource = struct
+  type t = { id : int }
+  implicit module Copy : Copy with type t = t = struct
+    type nonrec t = t
+    let free (x : t @ local) : unit = print_int x.id
+    let copy (x : t) : t = { id = Int.add x.id 1 }
+  end
+  let make id = { id = id }
+end
+type wrap['a] = W of 'a
+implicit module Copy_wrap {A : Copy} : Copy with type t = wrap[A.t] = struct
+  type t = wrap[A.t]
+  let free (x : t @ local) : unit = match x with | W a -> free a
+  let copy (x : t) : t = match x with | W a -> W (A.copy a)
+end
+let main = free (W (Resource.make 1)); print_endline ""

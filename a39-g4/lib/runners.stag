@@ -1,0 +1,9 @@
+let run {C : Copy with type t = (Graph.Reader.t =[Graph.req]=> 'a)['k]} (body : C.t) : 'a =
+  let mut co = C.copy body in
+  let r : Graph.Reader.t = { Graph.Reader.n = 1 } in
+  let go (_ : unit) =
+    match resume &co r with
+    | Yield _ -> go ()
+    | Return v -> v
+  in
+  go ()

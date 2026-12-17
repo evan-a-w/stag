@@ -1,0 +1,4 @@
+module I = G4.Incr
+let main =
+  let v = I.node (fun (r : I.Reader.t) => Int.add (I.get r) 2) in
+  print_endline (Int.to_string v)
