@@ -51,12 +51,18 @@ let%expect_test "the prelude's signature" =
       val equal : t @ local -> @(local) t @ local -> bool
       val compare : t @ local -> @(local) t @ local -> int
     end
+    module type Hash = sig
+      type t
+      val equal : t @ local -> @(local) t @ local -> bool
+      val hash : t @ local -> int
+    end
     module type Show = sig
       type t
       val show : t @ local -> string
     end
     val equal : {E : Eq} -> E.t @ local -> E.t @ local -> bool
     val compare : {O : Ord} -> O.t @ local -> O.t @ local -> int
+    val hash : {H : Hash} -> H.t @ local -> int
     val show : {S : Show} -> S.t @ local -> string
     exception Division_by_zero
     exception Invalid_argument of string
@@ -228,6 +234,17 @@ let%expect_test "the prelude's signature" =
     implicit module Int_show : Show with type t = int
     implicit module String_ord : Ord with type t = string
     implicit module String_show : Show with type t = string
+    val hash_combine : int -> int -> int
+    implicit module Unit_eq : Eq with type t = unit
+    implicit module Unit_hash : Hash with type t = unit
+    implicit module Int_eq : Eq with type t = int
+    implicit module Int_hash : Hash with type t = int
+    implicit module Bool_eq : Eq with type t = bool
+    implicit module Bool_hash : Hash with type t = bool
+    implicit module Char_eq : Eq with type t = char
+    implicit module Char_hash : Hash with type t = char
+    implicit module String_eq : Eq with type t = string
+    implicit module String_hash : Hash with type t = string
     implicit module Option_free {E : Free} : Free with type t = option[E.t]
     implicit module Option_copy {E : Copy} : Copy with type t = option[E.t]
     implicit module Option_eq {E : Eq} : Eq with type t = option[E.t]
@@ -248,6 +265,11 @@ let%expect_test "the prelude's signature" =
     implicit module Pair_show {A : Show} {B : Show} : Show with type t = A.t * B.t
     implicit module Triple_eq {A : Eq} {B : Eq} {C : Eq} : Eq with type t = A.t * B.t * C.t
     implicit module Triple_ord {A : Ord} {B : Ord} {C : Ord} : Ord with type t = A.t * B.t * C.t
+    implicit module Pair_hash {A : Hash} {B : Hash} : Hash with type t = A.t * B.t
+    implicit module Triple_hash {A : Hash} {B : Hash} {C : Hash} : Hash with type t = A.t * B.t * C.t
+    implicit module Option_hash {E : Hash} : Hash with type t = option[E.t]
+    implicit module Result_hash {A : Hash} {E : Hash} : Hash with type t = result[A.t, E.t]
+    implicit module List_hash {E : Hash} : Hash with type t = list[E.t]
     implicit module Triple_show {A : Show} {B : Show} {C : Show} : Show with type t = A.t * B.t * C.t
     module Stag : sig
       val map : ('a -> 'b) -> list['a] -> list['b]
@@ -446,6 +468,22 @@ let%expect_test "the prelude's signature" =
       end
     end
     module Core : sig
+      module Bitset : sig
+        type t
+        val create : int -> t
+        val length : t -> int
+        val copy : t -> t
+        val mem : t -> int -> bool
+        val add : t -> int -> unit
+        val remove : t -> int -> unit
+        val union : t -> t -> t
+        val inter : t -> t -> t
+        val diff : t -> t -> t
+        val cardinal : t -> int
+        val to_list : t -> list[int]
+        implicit module Free : Free with type t = t
+        implicit module Copy : Copy with type t = t
+      end
       module Bool : sig
         val not : bool -> bool
         val equal : bool -> bool -> bool
@@ -453,6 +491,37 @@ let%expect_test "the prelude's signature" =
         val to_string : bool -> string
         val of_string : string -> option[bool]
         val of_string_exn : string -> bool
+      end
+      module Bytes : sig
+        type t
+        val length : t -> int
+        val get : t -> int -> char
+        val set : t -> int -> char -> unit
+        val make : int -> char -> t
+        val create : int -> t
+        val init : int -> (int -> char) -> t
+        val of_string : string -> t
+        val to_string : t -> string
+        val copy : t -> t
+        val sub : t -> int -> int -> t
+        val fill : t -> int -> int -> char -> unit
+        val blit : t -> int -> t -> int -> int -> unit
+        implicit module Free : Free with type t = t
+        implicit module Copy : Copy with type t = t
+      end
+      module Buffer : sig
+        type t
+        val create : unit -> t
+        val length : t -> int
+        val contents : t -> string
+        val clear : t -> unit
+        val add_string : t -> string -> unit
+        val add_char : t -> char -> unit
+        val add_substring : t -> string -> int -> int -> unit
+        val add_bytes : t -> Bytes.t -> unit
+        val add_buffer : t -> t -> unit
+        implicit module Free : Free with type t = t
+        implicit module Copy : Copy with type t = t
       end
       module Char : sig
         val equal : char -> char -> bool
@@ -480,8 +549,119 @@ let%expect_test "the prelude's signature" =
         end
         val derive : Instance.t -> Stag.Type.t['a] -> list[Stag.Toplevel.t] with 'a : unsized
       end
+      module Deque : sig
+        type t['a]
+        val create : unit -> t['a]
+        val length : t['a] -> int with 'a : unsized
+        val is_empty : t['a] -> bool with 'a : unsized
+        val push_back : t['a] -> 'a -> unit
+        val push_front : t['a] -> 'a -> unit
+        val peek_front : t['a] -> option['a]
+        val peek_back : t['a] -> option['a]
+        val pop_front : t['a] -> option['a]
+        val pop_back : t['a] -> option['a]
+        val clear : t['a] -> unit
+        val get : t['a] -> int -> 'a
+        val iter : ('a -> 'b) -> t['a] -> unit
+        val to_list : t['a] -> list['a]
+        val of_list : list['a] -> t['a]
+        implicit module Free {E : Free} : Free with type t = t[E.t]
+        implicit module Copy {E : Copy} : Copy with type t = t[E.t]
+      end
+      module Doubly_linked : sig
+        type t['a]
+        type handle['a]
+        val create : unit -> t['a] with 'a : unsized
+        val length : t['a] -> int with 'a : unsized
+        val is_empty : t['a] -> bool with 'a : unsized
+        val first : t['a] -> option[handle['a]] with 'a : unsized
+        val last : t['a] -> option[handle['a]] with 'a : unsized
+        val is_linked : handle['a] -> bool
+        val value : handle['a] -> 'a
+        val prev : handle['a] -> option[handle['a]]
+        val next : handle['a] -> option[handle['a]]
+        val push_front : t['a] -> 'a -> handle['a]
+        val push_back : t['a] -> 'a -> handle['a]
+        val insert_before : handle['a] -> 'a -> handle['a]
+        val insert_after : handle['a] -> 'a -> handle['a]
+        val remove : handle['a] -> option['a]
+        val pop_front : t['a] -> option['a]
+        val pop_back : t['a] -> option['a]
+        val clear : t['a] -> unit
+        val to_list : t['a] -> list['a]
+        val iter : ('a -> 'b) -> t['a] -> unit
+        implicit module Free {E : Free} : Free with type t = t[E.t]
+        implicit module Copy {E : Copy} : Copy with type t = t[E.t]
+      end
       module Free : sig
         val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+      end
+      module Graph : sig
+        type t['a]
+        val create : {H : Hash} -> unit -> t[H.t]
+        val length : t['a] -> int
+        val mem : t['a] -> 'a -> bool
+        val vertices : t['a] -> list['a]
+        val add_vertex : t['a] -> 'a -> unit
+        val add_edge : t['a] -> 'a -> 'a -> unit
+        val successors : t['a] -> 'a -> list['a]
+        val dfs : t['a] -> 'a -> list['a]
+        val bfs : t['a] -> 'a -> list['a]
+        val topological_sort : t['a] -> option[list['a]]
+        val strongly_connected_components : t['a] -> list[list['a]]
+      end
+      module Hashtbl : sig
+        type t['a, 'b]
+        val create : {H : Hash} -> int -> t[H.t, 'a] with 'a : unsized
+        val length : t['a, 'b] -> int with 'b : unsized
+        val is_empty : t['a, 'b] -> bool with 'b : unsized
+        val find : t['a, 'b] -> 'a -> option['b]
+        val find_exn : t['a, 'b] -> 'a -> 'b
+        val mem : t['a, 'b] -> 'a -> bool
+        val set : t['a, 'b] -> 'a -> 'b -> unit
+        val add : t['a, 'b] -> 'a -> 'b -> bool
+        val remove : t['a, 'b] -> 'a -> unit
+        val clear : t['a, 'b] -> unit with 'b : unsized
+        val find_or_add : t['a, 'b] -> 'a -> (unit -> 'b) -> 'b
+        val change : t['a, 'b] -> 'a -> (option['b] -> option['b]) -> unit
+        val update : t['a, 'b] -> 'a -> (option['b] -> 'b) -> unit
+        val iter : ('a -> 'b -> 'c) -> t['a, 'b] -> unit
+        val fold : ('a -> 'b -> 'c -> 'c) -> t['a, 'b] -> 'c -> 'c
+        val to_list : t['a, 'b] -> list['a * 'b]
+        val keys : t['a, 'b] -> list['a]
+        val values : t['a, 'b] -> list['b]
+        val of_list : {H : Hash} -> list[H.t * 'a] -> t[H.t, 'a]
+        implicit module Free {K : Free} {V : Free} : Free with type t = t[K.t, V.t]
+        implicit module Copy {K : Copy} {V : Copy} : Copy with type t = t[K.t, V.t]
+      end
+      module Hash_set : sig
+        type t['a] = Hashtbl.t['a, unit]
+        val create : {H : Hash} -> int -> t[H.t]
+        val length : t['a] -> int
+        val is_empty : t['a] -> bool
+        val mem : t['a] -> 'a -> bool
+        val add : t['a] -> 'a -> bool
+        val remove : t['a] -> 'a -> unit
+        val clear : t['a] -> unit
+        val iter : ('a -> 'b) -> t['a] -> unit
+        val fold : ('a -> 'b -> 'b) -> t['a] -> 'b -> 'b
+        val to_list : t['a] -> list['a]
+        val of_list : {H : Hash} -> list[H.t] -> t[H.t]
+      end
+      module Heap : sig
+        type t['a]
+        val create_with : ('a @ local -> ('a @ local -> int) @ local external) -> t['a]
+        val create : {E : Ord} -> unit -> t[E.t]
+        val length : t['a] -> int
+        val is_empty : t['a] -> bool
+        val clear : t['a] -> unit
+        val peek : t['a] -> option['a]
+        val push : t['a] -> 'a -> unit
+        val pop : t['a] -> option['a]
+        val of_list_with : ('a @ local -> ('a @ local -> int) @ local external) -> list['a] -> t['a]
+        val of_list : {E : Ord} -> list[E.t] -> t[E.t]
+        implicit module Free {E : Free} : Free with type t = t[E.t]
+        implicit module Copy {E : Copy} : Copy with type t = t[E.t]
       end
       module Int : sig
         val add : int -> int -> int
@@ -514,6 +694,15 @@ let%expect_test "the prelude's signature" =
         val to_string : int -> string
         val of_string : string -> option[int]
         val of_string_exn : string -> int
+      end
+      module Intern : sig
+        type t['a]
+        val create : {H : Hash} -> unit -> t[H.t]
+        val length : t['a] -> int
+        val find : t['a] -> 'a -> option[int]
+        val get : t['a] -> int -> 'a
+        val intern : t['a] -> 'a -> int
+        val canonicalise : t['a] -> 'a -> 'a
       end
       module List : sig
         val is_empty : list['a] -> bool
@@ -605,6 +794,27 @@ let%expect_test "the prelude's signature" =
         implicit module Free {K : Free} {V : Free} : Free with type t = t[K.t, V.t, gc]
         implicit module Copy {K : Copy} {V : Copy} : Copy with type t = t[K.t, V.t, gc]
       end
+      module Memo : sig
+        val create : {H : Hash} -> (H.t -> 'a) -> H.t -> 'a
+        val recursive : {H : Hash} -> ((H.t -> 'a) -> H.t -> 'a) -> H.t -> 'a
+      end
+      module Nonempty_list : sig
+        type t['a]
+        val create : 'a -> list['a] -> t['a]
+        val singleton : 'a -> t['a]
+        val head : t['a] -> 'a
+        val tail : t['a] -> list['a]
+        val to_list : t['a] -> list['a]
+        val cons : 'a -> t['a] -> t['a]
+        val of_list : list['a] -> option[t['a]]
+        val length : t['a] -> int
+        val map : ('a -> 'b) -> t['a] -> t['b]
+        val iter : ('a -> unit) -> t['a] -> unit
+        val fold_left : ('a -> 'b -> 'a) -> 'a -> t['b] -> 'a
+        val reduce : ('a -> 'a -> 'a) -> t['a] -> 'a
+        val last : t['a] -> 'a
+        val append : t['a] -> t['a] -> t['a]
+      end
       module Option : sig
         val some : 'a -> option['a]
         val is_some : option['a] -> bool
@@ -625,6 +835,56 @@ let%expect_test "the prelude's signature" =
         val to_list : option['a] -> list['a]
         val equal : ('a -> 'b -> bool) -> option['a] -> option['b] -> bool
       end
+      module Ordered_map : sig
+        type t['a, 'b]
+        val empty_with : ('a @ local -> ('a @ local -> int) @ local external) -> t['a, 'b] with 'b : unsized
+        val empty : {K : Ord} -> unit -> t[K.t, 'a] with 'a : unsized
+        val empty_like : t['a, 'b] -> t['a, 'b]
+        val is_empty : t['a, 'b] -> bool with 'b : unsized
+        val cardinal : t['a, 'b] -> int
+        val min_binding : t['a, 'b] -> option['a * 'b]
+        val max_binding : t['a, 'b] -> option['a * 'b]
+        val mem : t['a, 'b] -> 'a -> bool
+        val find : t['a, 'b] -> 'a -> option['b]
+        val add : t['a, 'b] -> 'a -> 'b -> t['a, 'b]
+        val remove : t['a, 'b] -> 'a -> t['a, 'b]
+        val update : t['a, 'b] -> 'a -> (option['b] -> option['b]) -> t['a, 'b]
+        val iter : ('a -> 'b -> 'c) -> t['a, 'b] -> unit
+        val fold : ('a -> 'b -> 'c -> 'c) -> t['a, 'b] -> 'c -> 'c
+        val to_list : t['a, 'b] -> list['a * 'b]
+        val map : ('a -> 'b -> 'c) -> t['a, 'b] -> t['a, 'c]
+        val filter : ('a -> 'b -> bool) -> t['a, 'b] -> t['a, 'b]
+        val of_list : {K : Ord} -> list[K.t * 'a] -> t[K.t, 'a]
+        val union : ('a -> 'b -> 'b -> option['b]) -> t['a, 'b] -> t['a, 'b] -> t['a, 'b]
+        implicit module Free {K : Free} {V : Free} : Free with type t = t[K.t, V.t]
+        implicit module Copy {K : Copy} {V : Copy} : Copy with type t = t[K.t, V.t]
+      end
+      module Multimap : sig
+        type t['a, 'b]
+        val empty : {K : Ord} -> unit -> t[K.t, 'a]
+        val is_empty : t['a, 'b] -> bool with 'b : unsized
+        val mem : t['a, 'b] -> 'a -> bool
+        val remove : t['a, 'b] -> 'a -> t['a, 'b]
+        val find : t['a, 'b] -> 'a -> list['b] with 'b : unsized
+        val add : t['a, 'b] -> 'a -> 'b -> t['a, 'b]
+        val iter : ('a -> 'b -> unit) -> t['a, 'b] -> unit
+        val to_list : t['a, 'b] -> list['a * list['b]]
+        implicit module Free {K : Free} {V : Free} : Free with type t = t[K.t, V.t]
+        implicit module Copy {K : Copy} {V : Copy} : Copy with type t = t[K.t, V.t]
+      end
+      module Queue : sig
+        type t['a] = Deque.t['a]
+        val create : unit -> Deque.t['a]
+        val of_list : list['a] -> Deque.t['a]
+        val to_list : Deque.t['a] -> list['a]
+        val length : Deque.t['a] -> int with 'a : unsized
+        val is_empty : Deque.t['a] -> bool with 'a : unsized
+        val clear : Deque.t['a] -> unit
+        val enqueue : Deque.t['a] -> 'a -> unit
+        val dequeue : Deque.t['a] -> option['a]
+        val peek : Deque.t['a] -> option['a]
+        val iter : ('a -> 'b) -> Deque.t['a] -> unit
+      end
       module Result : sig
         val is_ok : result['a, 'b] -> bool
         val is_error : result['a, 'b] -> bool
@@ -640,6 +900,44 @@ let%expect_test "the prelude's signature" =
         val all : list[result['a, 'b]] -> result[list['a], 'b]
         val combine : ('a -> 'b -> 'c) -> ('d -> 'd -> 'd) -> result['a, 'd] -> result['b, 'd] -> result['c, 'd]
         val equal : ('a -> 'b -> bool) -> ('c -> 'd -> bool) -> result['a, 'c] -> result['b, 'd] -> bool
+      end
+      module Seq : sig
+        type t['a]
+        type node['a] = Done | Next of box['a * t['a]]
+        val force : t['a] -> node['a] with 'a : unsized
+        val empty : t['a] with 'a : unsized
+        val cons : 'a -> t['a] -> t['a]
+        val singleton : 'a -> t['a]
+        val unfold : ('a -> option['b * 'a]) -> 'a -> t['b]
+        val of_list : list['a] -> t['a]
+        val map : ('a -> 'b) -> t['a] -> t['b]
+        val filter : ('a -> bool) -> t['a] -> t['a]
+        val take : int -> t['a] -> t['a]
+        val fold_left : ('a -> 'b -> 'a) -> 'a -> t['b] -> 'a
+        val iter : ('a -> unit) -> t['a] -> unit
+        val to_list : t['a] -> list['a]
+      end
+      module Set : sig
+        type t['a] = Ordered_map.t['a, unit]
+        val empty : {K : Ord} -> unit -> t[K.t]
+        val empty_with : ('a @ local -> ('a @ local -> int) @ local external) -> t['a]
+        val is_empty : t['a] -> bool
+        val cardinal : t['a] -> int
+        val add : t['a] -> 'a -> Ordered_map.t['a, unit]
+        val remove : t['a] -> 'a -> Ordered_map.t['a, unit]
+        val mem : t['a] -> 'a -> bool
+        val singleton : {K : Ord} -> K.t -> t[K.t]
+        val fold : ('a -> 'b -> 'b) -> t['a] -> 'b -> 'b
+        val iter : ('a -> 'b) -> t['a] -> unit
+        val filter : ('a -> bool) -> t['a] -> Ordered_map.t['a, unit]
+        val to_list : t['a] -> list['a]
+        val of_list : {K : Ord} -> list[K.t] -> t[K.t]
+        val min_elt : t['a] -> option['a]
+        val max_elt : t['a] -> option['a]
+        val union : t['a] -> Ordered_map.t['a, unit] -> Ordered_map.t['a, unit]
+        val inter : t['a] -> Ordered_map.t['a, unit] -> Ordered_map.t['a, unit]
+        val diff : t['a] -> Ordered_map.t['a, unit] -> Ordered_map.t['a, unit]
+        val subset : t['a] -> Ordered_map.t['a, unit] -> bool
       end
       module Sexp : sig
         type t = Atom of string | List of list[t]
@@ -765,6 +1063,20 @@ let%expect_test "the prelude's signature" =
         val to_string : Sexp.t -> string
         val to_string_hum : Sexp.t -> string
       end
+      module Stack : sig
+        type t['a]
+        val create : unit -> t['a]
+        val length : t['a] @ local external read_only -> int
+        val is_empty : t['a] -> bool
+        val clear : t['a] @ local external -> unit
+        val push : t['a] -> 'a -> unit
+        val pop : t['a] @ local external -> option['a]
+        val peek : t['a] -> option['a]
+        val to_list : t['a] -> list['a]
+        val of_list : list['a] -> t['a]
+        implicit module Free {E : Free} : Free with type t = t[E.t]
+        implicit module Copy {E : Copy} : Copy with type t = t[E.t]
+      end
       module String : sig
         val length : string -> int
         val get : string -> int -> char
@@ -803,6 +1115,64 @@ let%expect_test "the prelude's signature" =
         val split_on_char : char -> string -> list[string]
         val split_on_string : string -> string -> list[string]
         val escaped : string -> string
+      end
+      module Trie : sig
+        type t['a]
+        val empty : t['a]
+        val is_empty : t['a] -> bool
+        val subtrie : t['a] -> string -> t['a]
+        val find : t['a] -> string -> option['a]
+        val mem : t['a] -> string -> bool
+        val update : t['a] -> string -> (option['a] -> option['a]) -> t['a]
+        val add : t['a] -> string -> 'a -> t['a]
+        val remove : t['a] -> string -> t['a]
+        val longest_prefix : t['a] -> string -> option[int * 'a]
+      end
+      module Union_find : sig
+        type t
+        val create : int -> t
+        val length : t -> int
+        val add : t -> int
+        val find : t -> int -> int
+        val same : t -> int -> int -> bool
+        val size : t -> int -> int
+        val union : t -> int -> int -> bool
+        val representatives : t -> array[int]
+        implicit module Free : Free with type t = t
+        implicit module Copy : Copy with type t = t
+      end
+      module Vec : sig
+        type t['a] = array['a]
+        val create : unit -> array['a]
+        val init : int -> (int -> 'a) -> array['a]
+        val of_list : list['a] -> array['a]
+        val to_list : array['a] -> list['a]
+        val length : array['a] @ local external read_only -> int
+        val is_empty : array['a] -> bool
+        val get : array['a] -> int @ local -> 'a
+        val set : array['a] -> int @ local -> ('a -> unit) @ global
+        val push : array['a] -> 'a -> unit
+        val pop : array['a] @ local external -> option['a]
+        val clear : array['a] @ local external -> unit
+        val iter : ('a -> 'b) -> array['a] -> unit
+        val map : ('a -> 'b) -> array['a] -> array['b]
+        val fold_left : ('a -> 'b -> 'a) -> 'a -> array['b] -> 'a
+        val last : array['a] -> option['a]
+        val swap : array['a] -> int -> int -> unit
+        val swap_remove : array['a] -> int -> option['a]
+        val truncate : array['a] -> int -> unit
+        val append : array['a] -> array['a] -> unit
+      end
+      module Worklist : sig
+        type t['a]
+        val create : {H : Hash} -> unit -> t[H.t]
+        val length : t['a] -> int
+        val is_empty : t['a] -> bool
+        val mem : t['a] -> 'a -> bool
+        val enqueue : t['a] -> 'a -> unit
+        val dequeue : t['a] -> option['a]
+        val clear : t['a] -> unit
+        val drain : ('a -> 'b) -> t['a] -> unit
       end
     end
     |}]

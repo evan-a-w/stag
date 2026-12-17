@@ -42,6 +42,12 @@ module type Ord = sig
   val compare : t @ local -> t @ local -> int
 end
 
+(* Equal keys must hash alike. Hashes are for in-memory lookup only. *)
+module type Hash = sig
+  include Eq
+  val hash : t @ local -> int
+end
+
 module type Show = sig
   type t
   val show : t @ local -> string
@@ -49,6 +55,7 @@ end
 
 let equal {E : Eq} (a : E.t @ local) (b : E.t @ local) : bool = E.equal a b
 let compare {O : Ord} (a : O.t @ local) (b : O.t @ local) : int = O.compare a b
+let hash {H : Hash} (x : H.t @ local) : int = H.hash x
 let show {S : Show} (x : S.t @ local) : string = S.show x
 
 (* Raised by prims on errors in their arguments, and by the system. *)
@@ -545,6 +552,56 @@ implicit module String_show : Show with type t = string = struct
     Prim.String.append "\"" (Prim.String.append s "\"")
 end
 
+let hash_combine h x = Prim.Int.bxor (Prim.Int.mul h 16777619) x
+
+implicit module Unit_eq : Eq with type t = unit = Unit_ord
+
+implicit module Unit_hash : Hash with type t = unit = struct
+  type t = unit
+  let equal (a : t @ local) (b : t @ local) : bool = Unit_ord.equal a b
+  let hash (_ : t @ local) : int = 0
+end
+
+implicit module Int_eq : Eq with type t = int = Int_ord
+
+implicit module Int_hash : Hash with type t = int = struct
+  type t = int
+  let equal (a : t @ local) (b : t @ local) : bool = Int_ord.equal a b
+  let hash (x : t @ local) : int = x
+end
+
+implicit module Bool_eq : Eq with type t = bool = Bool_ord
+
+implicit module Bool_hash : Hash with type t = bool = struct
+  type t = bool
+  let equal (a : t @ local) (b : t @ local) : bool = Bool_ord.equal a b
+  let hash (x : t @ local) : int = match x with true -> 1 | false -> 0
+end
+
+implicit module Char_eq : Eq with type t = char = Char_ord
+
+implicit module Char_hash : Hash with type t = char = struct
+  type t = char
+  let equal (a : t @ local) (b : t @ local) : bool = Char_ord.equal a b
+  let hash (x : t @ local) : int = Prim.Char.code x
+end
+
+implicit module String_eq : Eq with type t = string = String_ord
+
+implicit module String_hash : Hash with type t = string = struct
+  type t = string
+  let equal (a : t @ local) (b : t @ local) : bool = String_ord.equal a b
+  let hash (x : t @ local) : int =
+    let loop i h =
+      match Prim.Int.equal i (Prim.String.length x) with
+      | true -> h
+      | false ->
+        loop (Prim.Int.add i 1)
+          (hash_combine h (Prim.Char.code (Prim.String.get x i)))
+    in
+    loop 0 5381 [@nontail]
+end
+
 implicit module Option_free {E : Free} : Free with type t = option[E.t] = struct
   type t = option[E.t]
   let free (o : option[E.t] @ local) : unit =
@@ -788,6 +845,57 @@ implicit module Triple_ord {A : Ord} {B : Ord} {C : Ord} : Ord with type t = A.t
          (match Prim.Int.equal c2 0 with
           | false -> c2
           | true -> C.compare a3 b3))
+end
+
+implicit module Pair_hash {A : Hash} {B : Hash} : Hash with type t = A.t * B.t = struct
+  type t = A.t * B.t
+  module Eqs = Pair_eq(A)(B)
+  let equal (a : t @ local) (b : t @ local) : bool = Eqs.equal a b
+  let hash (x : t @ local) : int =
+    match x with
+    | a, b -> hash_combine (A.hash a) (B.hash b)
+end
+
+implicit module Triple_hash {A : Hash} {B : Hash} {C : Hash} : Hash with type t = A.t * B.t * C.t = struct
+  type t = A.t * B.t * C.t
+  module Eqs = Triple_eq(A)(B)(C)
+  let equal (a : t @ local) (b : t @ local) : bool = Eqs.equal a b
+  let hash (x : t @ local) : int =
+    match x with
+    | a, b, c -> hash_combine (hash_combine (A.hash a) (B.hash b)) (C.hash c)
+end
+
+implicit module Option_hash {E : Hash} : Hash with type t = option[E.t] = struct
+  type t = option[E.t]
+  module Eqs = Option_eq(E)
+  let equal (a : t @ local) (b : t @ local) : bool = Eqs.equal a b
+  let hash (x : t @ local) : int =
+    match x with
+    | None -> 0
+    | Some a -> hash_combine 1 (E.hash a)
+end
+
+implicit module Result_hash {A : Hash} {E : Hash} : Hash with type t = result[A.t, E.t] = struct
+  type t = result[A.t, E.t]
+  module Eqs = Result_eq(A)(E)
+  let equal (a : t @ local) (b : t @ local) : bool = Eqs.equal a b
+  let hash (x : t @ local) : int =
+    match x with
+    | Ok a -> hash_combine 0 (A.hash a)
+    | Error e -> hash_combine 1 (E.hash e)
+end
+
+implicit module List_hash {E : Hash} : Hash with type t = list[E.t] = struct
+  type t = list[E.t]
+  module Eqs = List_eq(E)
+  let equal (a : t @ local) (b : t @ local) : bool = Eqs.equal a b
+  let hash (x : t @ local) : int =
+    let loop h (xs : t @ local) =
+      match xs with
+      | [] -> h
+      | Cons *(a, rest) -> loop (hash_combine h (E.hash a)) rest
+    in
+    loop 5381 x [@nontail]
 end
 
 implicit module Triple_show {A : Show} {B : Show} {C : Show} : Show with type t = A.t * B.t * C.t = struct
