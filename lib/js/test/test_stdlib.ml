@@ -94,3 +94,27 @@ let _ =
     Some:3
     |}]
 ;;
+
+let%expect_test "implicit keys, worklists and packed words" =
+  check_same
+    {|
+let _ =
+  let t : Core.Hashtbl.t[string * int, int] = Core.Hashtbl.create 0 in
+  Core.Hashtbl.set t ("a", 3) 9;
+  print_endline (Int.to_string (Core.Hashtbl.find_exn t ("a", 3)));
+  let w : Core.Worklist.t[string] = Core.Worklist.create () in
+  Core.Worklist.enqueue w "parse";
+  Core.Worklist.enqueue w "parse";
+  print_endline (Int.to_string (Core.Worklist.length w));
+  let bits = Core.Bitset.create 65 in
+  Core.Bitset.add bits 63;
+  Core.Bitset.add bits 64;
+  Core.List.iter (fun i -> print_endline (Int.to_string i)) (Core.Bitset.to_list bits)
+|};
+  [%expect {|
+    9
+    1
+    63
+    64
+    |}]
+;;
