@@ -652,6 +652,7 @@ module Of_value = struct
         | "Provenance", 0 -> Provenance
         | "Locality", 0 -> Locality
         | "Access", 0 -> Access
+        | "Ownership", 0 -> Ownership
         | _ -> raise Bad_arguments)
 
   and mode_atom value : Mode_expr.Atom.t =
@@ -740,7 +741,7 @@ module Of_value = struct
                  let atom = mode_atom value in
                  match Mode_expr.Atom.axis atom with
                  | Locality -> atom
-                 | Stage | Provenance | Access ->
+                 | Stage | Provenance | Access | Ownership ->
                    unexpected ~expected:"a locality" value)
              in
              Var_at (locality, arg 1 mode_var)

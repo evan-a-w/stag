@@ -252,7 +252,7 @@ let crosses_stage_lock (scope : Scope.t) (entry : Env.Entry.t) =
   List.exists (Env.Entry.crossed entry ~locks:scope.locks) ~f:(fun lock ->
     match lock.kind with
     | Quote _ | Splice -> true
-    | Closure _ | Exclave | Region -> false)
+    | Closure _ | Exclave | Region | Frame _ -> false)
 ;;
 
 let address_local_entry

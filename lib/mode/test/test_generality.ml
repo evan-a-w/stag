@@ -41,8 +41,9 @@ let%expect_test "constraints through variables of the same rank" =
     (Error
      (Counterexample (target m1.stage) (required Portable)
       (assignment (m0.stage Portable) (m0.provenance Static) (m0.locality Global)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable))))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned))))
     |}];
   check (fun ids m _ ->
     let i = Var.create ids ~rank:1 in
@@ -55,8 +56,9 @@ let%expect_test "constraints through variables of the same rank" =
     (Error
      (Counterexample (target m0.locality) (required Regional)
       (assignment (m0.stage Const) (m0.provenance Static) (m0.locality Regional)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable))))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned))))
     |}]
 ;;
 
@@ -95,8 +97,9 @@ let%expect_test "meets: exact semantic entailment (C1, S1.1)" =
     (Error
      (Counterexample (target m1.stage) (required Portable)
       (assignment (m0.stage Portable) (m0.provenance Static) (m0.locality Global)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable))))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned))))
     |}];
   (* C1: signature has [meet(m, n) <= o], implementation has [m <= o]. Must be
      rejected: [m = Read_only, n = Writable, o = Writable] satisfies the
@@ -116,9 +119,10 @@ let%expect_test "meets: exact semantic entailment (C1, S1.1)" =
     (Error
      (Counterexample (target m2.access) (required Read_only)
       (assignment (m0.stage Const) (m0.provenance Static) (m0.locality Global)
-       (m0.access Read_only) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable) (m2.stage Const)
-       (m2.provenance Static) (m2.locality Global) (m2.access Writable))))
+       (m0.access Read_only) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned) (m2.stage Const) (m2.provenance Static)
+       (m2.locality Global) (m2.access Writable) (m2.ownership Owned))))
     |}];
   (* S1.1: signature has [meet(m, n) <= o], implementation has an internal
      [cell] with [meet(m, n) <= cell <= o]. Must be accepted. *)
@@ -165,8 +169,9 @@ let%expect_test "meets: exact semantic entailment (C1, S1.1)" =
     (Error
      (Counterexample (target m1.provenance) (required Gc)
       (assignment (m0.stage Portable) (m0.provenance Gc) (m0.locality Global)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable))))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned))))
     |}]
 ;;
 
@@ -185,8 +190,9 @@ let%expect_test "a guarded constraint among them" =
     (Error
      (Counterexample (target m1.locality) (required Regional)
       (assignment (m0.stage Const) (m0.provenance Static) (m0.locality Regional)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned))
       (guards (l0 true))))
     |}]
 ;;
@@ -199,8 +205,9 @@ let%expect_test "cross-axis and non-inflationary constraints" =
     (Error
      (Counterexample (target m0.provenance) (required Gc)
       (assignment (m0.stage Portable) (m0.provenance Static) (m0.locality Global)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable))))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned))))
     |}];
   (* [release(locality(m)) <= locality(m)] forbids [m.locality = Regional]. *)
   check (fun _ m _ -> ok (Var.relate m Morphism.release m (reason "release")));
@@ -209,8 +216,9 @@ let%expect_test "cross-axis and non-inflationary constraints" =
     (Error
      (Counterexample (target m0.locality) (required Local)
       (assignment (m0.stage Const) (m0.provenance Static) (m0.locality Regional)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable))))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned))))
     |}]
 ;;
 
@@ -229,9 +237,10 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
     (Error
      (Counterexample (target m2.stage) (required Portable)
       (assignment (m0.stage Portable) (m0.provenance Static) (m0.locality Global)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable) (m2.stage Const)
-       (m2.provenance Static) (m2.locality Global) (m2.access Writable))))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned) (m2.stage Const) (m2.provenance Static)
+       (m2.locality Global) (m2.access Writable) (m2.ownership Owned))))
     |}];
   (* Above one. *)
   check (fun ids _ n ->
@@ -242,9 +251,10 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
     (Error
      (Counterexample (target m1.stage) (required Portable)
       (assignment (m0.stage Const) (m0.provenance Static) (m0.locality Global)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable) (m2.stage Portable)
-       (m2.provenance Static) (m2.locality Global) (m2.access Writable))))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned) (m2.stage Portable) (m2.provenance Static)
+       (m2.locality Global) (m2.access Writable) (m2.ownership Owned))))
     |}];
   (* Through a guarded constraint. *)
   check (fun ids m _ ->
@@ -262,8 +272,9 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
     (Error
      (Counterexample (target m2.locality) (required Regional)
       (assignment (m0.stage Const) (m0.provenance Static) (m0.locality Regional)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable) (m2.locality Global))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned) (m2.locality Global))
       (guards (l1 true))))
     |}];
   (* C5: [meet(m, weak) <= gc] couples [m] to an unfixed outer [weak]. Must be
@@ -278,9 +289,10 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
     (Error
      (Counterexample (target m3.provenance) (required External)
       (assignment (m0.stage Portable) (m0.provenance External)
-       (m0.locality Global) (m0.access Writable) (m1.stage Const)
-       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
-       (m2.stage Portable) (m2.provenance External))))
+       (m0.locality Global) (m0.access Writable) (m0.ownership Owned)
+       (m1.stage Const) (m1.provenance Static) (m1.locality Global)
+       (m1.access Writable) (m1.ownership Owned) (m2.stage Portable)
+       (m2.provenance External))))
     |}];
   (* C5 with [c] fixed to [Gc]: still must be rejected. *)
   check (fun ids m _ ->
@@ -293,6 +305,7 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
         ; provenance = Gc
         ; locality = Global
         ; access = Writable
+        ; ownership = Owned
         }
     in
     ok (Var.submode_meets_on m weak c Provenance (reason "meet(m, weak) <= gc")));
@@ -301,9 +314,10 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
     (Error
      (Counterexample (target m3.provenance) (required External)
       (assignment (m0.stage Portable) (m0.provenance External)
-       (m0.locality Global) (m0.access Writable) (m1.stage Const)
-       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
-       (m2.stage Portable) (m2.provenance External))))
+       (m0.locality Global) (m0.access Writable) (m0.ownership Owned)
+       (m1.stage Const) (m1.provenance Static) (m1.locality Global)
+       (m1.access Writable) (m1.ownership Owned) (m2.stage Portable)
+       (m2.provenance External))))
     |}];
   (* S1.2: a fixed lower-rank constant [global nonportable gc] flowing into [n]
      that already has [nonportable gc <= n] adds no constraint. *)
@@ -322,6 +336,7 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
        ; provenance = Gc
        ; locality = Global
        ; access = Writable
+       ; ownership = Owned
        }
    in
    ok (Var.submode fixed_outer n (reason "fixed outer <= n"));
@@ -340,6 +355,7 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
         ; provenance = External
         ; locality = Global
         ; access = Writable
+        ; ownership = Owned
         }
     in
     ok (Var.submode fixed_outer n (reason "fixed external <= n")));
@@ -348,8 +364,9 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
     (Error
      (Counterexample (target m1.stage) (required Nonportable)
       (assignment (m0.stage Const) (m0.provenance Static) (m0.locality Global)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Global) (m1.access Writable))))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Global) (m1.access Writable)
+       (m1.ownership Owned))))
     |}];
   (* Not through a point, which relates nothing. *)
   check (fun ids m n ->
@@ -408,8 +425,9 @@ let%expect_test "guard-fixed universal node receiving an edge from another \
     (Error
      (Counterexample (target m1.locality) (required Local)
       (assignment (m0.stage Const) (m0.provenance Static) (m0.locality Local)
-       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
-       (m1.locality Regional) (m1.access Writable))
+       (m0.access Writable) (m0.ownership Owned) (m1.stage Const)
+       (m1.provenance Static) (m1.locality Regional) (m1.access Writable)
+       (m1.ownership Owned))
       (guards (l2 true))))
     |}]
 ;;

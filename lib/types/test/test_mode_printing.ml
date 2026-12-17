@@ -432,7 +432,7 @@ let%expect_test "a function value result fixed at the default" =
   [%expect
     {|
     polar: int @ _ -> (int -> int) @ global
-    exact: int @ _ -> (int -> int) @ global
+    exact: int @ _ -> (int -> int) @ _[<= global gc writable, >= nonportable gc]
     |}]
 ;;
 

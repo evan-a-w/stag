@@ -218,7 +218,7 @@ let%expect_test "a functor's frame over its parameter's type, copied by the \
 module type P = sig
   type t
   implicit module C : Copy with type t = t
-  val show : t -> string
+  val show : t @ borrowed -> string
 end
 module F (X : P) : sig
   val hold : X.t -> (unit =[int]=> string)[_ : Copy]
@@ -266,12 +266,12 @@ let _ =
       module type P = sig
         type t
         implicit module C : Copy with type t = t
-        val show : t -> string
+        val show : t @ borrowed -> string
       end
       module F (X : sig
         type t
         implicit module C : Copy with type t = t
-        val show : t -> string
+        val show : t @ borrowed -> string
       end) : sig
         val hold : X.t -> (unit =[int]=> string)[<frame 0 of A.F.hold : Copy>]
       end

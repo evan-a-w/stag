@@ -31,7 +31,7 @@ end
 implicit module User_copy : Copy with type t = u = struct
   type t = u
   let free (_ : t @ local) = ()
-  let copy (x : t) = (print_endline "user's shallow copy"; x)
+  let copy (x : t @ borrowed) = (print_endline "user's shallow copy"; Unsafe.assume_owned x)
 end
 let _ =
   let mut a = A.make 3 in
@@ -277,7 +277,7 @@ end
 implicit module User_copy : Copy with type t = u = struct
   type t = u
   let free (x : t @ local) = match x with U b -> (print_endline "free box"; free_box b)
-  let copy (x : t) = x
+  let copy (x : t @ borrowed) = Unsafe.assume_owned x
 end
 let _ =
   let mut a = A.make 3 in
@@ -322,7 +322,7 @@ module M : S = struct
   implicit module U_copy : Copy with type t = u = struct
     type t = u
     let free (_ : t @ local) = ()
-    let copy (x : t) = (print_endline "M's copy"; x)
+    let copy (x : t @ borrowed) = (print_endline "M's copy"; Unsafe.assume_owned x)
   end
   let make (n : int) = fun (_ : unit) =>
     let p = U n in

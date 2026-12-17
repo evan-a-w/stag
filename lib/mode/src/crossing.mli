@@ -18,6 +18,7 @@ type t =
   ; provenance : When.t
   ; locality : When.t
   ; access : When.t
+  ; ownership : When.t
   }
 [@@deriving sexp_of]
 

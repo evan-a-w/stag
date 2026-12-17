@@ -15,7 +15,12 @@ module Const = struct
   ;;
 
   let to_mode { stage; provenance } : Mode.Const.t =
-    { stage; provenance; locality = Global; access = Writable }
+    { stage
+    ; provenance
+    ; locality = Global
+    ; access = Writable
+    ; ownership = Owned
+    }
   ;;
 end
 

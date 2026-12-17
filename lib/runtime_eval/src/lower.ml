@@ -1439,6 +1439,7 @@ let info_of_intrinsic
   | Raise
   | Exit
   | Assume_global
+  | Assume_owned
   | Transmute
   | Opaque_identity
   | Array_length
@@ -1573,6 +1574,7 @@ let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
   | Ptr_make
   | Box_make
   | Assume_global
+  | Assume_owned
   | Opaque_identity
   | Array_make
   | Array_get
@@ -3485,8 +3487,8 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
     let placement = placement_of_made_in_ctx t ctx expr.made.made in
     Compiled.Expr.Box_make
       { value; value_slot; content_layout; content_ty; placement }
-  | App ({ desc = Var (Intrinsic Assume_global, _); _ }, arg), _ ->
-    lower_expr t ctx env arg ~tail
+  | ( App ({ desc = Var (Intrinsic (Assume_global | Assume_owned), _); _ }, arg)
+    , _ ) -> lower_expr t ctx env arg ~tail
   | App (fn_expr, arg_expr), _ ->
     let head, args = collect_spine t expr [] in
     let loc = expr.loc in
@@ -3553,7 +3555,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
      | _ when Option.is_some (resolve_intrinsic t head) ->
        let intrinsic = Option.value_exn (resolve_intrinsic t head) in
        (match intrinsic, args with
-        | Assume_global, arg :: rest ->
+        | (Assume_global | Assume_owned), arg :: rest ->
           if List.is_empty rest
           then lower_expr t ctx env arg ~tail
           else (
@@ -5251,7 +5253,9 @@ and lower_coroutine
       Or_error.error_s
         [%message
           "Lower: a coroutine's captures do not fit its frame"
-            (id : Coroutine_id.t)]
+            (id : Coroutine_id.t)
+            (Suspension_plan.captures plan : Typed.Ident.t list)
+            (decl.layout.captures : int list)]
   in
   let%bind statics =
     List.filter_map captures ~f:(fun (ident, index) ->

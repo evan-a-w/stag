@@ -380,15 +380,17 @@ module Coroutine : sig
   val param : Ctx.t -> arg_mode:Mode.Var.t -> loc:Loc.t -> Mode.Var.t
 
   (** The body, of type [ty], returned at [res_mode] (for [=>>], yielded at the
-      yield mode). Not a tail position: the coroutine wraps its value. *)
+      yield mode), [owned]. Not a tail position: the coroutine wraps its value. *)
   val body
     :  Ctx.t
     -> res_mode:Mode.Var.t
     -> ty:Type.ty
+    -> loc:Loc.t
     -> (Expected.t -> Typed.Expr.t)
     -> Typed.Expr.t
 
-  (** [yield e]: [e] is handed out at [yield_mode], ending the resume's region. *)
+  (** [yield e]: [e] is handed out [owned] at [yield_mode], ending the resume's
+      region. *)
   val yielded
     :  Ctx.t
     -> Expected.t
@@ -734,6 +736,9 @@ end
 
 (** The argument and result modes of [Unsafe.assume_global]. *)
 val assume_global : Ctx.t -> Mode.Var.t * Mode.Var.t
+
+(** The argument and result modes of [Unsafe.assume_owned]. *)
+val assume_owned : Ctx.t -> Mode.Var.t * Mode.Var.t
 
 (** The argument and result modes of [Unsafe.transmute]: the result keeps the
     argument's modes. *)

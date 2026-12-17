@@ -16,13 +16,13 @@ module Tracked = struct
 
     let free (t : t @ local) = t.frees.* <- Int.add t.frees.* 1
 
-    let copy (t : t) =
+    let copy (t : t @ borrowed) =
       t.copies.* <- Int.add t.copies.* 1;
-      {id = t.id; frees = t.frees; copies = t.copies}
+      Unsafe.assume_owned {id = t.id; frees = t.frees; copies = t.copies}
   end
 end
 
-let report (t : Tracked.t) (what : string) =
+let report (t : Tracked.t @ borrowed) (what : string) =
   print_endline
     (Core.String.concat
        ""

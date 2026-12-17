@@ -4571,6 +4571,15 @@ module Printer = struct
                 default
                 ~default:Mode.Access.Writable
                 ~f:(fun (d : Mode.Const.t) -> d.access)))
+    @ axis_atom
+        Ownership
+        const.ownership
+        ~default:
+          (Some
+             (Option.value_map
+                default
+                ~default:Mode.Ownership.Owned
+                ~f:(fun (d : Mode.Const.t) -> d.ownership)))
   ;;
 
   (* Of a curried arrow's result written with a mode, whose unwritten axes read
@@ -4595,7 +4604,7 @@ module Printer = struct
     atom Locality
     @ atom Stage
     @ atom Provenance
-    @ if access then atom Access else []
+    @ if access then atom Access @ atom Ownership else []
   ;;
 
   let locality_atom locality =
@@ -4620,6 +4629,7 @@ module Printer = struct
           | External -> External
           | Static | Gc -> Arrow_modes.default_const.provenance)
     ; access = pick Access ~default:Fn.id
+    ; ownership = pick Ownership ~default:Fn.id
     }
   ;;
 
@@ -4643,6 +4653,7 @@ module Printer = struct
                 | Fixed _ | Var _ ->
                   Mode.Locality.of_index_exn (point (T Locality)))
            ; access = Mode.Access.of_index_exn (point (T Access))
+           ; ownership = Mode.Ownership.of_index_exn (point (T Ownership))
            })
     | Some var, None, _ when not t.declaration ->
       (match side with
@@ -5073,7 +5084,8 @@ module Printer = struct
       List.for_all Mode.Axis.Any.all ~f:(fun (T axis as any) ->
         let module C = (val Mode.Axis.chain axis) in
         (match axis with
-         | Access -> crosses_access t ~crossing ~position:`Res res_ty
+         | Access | Ownership ->
+           crosses_access t ~crossing ~position:`Res res_ty
          | Stage | Provenance | Locality -> false)
         || [%equal: int option]
              (Curried_capture.known_upper any ~held:(held t captured any))

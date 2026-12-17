@@ -6,6 +6,7 @@ type t =
   ; provenance : Axis.Provenance.t
   ; locality : Axis.Locality.t
   ; access : Axis.Access.t
+  ; ownership : Axis.Ownership.t
   }
 [@@deriving sexp, compare, equal]
 

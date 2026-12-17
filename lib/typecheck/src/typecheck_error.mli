@@ -481,6 +481,8 @@ module Kind : sig
     (** A [regional] or [local] modality on a field or constructor argument. *)
     | Writable_modality
     (** A [writable] modality on a field or constructor argument. *)
+    | Owned_modality
+    (** An [owned] modality on a field or constructor argument. *)
     | Mode_variable_in_declaration of Syntax.Mode_expr.Var_name.t
     (** A mode variable in a declaration's type, whose arrows have fixed modes. *)
     | Pointer_free_in_declaration of Syntax.Mode_expr.Layout_var.t

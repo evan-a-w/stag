@@ -48,11 +48,13 @@ let free_ty (target_ty : Type.ty) : Type.ty =
       } )
 ;;
 
+let borrowed_const = { Arrow_modes.default_const with ownership = Borrowed }
+
 let copy_ty (target_ty : Type.ty) : Type.ty =
   Type.TArrow
     ( target_ty
     , target_ty
-    , { arg = Fixed Arrow_modes.default_const
+    , { arg = Fixed borrowed_const
       ; res = Fixed Arrow_modes.default_const
       ; curry = Arrow_modes.default_curry
       } )
@@ -418,6 +420,33 @@ let create_fallback
                     kind
                     kind)
            | TFrame { id = Literal id; args } ->
+             (* A capture whose [Free] does something, used as [owned]
+                (returned, yielded, freed or stored), is no longer the frame's
+                to free or copy. *)
+             let owned_use held =
+               List.find_map
+                 (Option.value
+                    (Frames.find_ownership program.frames id)
+                    ~default:[])
+                 ~f:(fun (index, owns) ->
+                   if is_trivial
+                        ~viewpoint
+                        program.type_env
+                        ~kind:Free
+                        (List.nth_exn held index)
+                   then None
+                   else (
+                     match
+                       Mode.Var.at_least
+                         owns
+                         Ownership
+                         Borrowed
+                         (Mode.Reason.create "the coroutine's frame frees it")
+                     with
+                     | Ok () -> None
+                     | Error error ->
+                       Some (Coroutine_frame_info.owned_use error)))
+             in
              (match Frames.find_literal program.frames id with
               | None -> `Refused "the coroutine's frame is not known yet"
               | Some info ->
@@ -430,15 +459,20 @@ let create_fallback
                    (match Coroutine_frame_info.held_at info fresh ~args with
                     | None -> `Refused "the coroutine's frame does not fit"
                     | Some held ->
-                      derive
-                        Tuple
-                        (List.mapi held ~f:(fun i ty ->
-                           None, sprintf "what the frame holds (%d)" (i + 1), ty))
-                        ~build:(fun ops ->
-                          Coroutine_frame
-                            { layout = info.layout
-                            ; held = List.zip_exn held ops
-                            }))))
+                      (match owned_use held with
+                       | Some why -> `Refused why
+                       | None ->
+                         derive
+                           Tuple
+                           (List.mapi held ~f:(fun i ty ->
+                              ( None
+                              , sprintf "what the frame holds (%d)" (i + 1)
+                              , ty )))
+                           ~build:(fun ops ->
+                             Coroutine_frame
+                               { layout = info.layout
+                               ; held = List.zip_exn held ops
+                               })))))
            | _ -> `Refused "the coroutine's frame is not known here"
          in
          (match canon with
@@ -628,7 +662,7 @@ let build_body
   let binding_mode =
     match kind with
     | `Free -> local_const
-    | `Copy -> Arrow_modes.default_const
+    | `Copy -> borrowed_const
   in
   match synth.plan, kind with
   | Trivial, `Free -> mk_expr ~loc Type.unit (Lit Unit)
@@ -1285,7 +1319,7 @@ and populate_synth_module
     let arg_mode =
       match fn_kind with
       | `Free -> local_const
-      | `Copy -> Arrow_modes.default_const
+      | `Copy -> borrowed_const
     in
     let arg_ident =
       mk_local_ident

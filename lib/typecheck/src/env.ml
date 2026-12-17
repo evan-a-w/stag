@@ -12,6 +12,9 @@ module Lock = struct
       | Splice
       | Exclave
       | Region
+      | Frame of Frame_owns.t
+    (* A coroutine's body, inside the closure lock of its frame, with the
+       ownership its captures are used at. *)
   end
 
   type t =
@@ -27,13 +30,13 @@ module Lock = struct
       match stack with
       | [] -> None
       | { kind = Quote _; _ } :: rest -> Some rest
-      | { kind = Closure _ | Splice | Exclave | Region; _ } :: rest ->
+      | { kind = Closure _ | Splice | Exclave | Region | Frame _; _ } :: rest ->
         leave_quote rest
     in
     List.fold_right locks ~init:[] ~f:(fun lock stack ->
       match lock.kind with
       | Splice -> Option.value (leave_quote stack) ~default:stack
-      | Closure _ | Quote _ | Exclave | Region -> lock :: stack)
+      | Closure _ | Quote _ | Exclave | Region | Frame _ -> lock :: stack)
   ;;
 end
 

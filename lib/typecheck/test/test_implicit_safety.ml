@@ -619,9 +619,9 @@ let make_copier _ =
   let implicit module Ptr_c : Copy with type t = ptr[int] = struct
     type t = ptr[int]
     let free (_ : ptr[int] @ local) = ()
-    let copy (p : ptr[int]) =
+    let copy (p : ptr[int] @ borrowed) =
       let _ = x.* in
-      p
+      Unsafe.assume_owned p
   end in
   let c : tree -> tree = copy in
   c
@@ -635,9 +635,9 @@ let make_copier _ =
   let implicit module Ptr_c : Copy with type t = ptr[int] = struct
     type t = ptr[int]
     let free (_ : ptr[int] @ local) = ()
-    let copy (p : ptr[int]) =
+    let copy (p : ptr[int] @ borrowed) =
       let _ = x.* in
-      p
+      Unsafe.assume_owned p
   end in
   let c : (box[tree] * box[tree]) -> (box[tree] * box[tree]) = copy in
   c
@@ -651,9 +651,9 @@ let make_copier _ =
   let implicit module Ptr_c : Copy with type t = ptr[int] = struct
     type t = ptr[int]
     let free (_ : ptr[int] @ local) = ()
-    let copy (p : ptr[int]) =
+    let copy (p : ptr[int] @ borrowed) =
       let _ = x.* in
-      p
+      Unsafe.assume_owned p
   end in
   let c : chain -> chain = copy in
   c
@@ -668,9 +668,9 @@ let make_freer _ =
   let implicit module Ptr_c : Copy with type t = ptr[int] = struct
     type t = ptr[int]
     let free (_ : ptr[int] @ local) = ()
-    let copy (p : ptr[int]) =
+    let copy (p : ptr[int] @ borrowed) =
       let _ = x.* in
-      p
+      Unsafe.assume_owned p
   end in
   let f : tree @ local -> unit = free_via_copy in
   f
@@ -678,11 +678,11 @@ let make_freer _ =
   [%expect
     {|
     === nested_rec_sub_copy_escape_rejected ===
-    ERROR: This is local, because it is allocated by [stack_] (at test.stag:4:10-29), then it is part of the value (at test.stag:4:10-29), then x is captured by a closure (at test.stag:9:14-15), then the closure is made (at test.stag:8:4-10:7), then copy is captured by a closure (at test.stag:12:25-29), then the closure is made (at test.stag:12:25-29), then it is assigned to $copy_slot (at test.stag:12:25-29), then $copy_slot holds it, and is captured by a closure (at test.stag:12:25-29), then C.copy is captured by a closure (at <prelude>:33:38-44), then the closure is made (at test.stag:12:25-29), then c is used (at test.stag:13:2-3), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at test.stag:4:2-13:3)
+    ERROR: This is local, because it is allocated by [stack_] (at test.stag:4:10-29), then it is part of the value (at test.stag:4:10-29), then x is captured by a closure (at test.stag:9:14-15), then the closure is made (at test.stag:8:4-10:27), then copy is captured by a closure (at test.stag:12:25-29), then the closure is made (at test.stag:12:25-29), then it is assigned to $copy_slot (at test.stag:12:25-29), then $copy_slot holds it, and is captured by a closure (at test.stag:12:25-29), then C.copy is captured by a closure (at <prelude>:33:49-55), then the closure is made (at test.stag:12:25-29), then c is used (at test.stag:13:2-3), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at test.stag:4:2-13:3)
     === rec_sub_tuple_copy_escape_rejected ===
-    ERROR: This is local, because it is allocated by [stack_] (at test.stag:4:10-29), then it is part of the value (at test.stag:4:10-29), then x is captured by a closure (at test.stag:9:14-15), then the closure is made (at test.stag:8:4-10:7), then copy is captured by a closure (at test.stag:12:63-67), then the closure is made (at test.stag:12:63-67), then it is assigned to $copy_slot (at test.stag:12:63-67), then $copy_slot holds it, and is captured by a closure (at test.stag:12:63-67), then copy is captured by a closure (at test.stag:12:63-67), then the closure is made (at test.stag:12:63-67), then it is assigned to $copy_slot (at test.stag:12:63-67), then $copy_slot holds it, and is captured by a closure (at test.stag:12:63-67), then copy is captured by a closure (at test.stag:12:63-67), then the closure is made (at test.stag:12:63-67), then it is assigned to $copy_slot (at test.stag:12:63-67), then $copy_slot holds it, and is captured by a closure (at test.stag:12:63-67), then C.copy is captured by a closure (at <prelude>:33:38-44), then the closure is made (at test.stag:12:63-67), then c is used (at test.stag:13:2-3), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at test.stag:4:2-13:3)
+    ERROR: This is local, because it is allocated by [stack_] (at test.stag:4:10-29), then it is part of the value (at test.stag:4:10-29), then x is captured by a closure (at test.stag:9:14-15), then the closure is made (at test.stag:8:4-10:27), then copy is captured by a closure (at test.stag:12:63-67), then the closure is made (at test.stag:12:63-67), then it is assigned to $copy_slot (at test.stag:12:63-67), then $copy_slot holds it, and is captured by a closure (at test.stag:12:63-67), then copy is captured by a closure (at test.stag:12:63-67), then the closure is made (at test.stag:12:63-67), then it is assigned to $copy_slot (at test.stag:12:63-67), then $copy_slot holds it, and is captured by a closure (at test.stag:12:63-67), then copy is captured by a closure (at test.stag:12:63-67), then the closure is made (at test.stag:12:63-67), then it is assigned to $copy_slot (at test.stag:12:63-67), then $copy_slot holds it, and is captured by a closure (at test.stag:12:63-67), then C.copy is captured by a closure (at <prelude>:33:49-55), then the closure is made (at test.stag:12:63-67), then c is used (at test.stag:13:2-3), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at test.stag:4:2-13:3)
     === direct_rec_copy_escape_rejected ===
-    ERROR: This is local, because it is allocated by [stack_] (at test.stag:4:10-29), then it is part of the value (at test.stag:4:10-29), then x is captured by a closure (at test.stag:9:14-15), then the closure is made (at test.stag:8:4-10:7), then copy is captured by a closure (at test.stag:12:27-31), then the closure is made (at test.stag:12:27-31), then it is assigned to $copy_slot (at test.stag:12:27-31), then $copy_slot holds it, and is captured by a closure (at test.stag:12:27-31), then C.copy is captured by a closure (at <prelude>:33:38-44), then the closure is made (at test.stag:12:27-31), then c is used (at test.stag:13:2-3), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at test.stag:4:2-13:3)
+    ERROR: This is local, because it is allocated by [stack_] (at test.stag:4:10-29), then it is part of the value (at test.stag:4:10-29), then x is captured by a closure (at test.stag:9:14-15), then the closure is made (at test.stag:8:4-10:27), then copy is captured by a closure (at test.stag:12:27-31), then the closure is made (at test.stag:12:27-31), then it is assigned to $copy_slot (at test.stag:12:27-31), then $copy_slot holds it, and is captured by a closure (at test.stag:12:27-31), then C.copy is captured by a closure (at <prelude>:33:49-55), then the closure is made (at test.stag:12:27-31), then c is used (at test.stag:13:2-3), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at test.stag:4:2-13:3)
     === cyclic_free_not_tainted_by_local_copy ===
     accepted
     |}]

@@ -101,7 +101,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value leak has type 'a @ 'm0 -> 'b @ _ -> 'a @ exclave('m0), which is not as general as the type ptr[int] @ global 'm0 -> (int @ global 'm1 -> ptr[int] @ global 'm2) @ global 'm3 with 'm0 <= 'm3 and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) and meet(access('m0), access('m1)) <= access('m2) and gc <= 'm3 of the signature |}];
+    {| The value leak has type 'a @ 'm0 -> 'b @ _ -> 'a @ exclave('m0), which is not as general as the type ptr[int] @ global 'm0 -> (int @ global 'm1 -> ptr[int] @ global 'm2) @ global 'm3 with 'm0 <= 'm3 and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) and meet(access('m0), access('m1)) <= access('m2) and meet(ownership('m0), ownership('m1)) <= ownership('m2) and gc <= 'm3 of the signature |}];
   show
     {|
 module M : sig
@@ -112,7 +112,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value leak has type (unit @ _ -> 'a @ 'm0) * 'b @ 'm1 -> 'a @ _[>= 'm0, >= stage('m1)], which is not as general as the type (unit -> ptr[int] @ 'm0) * (unit -> int @ 'm1) @ local -> ptr[int] @ 'm2[>= nonportable] with meet(provenance('m0), provenance('m1)) <= provenance('m2) and meet(locality('m0), locality('m1)) <= locality('m2) and meet(access('m0), access('m1)) <= access('m2) of the signature |}]
+    {| The value leak has type (unit @ _ -> 'a @ 'm0) * 'b @ 'm1 -> 'a @ _[>= 'm0, >= stage('m1)], which is not as general as the type (unit -> ptr[int] @ 'm0) * (unit -> int @ 'm1) @ local -> ptr[int] @ 'm2[>= nonportable] with meet(provenance('m0), provenance('m1)) <= provenance('m2) and meet(locality('m0), locality('m1)) <= locality('m2) and meet(access('m0), access('m1)) <= access('m2) and meet(ownership('m0), ownership('m1)) <= ownership('m2) of the signature |}]
 ;;
 
 let%expect_test "C5: meet coupling sig var to weak outer variable is rejected" =
@@ -526,7 +526,7 @@ end = struct %s end
       val some : 'a @ 'm0 -> option['a] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
       val value_exn : option['a] @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and nonportable gc <= 'm1
       val to_list : option['a] @ 'm0 -> list['a] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
-      val iter : ('a @ 'm0 -> unit @ _) @ _ -> option['a] @ 'm1 -> unit @ _ with portable <= 'm0 and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and meet(locality('m1), regional) <= locality('m0) and access('m1) <= access('m0)
+      val iter : ('a @ 'm0 -> unit @ _) @ _ -> option['a] @ 'm1 -> unit @ _ with portable <= 'm0 and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and meet(locality('m1), regional) <= locality('m0) and access('m1) <= access('m0) and ownership('m1) <= ownership('m0)
       val both : option['a] @ 'm0 -> option['b] @ 'm0 -> option['a * 'b] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     end
     |}]
@@ -627,7 +627,7 @@ let%expect_test "the new forms against the stdlib's with-forms" =
     (value_exn (new_matches_old true) (old_matches_new true))
     (to_list (new_matches_old true) (old_matches_new true))
     (iter (new_matches_old false) (old_matches_new false))
-    ("iter, its curry written" (new_matches_old true) (old_matches_new true))
+    ("iter, its curry written" (new_matches_old false) (old_matches_new false))
     (both (new_matches_old false) (old_matches_new false))
     |}]
 ;;
@@ -654,9 +654,9 @@ end
       val arg : string @ 'm0[<= global] -> string @ ('m0 >= portable)
       val res : string @ 'm0 -> string @ ('m0 >= gc)
       val callback : (string @ exclave('m0) -> unit) -> string @ 'm0 -> unit
-      val alone : unit -> string @ _[>= nonportable external read_only]
+      val alone : unit -> string @ _[>= nonportable external read_only borrowed]
       val exclave_arg : string @ 'm0 -> string @ ('m0 <= regional)
-      val both_ways : ptr[string -> string @ 'm0[<= global]] -> string @ 'm1[>= 'm0] with stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and access('m1) <= access('m0)
+      val both_ways : ptr[string -> string @ 'm0[<= global]] -> string @ 'm1[>= 'm0] with stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and access('m1) <= access('m0) and ownership('m1) <= ownership('m0)
     end
     |}];
   show "let f (x : string @ ('m >= gc)) = x";
@@ -761,8 +761,8 @@ let returned (a : int) = fun (b : int) -> Int.add a b
     val plus : int @ _ -> int @ _ -> int @ _
     val first : string @ 'm0 -> string @ _ -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val plus3 : int @ _ -> int @ _ -> int @ _ -> int @ _
-    val apply2 : ('a @ 'm0 -> ('b @ 'm1 -> 'c @ 'm2) @ _) @ _ -> 'a @ 'm3 -> 'b @ 'm4 -> 'c @ 'm5 with portable <= 'm0 and portable <= 'm1 and 'm2 <= 'm5 and stage('m3) <= stage('m0) and provenance('m3) <= provenance('m0) and meet(locality('m3), regional) <= locality('m0) and access('m3) <= access('m0) and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1)
-    val fold : option['a] @ 'm0 -> 'b @ 'm1 -> ('b @ 'm2 -> ('a @ 'm3 -> 'b @ 'm4) @ _) @ _ -> 'b @ 'm5 with stage('m0) <= stage('m3) and provenance('m0) <= provenance('m3) and meet(locality('m0), regional) <= locality('m3) and access('m0) <= access('m3) and stage('m0) <= stage('m5) and stage('m1) <= stage('m2) and provenance('m1) <= provenance('m2) and meet(locality('m1), regional) <= locality('m2) and access('m1) <= access('m2) and 'm1 <= 'm5 and release(locality('m1)) <= locality('m5) and portable <= 'm2 and portable <= 'm3 and 'm4 <= 'm5
+    val apply2 : ('a @ 'm0 -> ('b @ 'm1 -> 'c @ 'm2) @ _) @ _ -> 'a @ 'm3 -> 'b @ 'm4 -> 'c @ 'm5 with portable <= 'm0 and portable <= 'm1 and 'm2 <= 'm5 and stage('m3) <= stage('m0) and provenance('m3) <= provenance('m0) and meet(locality('m3), regional) <= locality('m0) and access('m3) <= access('m0) and ownership('m3) <= ownership('m0) and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and ownership('m4) <= ownership('m1)
+    val fold : option['a] @ 'm0 -> 'b @ 'm1 -> ('b @ 'm2 -> ('a @ 'm3 -> 'b @ 'm4) @ _) @ _ -> 'b @ 'm5 with stage('m0) <= stage('m3) and provenance('m0) <= provenance('m3) and meet(locality('m0), regional) <= locality('m3) and access('m0) <= access('m3) and ownership('m0) <= ownership('m3) and stage('m0) <= stage('m5) and stage('m1) <= stage('m2) and provenance('m1) <= provenance('m2) and meet(locality('m1), regional) <= locality('m2) and access('m1) <= access('m2) and ownership('m1) <= ownership('m2) and 'm1 <= 'm5 and release(locality('m1)) <= locality('m5) and portable <= 'm2 and portable <= 'm3 and 'm4 <= 'm5
     val returned : int @ _ -> int @ _ -> int @ _
     |}]
 ;;
@@ -897,7 +897,7 @@ let partial = O.both (Some 1)
   [%expect
     {|
     module O : sig
-      val iter : ('a @ 'm0 -> unit @ _) @ _ -> option['a] @ 'm1 -> unit @ _ with portable <= 'm0 and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and meet(locality('m1), regional) <= locality('m0) and access('m1) <= access('m0)
+      val iter : ('a @ 'm0 -> unit @ _) @ _ -> option['a] @ 'm1 -> unit @ _ with portable <= 'm0 and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and meet(locality('m1), regional) <= locality('m0) and access('m1) <= access('m0) and ownership('m1) <= ownership('m0)
       val both : option['a] @ 'm0 -> option['b] @ 'm0 -> option['a * 'b] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     end
     module P : sig

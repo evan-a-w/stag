@@ -631,7 +631,7 @@ let main =
       implicit module Box_show ['a] : Show with type t = box_val['a]
       implicit module List_show {E : Show} : Show with type t = list[E.t]
       implicit module Int_default : Default with type t = int
-      val show : {S : Show} -> S.t @ _[<= global gc writable] -> string
+      val show : {S : Show} -> S.t @ _[<= global gc writable owned] -> string
       val default : {D : Default} -> D.t
       === sealed ok ===
       === b.stag ===
@@ -1745,14 +1745,14 @@ let main =
       === a.stagi ===
       default %apply.Stag.Sig.const_vals
       val dup_rec : {`a : array[int]; ..'a} @ _[<= global gc writable] -> {`a : array[int]; ..'a} with ..'a : Copy
-      val drop_rec : {`a : Owned.t[int]; ..'a} @ _[<= gc writable] -> unit @ _ with ..'a : Free
+      val drop_rec : {`a : Owned.t[int]; ..'a} @ _[<= gc writable owned] -> unit @ _ with ..'a : Free
       val dup_explicit : {`a : int; ..'a} @ _[<= global gc writable] -> {`a : int; ..'a} with ..'a : Copy
       module type Proto = sig
         type t
         val tag : t -> string
       end
       implicit module Int_proto : Proto with type t = int
-      val run : {P : Proto} -> P.t @ _[<= global gc writable] -> string @@ nonportable
+      val run : {P : Proto} -> P.t @ _[<= global gc writable owned] -> string @@ nonportable
       === sealed ok ===
       === b.stag ===
       module A : sig

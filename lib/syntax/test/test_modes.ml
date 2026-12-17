@@ -45,7 +45,7 @@ let%expect_test "mode expressions" =
     ((Let x () () ((ty (Con int ())) (mode (Atoms (Const)))) (Lit (Int 1))))
     t.stag:1:14-19: `local` and `local` are both locality modes
     t.stag:1:17-23: `regional` and `global` are both locality modes
-    t.stag:1:8-13: unknown mode `bogus`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`
+    t.stag:1:8-13: unknown mode `bogus`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`, `owned`, `borrowed`
     t.stag:1:8-9: expected a mode like `local`, or a mode variable like `'m`, found `=`
     |}]
 ;;
@@ -375,7 +375,7 @@ let f : 'a @ 'm -> 'a @ 'n with stage('m) <= stage('n) and 'n <= portable = f
     t.stag:1:17-38: a bound is on the whole variable, as in `'m <= portable`
     t.stag:1:17-38: a bound is on the whole variable, as in `portable <= 'm`
     t.stag:1:17-32: both sides of a constraint on one axis name it: write `stage('n)` for `'n`
-    t.stag:1:17-23: unknown mode `height`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`
+    t.stag:1:17-23: unknown mode `height`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`, `owned`, `borrowed`
     t.stag:1:17-42: `stage(...)` takes a mode variable, as in `stage('m)`: a mode like `portable` names its axis
     let f : 'a @ 'm -> 'a @ 'n with stage('m) <= stage('n) and 'n <= portable = f
     |}]
@@ -669,7 +669,7 @@ let%expect_test "exclave(...) and bounded modes" =
     t.stag:1:10-11: expected a mode like `global`, found `)`
     t.stag:1:18-24: `global` and `global` are both locality modes
     t.stag:1:11-13: expected a mode like `global`, found `'n`
-    t.stag:1:4-11: unknown mode `exclave`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`
+    t.stag:1:4-11: unknown mode `exclave`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`, `owned`, `borrowed`
     t.stag:1:18-35: `exclave(...)` and bounds like `('m <= global)` are only the mode of a function type's argument or result, as in `t @ 'm -> u @ exclave('m)`
     t.stag:1:18-38: `exclave(...)` and bounds like `('m <= global)` are only the mode of a function type's argument or result, as in `t @ 'm -> u @ exclave('m)`
     t.stag:1:4-33: a mode is only written on a function type's argument or result, as in `t @ local -> u`, or on an annotation, as in `(x : t @ local)`
@@ -746,7 +746,7 @@ let%expect_test "a curried arrow's brackets are its bounds'" =
     t.stag:1:9-10: expected a mode like `local`, or a mode variable like `'m`, found `)`
     t.stag:1:14-15: expected a mode like `global`, found `)`
     t.stag:1:12-14: a mode has at most one mode variable
-    t.stag:1:18-21: unknown mode `int`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`
+    t.stag:1:18-21: unknown mode `int`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`, `owned`, `borrowed`
     |}];
   print
     {|

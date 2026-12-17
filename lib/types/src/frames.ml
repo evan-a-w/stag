@@ -18,15 +18,19 @@ type t =
   { literals : (Coroutine_id.t * Frame_decl.t) Coroutine_id.Table.t
   ; sealed : Sealed.t Frame_id.Table.t
   ; not_by_type : Coroutine_id.Hash_set.t
+  ; ownership : (int * Mode.Var.t) list Coroutine_id.Table.t
   }
 
 let create () =
   { literals = Coroutine_id.Table.create ()
   ; sealed = Frame_id.Table.create ()
   ; not_by_type = Coroutine_id.Hash_set.create ()
+  ; ownership = Coroutine_id.Table.create ()
   }
 ;;
 
+let record_ownership t id owns = Hashtbl.set t.ownership ~key:id ~data:owns
+let find_ownership t id = Hashtbl.find t.ownership id
 let record_literal t id decl = Hashtbl.set t.literals ~key:id ~data:(id, decl)
 
 module Copy_mismatch = struct

@@ -461,7 +461,7 @@ let rec mode_expr t : Mode_expr.t =
                "a locality comes before the mode variable, as in `%s %s`"
                name
                (Mode_expr.Var_name.to_string var)
-           | (Stage | Provenance | Access), _ ->
+           | (Stage | Provenance | Access | Ownership), _ ->
              sprintf
                "the mode variable `%s` already gives the %s"
                (Mode_expr.Var_name.to_string var)

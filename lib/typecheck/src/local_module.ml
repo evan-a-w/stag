@@ -458,6 +458,13 @@ let of_compiled_param
             }
           | Val v ->
             let ident = Program_env.fresh_ident program v.name in
+            (* A parameter's value is its argument's, which specialisation
+               refers to where it is used: a frame never holds it. *)
+            Program_env.add_info program ident ~ty:v.scheme ~level;
+            Typed.Ident.map_info
+              ident
+              ~owner:(Program_env.owner program)
+              ~f:(fun info -> { info with polymorphic = true });
             let mode =
               Binding.of_mode
                 (Mode_rules.annotated_sig

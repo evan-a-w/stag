@@ -238,8 +238,8 @@ let leak (u : unit) = saved <- M.f (stack_ (Ptr.make 5))
 |};
   [%expect
     {|
-    The value f has type 'a @ 'm0 -> 'a @ _[>= access('m0)] with 'a : pointer_free, which is not as general as the type 'a @ local -> 'a of the signature
-    The value f has type 'a @ 'm0 -> 'a @ _[>= access('m0)] with 'a : pointer_free, which is not as general as the type 'a -> 'a of the signature
+    The value f has type 'a @ 'm0 -> 'a @ _[>= access('m0), >= ownership('m0)] with 'a : pointer_free, which is not as general as the type 'a @ local -> 'a of the signature
+    The value f has type 'a @ 'm0 -> 'a @ _[>= access('m0), >= ownership('m0)] with 'a : pointer_free, which is not as general as the type 'a -> 'a of the signature
     |}]
 ;;
 

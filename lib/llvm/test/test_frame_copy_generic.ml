@@ -13,7 +13,7 @@ type once['a] = { started : bool; v : 'a }
 implicit module Once_copy ['a] : Copy with type t = once['a] = struct
   type t = once['a]
   let free (_ : t @ local) = ()
-  let copy (x : t) = x
+  let copy (x : t @ borrowed) = Unsafe.assume_owned x
 end
 let body = fun (_ : unit) =>
   let c = { started = true; v = "x" } in
@@ -91,16 +91,16 @@ module H : sig
   type t['a]
   implicit module T_copy ['a] : Copy with type t = t['a]
   val make : 'a -> t['a]
-  val read : t['a] -> (unit =[int]=> 'a)[_ : Copy]
+  val read : t[int] -> (unit =[int]=> int)[_ : Copy]
 end = struct
   type t['a] = {cell : ptr['a]}
   implicit module T_copy ['a] : Copy with type t = t['a] = struct
     type nonrec t = t['a]
     let free (_ : t @ local) = ()
-    let copy (x : t) = x
+    let copy (x : t @ borrowed) = Unsafe.assume_owned x
   end
   let make (x : 'a) : t['a] = {cell = Ptr.make x}
-  let read (n : t['a]) = fun (_ : unit) =>
+  let read (n : t[int]) = fun (_ : unit) =>
     yield 0;
     n.cell.*
 end

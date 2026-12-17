@@ -824,7 +824,7 @@ let main =
     File "global_closure.stag", line 9, characters 25-29:
     9 |   fun (a : int * int) -> copy a
                                  ^^^^
-    Error: This is local, because it is allocated by [stack_] (at global_closure.stag:3:10-29), then it is part of the value (at global_closure.stag:3:10-29), then p is captured by a closure (at global_closure.stag:7:35-36), then the closure is made (at global_closure.stag:7:4-38), then copy is captured by a closure (at global_closure.stag:9:25-29), then C.copy is captured by a closure (at <prelude>:33:38-44), then the closure is made (at global_closure.stag:9:25-29), but must be at most regional, because it is passed in a tail call, after the current region has ended (mark the call [@nontail]) (at global_closure.stag:9:25-29)
+    Error: This is local, because it is allocated by [stack_] (at global_closure.stag:3:10-29), then it is part of the value (at global_closure.stag:3:10-29), then p is captured by a closure (at global_closure.stag:7:35-36), then the closure is made (at global_closure.stag:7:4-38), then copy is captured by a closure (at global_closure.stag:9:25-29), then C.copy is captured by a closure (at <prelude>:33:49-55), then the closure is made (at global_closure.stag:9:25-29), but must be at most regional, because it is passed in a tail call, after the current region has ended (mark the call [@nontail]) (at global_closure.stag:9:25-29)
     === level0_nonportable_local_implicit_in_quote ===
     File "quote_stage.stag", line 9, characters 22-26:
     9 |   .< fun (x : int) -> copy (1, x) >.
@@ -1152,12 +1152,12 @@ let%expect_test "lazily-forced compile-time splice does not leak active \
 module type Copy = sig
   type t
   val free : t @ local -> unit
-  val copy : t -> t
+  val copy : t @ borrowed -> t
 end
 implicit module M ['m : mode] : Copy with type t = ptr[int @@ 'm] = struct
   type t = ptr[int @@ 'm]
   let free (_ : t @ local) : unit = ()
-  let copy (p : t) : t =
+  let copy (p : t @ borrowed) : t =
     let _ = Helper.tag in
     let _ : int = .~(
       let f (x : ptr[int] @ 'm) : ptr[int] @ global =
@@ -1167,7 +1167,7 @@ implicit module M ['m : mode] : Copy with type t = ptr[int @@ 'm] = struct
       let _ = f (Ptr.make 1) in
       .< 99 >.
     ) in
-    p
+    Unsafe.assume_owned p
 end
 let main =
   let p = Ptr.make 7 in

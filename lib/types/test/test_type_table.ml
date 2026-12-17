@@ -68,15 +68,15 @@ let%expect_test "a cycle through an arrow" =
           (arg_mode
            (Fixed
             ((stage Nonportable) (provenance Gc) (locality Global)
-             (access Writable))))
+             (access Writable) (ownership Owned))))
           (res_mode
            (Fixed
             ((stage Nonportable) (provenance Gc) (locality Global)
-             (access Writable))))
+             (access Writable) (ownership Owned))))
           (curry
            (Fixed
             ((stage Nonportable) (provenance Gc) (locality Regional)
-             (access Writable))))))))))
+             (access Writable) (ownership Owned))))))))))
     (Ok ())
     ((index 0) (roots (0)) (entries ((Con int ()))))
     ((index 1) (roots (1))
@@ -86,15 +86,15 @@ let%expect_test "a cycle through an arrow" =
         (arg_mode
          (Fixed
           ((stage Nonportable) (provenance Gc) (locality Global)
-           (access Writable))))
+           (access Writable) (ownership Owned))))
         (res_mode
          (Fixed
           ((stage Nonportable) (provenance Gc) (locality Global)
-           (access Writable))))
+           (access Writable) (ownership Owned))))
         (curry
          (Fixed
           ((stage Nonportable) (provenance Gc) (locality Regional)
-           (access Writable))))))))
+           (access Writable) (ownership Owned))))))))
     |}]
 ;;
 

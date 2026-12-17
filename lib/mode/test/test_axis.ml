@@ -46,12 +46,18 @@ let%expect_test "axes are chains" =
 
 let%expect_test "constant modes are ordered axis by axis" =
   let a : Const.t =
-    { stage = Const; provenance = Gc; locality = Local; access = Read_only }
+    { stage = Const
+    ; provenance = Gc
+    ; locality = Local
+    ; access = Read_only
+    ; ownership = Owned
+    }
   and b : Const.t =
     { stage = Portable
     ; provenance = Static
     ; locality = Global
     ; access = Writable
+    ; ownership = Owned
     }
   in
   print_s
@@ -69,15 +75,18 @@ let%expect_test "constant modes are ordered axis by axis" =
   [%expect
     {|
     ((min
-      ((stage Const) (provenance Static) (locality Global) (access Writable)))
+      ((stage Const) (provenance Static) (locality Global) (access Writable)
+       (ownership Owned)))
      (max
       ((stage Nonportable) (provenance External) (locality Local)
-       (access Read_only)))
+       (access Read_only) (ownership Borrowed)))
      (a_le_b false) (b_le_a false) (a_le_join true) (meet_le_b true)
      (join
-      ((stage Portable) (provenance Gc) (locality Local) (access Read_only)))
+      ((stage Portable) (provenance Gc) (locality Local) (access Read_only)
+       (ownership Owned)))
      (meet
-      ((stage Const) (provenance Static) (locality Global) (access Writable)))
+      ((stage Const) (provenance Static) (locality Global) (access Writable)
+       (ownership Owned)))
      (locality_of_a Local))
     |}]
 ;;
@@ -102,6 +111,7 @@ let%expect_test "every axis is total, ordered by index" =
     ((axis provenance) (total true))
     ((axis locality) (total true))
     ((axis access) (total true))
+    ((axis ownership) (total true))
     |}]
 ;;
 

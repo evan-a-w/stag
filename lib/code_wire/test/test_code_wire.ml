@@ -178,7 +178,7 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
       ((viewpoint ("")) (loc test.stag:2:12-13)
        (expr ((desc (Lit (Int 1))) (ty ((instance 0) (entry 0)))))
        (instances (((entries ((Con int ())))))) (captures ()))))
-    ((bytes 510) (same_through_c true)
+    ((bytes 513) (same_through_c true)
      (read
       ((viewpoint ("")) (loc test.stag:3:12-75)
        (expr
@@ -221,16 +221,16 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
              (res_mode
               (Fixed
                ((stage Nonportable) (provenance Gc) (locality Global)
-                (access Writable))))
+                (access Writable) (ownership Owned))))
              (curry
               (Fixed
                ((stage Nonportable) (provenance Gc) (locality Regional)
-                (access Writable)))))
+                (access Writable) (ownership Owned)))))
             (Arrow (arg 0) (res 7) (arg_mode (Var 5)) (res_mode (Var 4))
              (curry
               (Fixed
                ((stage Nonportable) (provenance Gc) (locality Regional)
-                (access Writable))))))))))
+                (access Writable) (ownership Owned))))))))))
        (captures ()))))
     ((bytes 378) (same_through_c true)
      (read
@@ -495,16 +495,16 @@ let d = .< fun (x @ portable) -> let g (y @ local) = Int.add x y in g >.
          (res_mode
           (Fixed
            ((stage Nonportable) (provenance Gc) (locality Global)
-            (access Writable))))
+            (access Writable) (ownership Owned))))
          (curry
           (Fixed
            ((stage Nonportable) (provenance Gc) (locality Regional)
-            (access Writable)))))
+            (access Writable) (ownership Owned)))))
         (Arrow (arg 0) (res 3) (arg_mode (Var 8)) (res_mode (Var 7))
          (curry
           (Fixed
            ((stage Nonportable) (provenance Gc) (locality Regional)
-            (access Writable)))))))))
+            (access Writable) (ownership Owned)))))))))
     |}]
 ;;
 
@@ -559,13 +559,15 @@ let f (x : int) (s : string @ portable) = .< (x, s, x) >.
       (kind
        (Plain (ty ((instance 0) (entry 0)))
         (binding
-         ((stage Const) (provenance Static) (locality Global) (access Writable)))
+         ((stage Const) (provenance Static) (locality Global) (access Writable)
+          (ownership Owned)))
         (box ((bytes 8) (ptr_bitmap ()))))))
      ((ident s/1) (direct true)
       (kind
        (Plain (ty ((instance 0) (entry 1)))
         (binding
-         ((stage Const) (provenance Static) (locality Global) (access Writable)))
+         ((stage Const) (provenance Static) (locality Global) (access Writable)
+          (ownership Owned)))
         (box ((bytes 8) (ptr_bitmap (1))))))))
     ((desc
       (Tuple
@@ -733,8 +735,8 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
         (kind
          (Plain (ty ((instance 0) (entry 2)))
           (binding
-           ((stage Const) (provenance Static) (locality Global)
-            (access Writable)))
+           ((stage Const) (provenance Static) (locality Global) (access Writable)
+            (ownership Owned)))
           (box ((bytes 8) (ptr_bitmap (1)))))))))
      (instances
       (((entries
@@ -743,7 +745,7 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
            (mode
             (Fixed
              ((stage Nonportable) (provenance Gc) (locality Global)
-              (access Writable)))))
+              (access Writable) (ownership Owned)))))
           (Code (inner 0) (context 1) (mode (Var 0)))))))))
     (unfixed
      (captures
@@ -751,8 +753,8 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
         (kind
          (Plain (ty ((instance 0) (entry 2)))
           (binding
-           ((stage Const) (provenance Static) (locality Global)
-            (access Writable)))
+           ((stage Const) (provenance Static) (locality Global) (access Writable)
+            (ownership Owned)))
           (box ((bytes 8) (ptr_bitmap (1)))))))))
      (instances
       (((entries
@@ -836,8 +838,8 @@ let f (c1 : <int>{} @ portable) (c2 : <int>{} @ portable) =
         (Code (inner 0) (context 1)
          (mode
           (Fixed
-           ((stage Const) (provenance Static) (locality Global)
-            (access Writable))))))
+           ((stage Const) (provenance Static) (locality Global) (access Writable)
+            (ownership Owned))))))
        (c2 (Code (inner 0) (context 1) (mode (Var 0)))))))
     (conflicting_fixed
      (cap_entries
@@ -845,13 +847,14 @@ let f (c1 : <int>{} @ portable) (c2 : <int>{} @ portable) =
         (Code (inner 0) (context 1)
          (mode
           (Fixed
-           ((stage Const) (provenance Static) (locality Global)
-            (access Writable))))))
+           ((stage Const) (provenance Static) (locality Global) (access Writable)
+            (ownership Owned))))))
        (c2
         (Code (inner 0) (context 1)
          (mode
           (Fixed
-           ((stage Const) (provenance Static) (locality Local) (access Writable)))))))))
+           ((stage Const) (provenance Static) (locality Local) (access Writable)
+            (ownership Owned)))))))))
     |}]
 ;;
 

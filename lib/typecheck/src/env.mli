@@ -25,6 +25,9 @@ module Lock : sig
       | Region
       (** [region_ e]: [e] is in a region of its own, so what is local outside
           it outlives it, as for a closure's body, but nothing is captured. *)
+      | Frame of Frame_owns.t
+      (** A coroutine's body, inside the closure lock of its frame, with the
+          ownership its captures are used at. *)
   end
 
   type t =

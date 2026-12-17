@@ -117,7 +117,7 @@ let%expect_test "a mode argument's fixed locality isn't compared" =
   [%expect
     {|
     val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
-    val s : 'a @ const static -> ptr['a @@ const static] @ _ -> 'a @ 'm0 with 'm0 <= regional
+    val s : 'a @ 'm0 -> ptr['a @@ 'm0] @ _ -> 'a @ 'm1 with 'm0 <= 'm1 and 'm0 <= global const writable and 'm1 <= regional
     |}]
 ;;
 

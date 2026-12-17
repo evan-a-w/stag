@@ -10,6 +10,10 @@ module Run_result : sig
 end
 
 val with_temp_dir : f:(string -> 'a) -> 'a
+
+(** Typecheck [source], printing its errors (or [checks]). *)
+val print_check_errors : string -> unit
+
 val lower_source_exn : string -> Core_ir.Program.t
 val run_process : dir:string -> prog:string -> args:string list -> Run_result.t
 val run_exe : ?argv:string list -> string -> Run_result.t

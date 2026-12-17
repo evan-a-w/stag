@@ -661,7 +661,7 @@ let _ = slot <- Some (M.mk 1)
     val same : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
     val need_global : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
     val need_writable : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable
-    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1)
+    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1) and ownership('m0) <= ownership('m1)
     module M : sig
       type t
       val mk : int -> t
@@ -957,7 +957,7 @@ end
 |};
   [%expect
     {|
-    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1)
+    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1) and ownership('m0) <= ownership('m1)
     module M : sig
       type t
       val q : <t -> t>{}
@@ -988,7 +988,7 @@ let need_pf (x : 'a with 'a : pointer_free) =
       type t
       val q : <t -> t>{}
     end
-    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1)
+    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1) and ownership('m0) <= ownership('m1)
     |}];
   (* Symmetric reverse: M.need_pf declared first, outer_q finishes first and
      awaits M.need_pf, applying it to M.t outside M -> REJECTED. *)
@@ -1041,7 +1041,7 @@ end
 |};
   [%expect
     {|
-    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1)
+    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1) and ownership('m0) <= ownership('m1)
     module M : sig
       type t
       val q : <'a -> 'a>{} with 'a : pointer_free

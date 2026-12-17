@@ -609,6 +609,7 @@ let decode
         | "Provenance", 0 -> Provenance
         | "Locality", 0 -> Locality
         | "Access", 0 -> Access
+        | "Ownership", 0 -> Ownership
         | _ -> raise Bad_arguments)
   and mode_atom cursor : Mode_expr.Atom.t =
     variant
@@ -689,7 +690,7 @@ let decode
                  let atom = mode_atom c in
                  match Mode_expr.Atom.axis atom with
                  | Locality -> atom
-                 | Stage | Provenance | Access ->
+                 | Stage | Provenance | Access | Ownership ->
                    unexpected ~expected:"a locality" c)
              in
              Var_at (locality, arg 1 mode_var)

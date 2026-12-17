@@ -8,6 +8,7 @@ module Axis : sig
     | Provenance
     | Locality
     | Access
+    | Ownership
   [@@deriving sexp_of, compare, equal]
 
   val to_string : t -> string
@@ -27,6 +28,8 @@ module Atom : sig
     | Local
     | Writable
     | Read_only
+    | Owned
+    | Borrowed
   [@@deriving sexp, compare, equal, enumerate]
 
   val axis : t -> Axis.t

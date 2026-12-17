@@ -21,6 +21,7 @@ let%expect_test "a fresh variable is unconstrained, a constant one fixed" =
       ; provenance = Static
       ; locality = Global
       ; access = Writable
+      ; ownership = Owned
       }
     |> ok_exn
   in
@@ -37,16 +38,18 @@ let%expect_test "a fresh variable is unconstrained, a constant one fixed" =
   [%expect
     {|
     ((m0.stage Const..Nonportable) (m0.provenance Static..External)
-     (m0.locality Global..Local) (m0.access Writable..Read_only))
+     (m0.locality Global..Local) (m0.access Writable..Read_only)
+     (m0.ownership Owned..Borrowed))
     ((m1.stage Const) (m1.provenance Static) (m1.locality Global)
-     (m1.access Writable))
+     (m1.access Writable) (m1.ownership Owned))
     ((m2.stage Nonportable) (m2.provenance External) (m2.locality Local)
-     (m2.access Read_only))
+     (m2.access Read_only) (m2.ownership Borrowed))
     ((lower
-      ((stage Const) (provenance Static) (locality Global) (access Writable)))
+      ((stage Const) (provenance Static) (locality Global) (access Writable)
+       (ownership Owned)))
      (upper
       ((stage Nonportable) (provenance External) (locality Local)
-       (access Read_only)))
+       (access Read_only) (ownership Borrowed)))
      (ids (0 1 2)))
     |}]
 ;;
@@ -69,23 +72,25 @@ let%expect_test "const implies static" =
     {|
     (Ok ())
     ((m0.stage Const) (m0.provenance Static) (m0.locality Global..Local)
-     (m0.access Writable..Read_only))
+     (m0.access Writable..Read_only) (m0.ownership Owned..Borrowed))
     (Ok ())
     ((m1.stage Portable..Nonportable) (m1.provenance Gc..External)
-     (m1.locality Global..Local) (m1.access Writable..Read_only))
+     (m1.locality Global..Local) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     (Error
      ("Mode mismatch" (var m1) (axis stage) (lower Portable) (upper Const)
       (lower_because (allocated "const implies static"))
       (upper_because ("used at compile time"))))
     ((m1.stage Portable..Nonportable) (m1.provenance Gc..External)
-     (m1.locality Global..Local) (m1.access Writable..Read_only))
+     (m1.locality Global..Local) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     (Ok ())
     (Error
      ("Mode mismatch" (var m2) (axis provenance) (lower External) (upper Static)
       (lower_because ("from C"))
       (upper_because ("used at compile time" "const implies static"))))
     ((m2.stage Const) (m2.provenance Static) (m2.locality Global..Local)
-     (m2.access Writable..Read_only))
+     (m2.access Writable..Read_only) (m2.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -110,17 +115,19 @@ let%expect_test "what is allocated at run time is gc unless it is const" =
     {|
     (Ok ())
     ((m0.stage Portable..Nonportable) (m0.provenance Gc..External)
-     (m0.locality Global..Local) (m0.access Writable..Read_only))
+     (m0.locality Global..Local) (m0.access Writable..Read_only)
+     (m0.ownership Owned..Borrowed))
     (Ok ())
     ((m1.stage Const) (m1.provenance Static) (m1.locality Global..Local)
-     (m1.access Writable..Read_only))
+     (m1.access Writable..Read_only) (m1.ownership Owned..Borrowed))
     (Ok ())
     (Error
      ("Mode mismatch" (var m2) (axis provenance) (lower Gc) (upper Static)
       (lower_because ("made at run time" allocated))
       (upper_because ("annotated static"))))
     ((m2.stage Portable..Nonportable) (m2.provenance Gc..External)
-     (m2.locality Global..Local) (m2.access Writable..Read_only))
+     (m2.locality Global..Local) (m2.access Writable..Read_only)
+     (m2.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -143,21 +150,27 @@ let%expect_test "bounds propagate along edges, and errors explain them" =
     (Ok ())
     (Ok ())
     ((m0.stage Const..Portable) (m0.provenance Static..External)
-     (m0.locality Regional..Local) (m0.access Writable..Read_only))
+     (m0.locality Regional..Local) (m0.access Writable..Read_only)
+     (m0.ownership Owned..Borrowed))
     ((m1.stage Const..Portable) (m1.provenance Static..External)
-     (m1.locality Regional..Local) (m1.access Writable..Read_only))
+     (m1.locality Regional..Local) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     ((m2.stage Const..Portable) (m2.provenance Static..External)
-     (m2.locality Regional..Local) (m2.access Writable..Read_only))
+     (m2.locality Regional..Local) (m2.access Writable..Read_only)
+     (m2.ownership Owned..Borrowed))
     (Error
      ("Mode mismatch" (var m2) (axis locality) (lower Regional) (upper Global)
       (lower_because ("a is a parameter" "a flows to b" "b flows to c"))
       (upper_because ("c is returned"))))
     ((m0.stage Const..Portable) (m0.provenance Static..External)
-     (m0.locality Regional..Local) (m0.access Writable..Read_only))
+     (m0.locality Regional..Local) (m0.access Writable..Read_only)
+     (m0.ownership Owned..Borrowed))
     ((m1.stage Const..Portable) (m1.provenance Static..External)
-     (m1.locality Regional..Local) (m1.access Writable..Read_only))
+     (m1.locality Regional..Local) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     ((m2.stage Const..Portable) (m2.provenance Static..External)
-     (m2.locality Regional..Local) (m2.access Writable..Read_only))
+     (m2.locality Regional..Local) (m2.access Writable..Read_only)
+     (m2.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -179,6 +192,7 @@ let%expect_test "a failed constraint changes nothing" =
        ; provenance = Gc
        ; locality = Local
        ; access = Writable
+       ; ownership = Owned
        }
        (reason "all at once"));
   show [ b ];
@@ -191,27 +205,33 @@ let%expect_test "a failed constraint changes nothing" =
     (Ok ())
     (Ok ())
     ((m0.stage Portable..Nonportable) (m0.provenance Static..External)
-     (m0.locality Local) (m0.access Writable..Read_only))
+     (m0.locality Local) (m0.access Writable..Read_only)
+     (m0.ownership Owned..Borrowed))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global) (m1.access Writable..Read_only))
+     (m1.locality Global) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     (Error
      ("Mode mismatch" (var m1) (axis locality) (lower Local) (upper Global)
       (lower_because ("a is local" "a flows to b"))
       (upper_because ("b is returned"))))
     ((m0.stage Portable..Nonportable) (m0.provenance Static..External)
-     (m0.locality Local) (m0.access Writable..Read_only))
+     (m0.locality Local) (m0.access Writable..Read_only)
+     (m0.ownership Owned..Borrowed))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global) (m1.access Writable..Read_only))
+     (m1.locality Global) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     (Error
      ("Mode mismatch" (var m1) (axis locality) (lower Local) (upper Global)
       (lower_because ("all at once")) (upper_because ("b is returned"))))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global) (m1.access Writable..Read_only))
+     (m1.locality Global) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     (Ok ())
     ((m0.stage Portable..Nonportable) (m0.provenance Static..External)
-     (m0.locality Local) (m0.access Writable..Read_only))
+     (m0.locality Local) (m0.access Writable..Read_only)
+     (m0.ownership Owned..Borrowed))
     ((m1.stage Const) (m1.provenance Static) (m1.locality Global)
-     (m1.access Writable..Read_only))
+     (m1.access Writable..Read_only) (m1.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -229,9 +249,11 @@ let%expect_test "equate" =
     (Ok ())
     (Ok ())
     ((m0.stage Const..Nonportable) (m0.provenance Static..Gc)
-     (m0.locality Regional..Local) (m0.access Writable..Read_only))
+     (m0.locality Regional..Local) (m0.access Writable..Read_only)
+     (m0.ownership Owned..Borrowed))
     ((m1.stage Const..Nonportable) (m1.provenance Static..Gc)
-     (m1.locality Regional..Local) (m1.access Writable..Read_only))
+     (m1.locality Regional..Local) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -245,6 +267,7 @@ let%expect_test "crossing" =
       ; provenance = External
       ; locality = Local
       ; access = Writable
+      ; ownership = Owned
       }
     |> ok_exn
   in
@@ -257,6 +280,7 @@ let%expect_test "crossing" =
          ; provenance = Static
          ; locality = Global
          ; access = Writable
+         ; ownership = Owned
          }
          (reason "target"));
     t
@@ -333,9 +357,11 @@ let%expect_test "crossing" =
       (lower_because ("a is a parameter" "an int"))
       (upper_because ("b is const"))))
     ((m10.stage Nonportable) (m10.provenance Static..External)
-     (m10.locality Local) (m10.access Writable..Read_only))
+     (m10.locality Local) (m10.access Writable..Read_only)
+     (m10.ownership Owned..Borrowed))
     ((m11.stage Portable..Nonportable) (m11.provenance Static..External)
-     (m11.locality Global..Local) (m11.access Writable..Read_only))
+     (m11.locality Global..Local) (m11.access Writable..Read_only)
+     (m11.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -358,15 +384,15 @@ let%expect_test "defaulting" =
     (Ok ())
     (Ok ())
     ((m0.stage Const) (m0.provenance Static) (m0.locality Regional)
-     (m0.access Writable))
+     (m0.access Writable) (m0.ownership Owned))
     ((m1.stage Const) (m1.provenance Static) (m1.locality Regional)
-     (m1.access Writable))
+     (m1.access Writable) (m1.ownership Owned))
     (Ok ())
     (Ok ())
     ((m2.stage Portable) (m2.provenance External) (m2.locality Local)
-     (m2.access Read_only))
+     (m2.access Read_only) (m2.ownership Borrowed))
     ((m3.stage Portable) (m3.provenance External) (m3.locality Local)
-     (m3.access Read_only))
+     (m3.access Read_only) (m3.ownership Borrowed))
     |}]
 ;;
 
@@ -381,6 +407,7 @@ let%expect_test "a constant that is const but not static is rejected" =
          ; provenance = External
          ; locality = Global
          ; access = Writable
+         ; ownership = Owned
          }
        : (Var.t, Error.t) Result.t)];
   [%expect
@@ -437,9 +464,10 @@ let%expect_test "equate failing on its second half changes nothing" =
       (lower_because ("b is local" unified)) (upper_because ("a is returned"))))
     (Ok ())
     ((m0.stage Nonportable) (m0.provenance Static..External) (m0.locality Global)
-     (m0.access Writable..Read_only))
+     (m0.access Writable..Read_only) (m0.ownership Owned..Borrowed))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Local) (m1.access Writable..Read_only))
+     (m1.locality Local) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -496,6 +524,7 @@ let%expect_test "lower bounds assuming some variables at their upper bounds" =
     ((stage Nonportable) (provenance External) (locality Regional))
     ((stage Const) (provenance Static) (locality Global))
     ((m3.stage Const..Nonportable) (m3.provenance Static..External)
-     (m3.locality Global..Local) (m3.access Writable..Read_only))
+     (m3.locality Global..Local) (m3.access Writable..Read_only)
+     (m3.ownership Owned..Borrowed))
     |}]
 ;;

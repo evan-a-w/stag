@@ -17,7 +17,7 @@ let boxed (b : box[_]) = b
 |};
   [%expect
     {|
-    val deref : ptr['a] @ 'm0 -> 'a @ 'm1 with access('m0) <= access('m1) and nonportable gc <= 'm1
+    val deref : ptr['a] @ 'm0 -> 'a @ 'm1 with access('m0) <= access('m1) and ownership('m0) <= ownership('m1) and nonportable gc <= 'm1
     val first : list[int] @ _ -> int @ _
     val any : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val pair : 'a * 'b @ 'm0 -> 'a * 'b @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
@@ -48,7 +48,7 @@ let run (_ : unit) =
 |};
   [%expect
     {|
-    val step : ptr[(unit =[int]=> string)['a]] @ 'm0 -> step[int, string] @ 'm1 with 'a : unsized and 'm0 <= gc writable and nonportable gc <= 'm1
+    val step : ptr[(unit =[int]=> string)['a]] @ 'm0 -> step[int, string] @ 'm1 with 'a : unsized and 'm0 <= gc writable owned and nonportable gc <= 'm1
     val run : unit @ _ -> step[int, string] @ 'm0 with nonportable gc <= 'm0
     |}]
 ;;

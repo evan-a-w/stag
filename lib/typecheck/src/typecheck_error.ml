@@ -411,6 +411,7 @@ module Kind = struct
     | Locality_in_mode_argument
     | Relative_locality_modality
     | Writable_modality
+    | Owned_modality
     | Mode_variable_in_declaration of Syntax.Mode_expr.Var_name.t
     | Pointer_free_in_declaration of Syntax.Mode_expr.Layout_var.t
     | Unsized_in_declaration of Syntax.Mode_expr.Layout_var.t
@@ -762,6 +763,7 @@ let splice_evaluation_error t =
     | Locality_in_mode_argument
     | Relative_locality_modality
     | Writable_modality
+    | Owned_modality
     | Mode_variable_in_declaration _
     | Pointer_free_in_declaration _
     | Unsized_in_declaration _
@@ -1809,6 +1811,9 @@ let rec kind_message (kind : Kind.t) ~show =
   | Writable_modality ->
     "A modality can't be [writable]: access is deep, so what is read from a \
      [read_only] block is [read_only] whatever its field's modality"
+  | Owned_modality ->
+    "A modality can't be [owned]: ownership is deep, so what is read from a \
+     [borrowed] block is [borrowed] whatever its field's modality"
   | Misplaced_mut ->
     "Only an entry of a code type's context can be [mut] or [immut], for a \
      variable the code assigns or doesn't"

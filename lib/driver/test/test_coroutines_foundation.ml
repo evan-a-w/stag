@@ -219,7 +219,7 @@ let bad_call (m : (module S)) : int =
     File "a.stag", line 3, characters 2-50:
     3 |   val f : Stag.Type.t['a] -> int with 'a : unsized
           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: The value f has type Stag.Type.t['a] @ _[<= global gc writable] -> int @ _, which is not as general as the type Stag.Type.t['a] -> int with 'a : unsized of the signature
+    Error: The value f has type Stag.Type.t['a] @ _[<= global gc writable owned] -> int @ _, which is not as general as the type Stag.Type.t['a] -> int with 'a : unsized of the signature
     File "a.stag", line 5, characters 2-33:
     5 |   let f t = Stag.Layout.size_of t
           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

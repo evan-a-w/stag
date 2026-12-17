@@ -42,3 +42,25 @@ let held_at (t : t) fresh ~args =
         | Error (_ : Unification_error.t) -> None))
   | _ -> None
 ;;
+
+let owned_use (error : Mode.Error.t) =
+  let at (reason : Mode.Reason.t) =
+    if Loc.equal reason.loc Loc.none
+    then reason.what
+    else sprintf "%s (at %s)" reason.what (Loc.to_string reason.loc)
+  in
+  match error with
+  | Mismatch { upper_because; _ } ->
+    (* From the capture, through its use, to what needs it owned. *)
+    (match List.rev upper_because with
+     | [] -> "a capture is used as owned"
+     | [ only ] -> at only
+     | captured :: use :: rest ->
+       let needs =
+         match List.last rest with
+         | Some origin -> sprintf ", which needs it owned: %s" (at origin)
+         | None -> ""
+       in
+       sprintf "%s, but %s%s" (at captured) (at use) needs)
+  | Unequal _ | Exceeds _ | Has_pointers _ -> "a capture is used as owned"
+;;

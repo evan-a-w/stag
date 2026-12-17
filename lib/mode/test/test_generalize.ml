@@ -32,14 +32,17 @@ let%expect_test "constraints through internal variables are kept, instances \
       (generic (m0.provenance <= m2.provenance)
        (m0.provenance <= (const_is_static m0.stage))))
      (m0.locality Global..Local (generic (m0.locality <= m2.locality)))
-     (m0.access Writable..Read_only (generic (m0.access <= m2.access))))
+     (m0.access Writable..Read_only (generic (m0.access <= m2.access)))
+     (m0.ownership Owned..Borrowed (generic (m0.ownership <= m2.ownership))))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global..Local) (m1.access Writable..Read_only))
+     (m1.locality Global..Local) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     ((m2.stage Const..Nonportable (generic))
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
      (m2.locality Global..Local (generic))
-     (m2.access Writable..Read_only (generic)))
+     (m2.access Writable..Read_only (generic))
+     (m2.ownership Owned..Borrowed (generic)))
     |}];
   let instance () =
     let instance = Var.Instance.create ids ~rank:0 in
@@ -52,13 +55,17 @@ let%expect_test "constraints through internal variables are kept, instances \
   [%expect
     {|
     ((m3.stage Const..Nonportable) (m3.provenance Static..Gc)
-     (m3.locality Global..Local) (m3.access Writable..Read_only))
+     (m3.locality Global..Local) (m3.access Writable..Read_only)
+     (m3.ownership Owned..Borrowed))
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Global..Local) (m4.access Writable..Read_only))
+     (m4.locality Global..Local) (m4.access Writable..Read_only)
+     (m4.ownership Owned..Borrowed))
     ((m5.stage Const..Nonportable) (m5.provenance Static..Gc)
-     (m5.locality Global..Local) (m5.access Writable..Read_only))
+     (m5.locality Global..Local) (m5.access Writable..Read_only)
+     (m5.ownership Owned..Borrowed))
     ((m6.stage Const..Nonportable) (m6.provenance Static..External)
-     (m6.locality Global..Local) (m6.access Writable..Read_only))
+     (m6.locality Global..Local) (m6.access Writable..Read_only)
+     (m6.ownership Owned..Borrowed))
     |}];
   ok (Var.at_least x1 Locality Local (reason "local argument"));
   ok (Var.at_most result2 Stage Portable (reason "result in a quote"));
@@ -66,26 +73,32 @@ let%expect_test "constraints through internal variables are kept, instances \
   [%expect
     {|
     ((m3.stage Const..Nonportable) (m3.provenance Static..Gc) (m3.locality Local)
-     (m3.access Writable..Read_only))
+     (m3.access Writable..Read_only) (m3.ownership Owned..Borrowed))
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Local) (m4.access Writable..Read_only))
+     (m4.locality Local) (m4.access Writable..Read_only)
+     (m4.ownership Owned..Borrowed))
     ((m5.stage Const..Portable) (m5.provenance Static..Gc)
-     (m5.locality Global..Local) (m5.access Writable..Read_only))
+     (m5.locality Global..Local) (m5.access Writable..Read_only)
+     (m5.ownership Owned..Borrowed))
     ((m6.stage Const..Portable) (m6.provenance Static..External)
-     (m6.locality Global..Local) (m6.access Writable..Read_only))
+     (m6.locality Global..Local) (m6.access Writable..Read_only)
+     (m6.ownership Owned..Borrowed))
     ((m0.stage Const..Nonportable (generic (m0.stage <= m2.stage)))
      (m0.provenance Static..Gc
       (generic (m0.provenance <= m2.provenance)
        (m0.provenance <= (const_is_static m0.stage))))
      (m0.locality Global..Local (generic (m0.locality <= m2.locality)))
-     (m0.access Writable..Read_only (generic (m0.access <= m2.access))))
+     (m0.access Writable..Read_only (generic (m0.access <= m2.access)))
+     (m0.ownership Owned..Borrowed (generic (m0.ownership <= m2.ownership))))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global..Local) (m1.access Writable..Read_only))
+     (m1.locality Global..Local) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     ((m2.stage Const..Nonportable (generic))
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
      (m2.locality Global..Local (generic))
-     (m2.access Writable..Read_only (generic)))
+     (m2.access Writable..Read_only (generic))
+     (m2.ownership Owned..Borrowed (generic)))
     |}];
   print_result (Var.at_most result1 Locality Global (reason "result returned"));
   [%expect
@@ -120,11 +133,15 @@ let%expect_test "constraints with outer variables" =
      (m2.locality Global..Local
       (generic (m2.locality <= m1.locality) (m0.locality <= m2.locality)))
      (m2.access Writable..Read_only
-      (generic (m2.access <= m1.access) (m0.access <= m2.access))))
+      (generic (m2.access <= m1.access) (m0.access <= m2.access)))
+     (m2.ownership Owned..Borrowed
+      (generic (m2.ownership <= m1.ownership) (m0.ownership <= m2.ownership))))
     ((m0.stage Const..Nonportable) (m0.provenance Static..External)
-     (m0.locality Global..Local) (m0.access Writable..Read_only))
+     (m0.locality Global..Local) (m0.access Writable..Read_only)
+     (m0.ownership Owned..Borrowed))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global..Local) (m1.access Writable..Read_only))
+     (m1.locality Global..Local) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     |}];
   let k1 = Var.Instance.instantiate (Var.Instance.create ids ~rank:0) k in
   ok (Var.at_least outer_in Locality Regional (reason "outer_in is regional"));
@@ -134,9 +151,11 @@ let%expect_test "constraints with outer variables" =
   [%expect
     {|
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Regional..Local) (m4.access Writable..Read_only))
+     (m4.locality Regional..Local) (m4.access Writable..Read_only)
+     (m4.ownership Owned..Borrowed))
     ((m1.stage Nonportable) (m1.provenance Static..External)
-     (m1.locality Regional..Local) (m1.access Writable..Read_only))
+     (m1.locality Regional..Local) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     |}];
   print_result (Var.at_most k1 Locality Global (reason "k1 is returned"));
   [%expect
@@ -164,12 +183,14 @@ let%expect_test "morphisms compose along paths" =
      (m0.provenance Static..External
       (generic (m0.provenance <= (const_is_static m0.stage))))
      (m0.locality Global..Local (generic))
-     (m0.access Writable..Read_only (generic)))
+     (m0.access Writable..Read_only (generic))
+     (m0.ownership Owned..Borrowed (generic)))
     ((m2.stage Const..Nonportable (generic))
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
      (m2.locality Global..Local (generic))
-     (m2.access Writable..Read_only (generic)))
+     (m2.access Writable..Read_only (generic))
+     (m2.ownership Owned..Borrowed (generic)))
     |}];
   let instance = Var.Instance.create ids ~rank:0 in
   let a1 = Var.Instance.instantiate instance a
@@ -179,9 +200,10 @@ let%expect_test "morphisms compose along paths" =
   [%expect
     {|
     ((m3.stage Nonportable) (m3.provenance External) (m3.locality Local)
-     (m3.access Read_only))
+     (m3.access Read_only) (m3.ownership Borrowed))
     ((m4.stage Portable..Nonportable) (m4.provenance Static..External)
-     (m4.locality Global..Local) (m4.access Writable..Read_only))
+     (m4.locality Global..Local) (m4.access Writable..Read_only)
+     (m4.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -200,15 +222,18 @@ let%expect_test "cycles, sharing within an instance, and non-generic variables" 
     ((m0.stage Const..Nonportable (generic (m0.stage <= m1.stage)))
      (m0.provenance Static..External (generic (m0.provenance <= m1.provenance)))
      (m0.locality Global..Local (generic (m0.locality <= m1.locality)))
-     (m0.access Writable..Read_only (generic (m0.access <= m1.access))))
+     (m0.access Writable..Read_only (generic (m0.access <= m1.access)))
+     (m0.ownership Owned..Borrowed (generic (m0.ownership <= m1.ownership))))
     ((m1.stage Const..Nonportable (generic (m1.stage <= m0.stage)))
      (m1.provenance Static..External
       (generic (m1.provenance <= m0.provenance)
        (m1.provenance <= (const_is_static m1.stage))))
      (m1.locality Global..Local (generic (m1.locality <= m0.locality)))
-     (m1.access Writable..Read_only (generic (m1.access <= m0.access))))
+     (m1.access Writable..Read_only (generic (m1.access <= m0.access)))
+     (m1.ownership Owned..Borrowed (generic (m1.ownership <= m0.ownership))))
     ((m2.stage Const..Nonportable) (m2.provenance Static..External)
-     (m2.locality Global..Local) (m2.access Writable..Read_only))
+     (m2.locality Global..Local) (m2.access Writable..Read_only)
+     (m2.ownership Owned..Borrowed))
     (c_is_generic false)
     |}];
   let instance = Var.Instance.create ids ~rank:0 in
@@ -228,9 +253,11 @@ let%expect_test "cycles, sharing within an instance, and non-generic variables" 
     {|
     ((same_copy true) (c_unchanged true) (a1_is_generic false))
     ((m3.stage Const..Nonportable) (m3.provenance Static..External)
-     (m3.locality Local) (m3.access Writable..Read_only))
+     (m3.locality Local) (m3.access Writable..Read_only)
+     (m3.ownership Owned..Borrowed))
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Local) (m4.access Writable..Read_only))
+     (m4.locality Local) (m4.access Writable..Read_only)
+     (m4.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -258,7 +285,9 @@ let%expect_test "nested generalization: an older scheme's variables are \
      (m2.locality Global..Local
       (generic (m2.locality <= m1.locality) (m0.locality <= m2.locality)))
      (m2.access Writable..Read_only
-      (generic (m2.access <= m1.access) (m0.access <= m2.access))))
+      (generic (m2.access <= m1.access) (m0.access <= m2.access)))
+     (m2.ownership Owned..Borrowed
+      (generic (m2.ownership <= m1.ownership) (m0.ownership <= m2.ownership))))
     |}];
   Var.generalize [ p; q ] ~rank:0;
   show [ p; q ];
@@ -269,12 +298,14 @@ let%expect_test "nested generalization: an older scheme's variables are \
       (generic (m0.provenance <= m1.provenance)
        (m0.provenance <= (const_is_static m0.stage))))
      (m0.locality Global..Local (generic (m0.locality <= m1.locality)))
-     (m0.access Writable..Read_only (generic (m0.access <= m1.access))))
+     (m0.access Writable..Read_only (generic (m0.access <= m1.access)))
+     (m0.ownership Owned..Borrowed (generic (m0.ownership <= m1.ownership))))
     ((m1.stage Const..Nonportable (generic))
      (m1.provenance Static..External
       (generic (m1.provenance <= (const_is_static m1.stage))))
      (m1.locality Global..Local (generic))
-     (m1.access Writable..Read_only (generic)))
+     (m1.access Writable..Read_only (generic))
+     (m1.ownership Owned..Borrowed (generic)))
     |}]
 ;;
 
@@ -297,9 +328,11 @@ let%expect_test "instances of the template carry later raised bounds of outer \
       (generic (m1.provenance <= (const_is_static m1.stage))
        (m0.provenance <= m1.provenance)))
      (m1.locality Global..Local (generic (m0.locality <= m1.locality)))
-     (m1.access Writable..Read_only (generic (m0.access <= m1.access))))
+     (m1.access Writable..Read_only (generic (m0.access <= m1.access)))
+     (m1.ownership Owned..Borrowed (generic (m0.ownership <= m1.ownership))))
     ((m2.stage Portable..Nonportable) (m2.provenance Static..External)
-     (m2.locality Global..Local) (m2.access Writable..Read_only))
+     (m2.locality Global..Local) (m2.access Writable..Read_only)
+     (m2.ownership Owned..Borrowed))
     (Error
      ("Mode mismatch" (var m2) (axis stage) (lower Portable) (upper Const)
       (lower_because ("outer is computed" captured))
@@ -327,17 +360,21 @@ let%expect_test "instantiating nested schemes together links the copies" =
   [%expect
     {|
     ((m3.stage Const..Nonportable) (m3.provenance Static..External)
-     (m3.locality Local) (m3.access Writable..Read_only))
+     (m3.locality Local) (m3.access Writable..Read_only)
+     (m3.ownership Owned..Borrowed))
     ((m5.stage Const..Nonportable) (m5.provenance Static..External)
-     (m5.locality Local) (m5.access Writable..Read_only))
+     (m5.locality Local) (m5.access Writable..Read_only)
+     (m5.ownership Owned..Borrowed))
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Local) (m4.access Writable..Read_only))
+     (m4.locality Local) (m4.access Writable..Read_only)
+     (m4.ownership Owned..Borrowed))
     ((m0.stage Const..Nonportable (generic (m0.stage <= m1.stage)))
      (m0.provenance Static..External
       (generic (m0.provenance <= m1.provenance)
        (m0.provenance <= (const_is_static m0.stage))))
      (m0.locality Global..Local (generic (m0.locality <= m1.locality)))
-     (m0.access Writable..Read_only (generic (m0.access <= m1.access))))
+     (m0.access Writable..Read_only (generic (m0.access <= m1.access)))
+     (m0.ownership Owned..Borrowed (generic (m0.ownership <= m1.ownership))))
     ((m2.stage Const..Nonportable
       (generic (m2.stage <= m1.stage) (m0.stage <= m2.stage)))
      (m2.provenance Static..External
@@ -347,7 +384,9 @@ let%expect_test "instantiating nested schemes together links the copies" =
      (m2.locality Global..Local
       (generic (m2.locality <= m1.locality) (m0.locality <= m2.locality)))
      (m2.access Writable..Read_only
-      (generic (m2.access <= m1.access) (m0.access <= m2.access))))
+      (generic (m2.access <= m1.access) (m0.access <= m2.access)))
+     (m2.ownership Owned..Borrowed
+      (generic (m2.ownership <= m1.ownership) (m0.ownership <= m2.ownership))))
     |}]
 ;;
 
@@ -372,9 +411,11 @@ let%expect_test "constraints from outer variables compose morphisms" =
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
      (m2.locality Global..Local (generic))
-     (m2.access Writable..Read_only (generic)))
+     (m2.access Writable..Read_only (generic))
+     (m2.ownership Owned..Borrowed (generic)))
     ((m3.stage Portable..Nonportable) (m3.provenance Static..External)
-     (m3.locality Global..Local) (m3.access Writable..Read_only))
+     (m3.locality Global..Local) (m3.access Writable..Read_only)
+     (m3.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -391,7 +432,8 @@ let%expect_test "cycles through internal variables leave no self constraint" =
      (m0.provenance Static..External
       (generic (m0.provenance <= (const_is_static m0.stage))))
      (m0.locality Global..Local (generic))
-     (m0.access Writable..Read_only (generic)))
+     (m0.access Writable..Read_only (generic))
+     (m0.ownership Owned..Borrowed (generic)))
     |}]
 ;;
 
@@ -419,13 +461,15 @@ let%expect_test "implied constraints are dropped" =
       (generic (m0.provenance <= m1.provenance)
        (m0.provenance <= (const_is_static m0.stage))))
      (m0.locality Global..Local (generic (m0.locality <= m1.locality)))
-     (m0.access Writable..Read_only (generic (m0.access <= m1.access))))
+     (m0.access Writable..Read_only (generic (m0.access <= m1.access)))
+     (m0.ownership Owned..Borrowed (generic (m0.ownership <= m1.ownership))))
     ((m1.stage Const..Nonportable (generic (m1.stage <= m2.stage)))
      (m1.provenance Static..External
       (generic (m1.provenance <= m2.provenance)
        (m1.provenance <= (const_is_static m1.stage))))
      (m1.locality Global..Local (generic (m1.locality <= m2.locality)))
-     (m1.access Writable..Read_only (generic (m1.access <= m2.access))))
+     (m1.access Writable..Read_only (generic (m1.access <= m2.access)))
+     (m1.ownership Owned..Borrowed (generic (m1.ownership <= m2.ownership))))
     |}]
 ;;
 
@@ -446,11 +490,12 @@ let%expect_test "defaulting an outer variable after generalization" =
   [%expect
     {|
     ((m0.stage Const) (m0.provenance Static) (m0.locality Regional)
-     (m0.access Writable))
+     (m0.access Writable) (m0.ownership Owned))
     ((m1.stage Nonportable) (m1.provenance External) (m1.locality Local)
-     (m1.access Read_only))
+     (m1.access Read_only) (m1.ownership Borrowed))
     ((m3.stage Const..Nonportable) (m3.provenance Static..External)
-     (m3.locality Regional..Local) (m3.access Writable..Read_only))
+     (m3.locality Regional..Local) (m3.access Writable..Read_only)
+     (m3.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -474,9 +519,11 @@ let%expect_test "constraints implied only through outer variables are kept, as \
   [%expect
     {|
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Local) (m4.access Writable..Read_only))
+     (m4.locality Local) (m4.access Writable..Read_only)
+     (m4.ownership Owned..Borrowed))
     ((m3.stage Const..Nonportable) (m3.provenance Static..External)
-     (m3.locality Local) (m3.access Writable..Read_only))
+     (m3.locality Local) (m3.access Writable..Read_only)
+     (m3.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -492,7 +539,8 @@ let%expect_test "generalize is not allowed under atomically" =
     {|
     ("cannot be undone, so not allowed under atomically" generalize)
     ((m0.stage Const..Nonportable) (m0.provenance Static..External)
-     (m0.locality Global..Local) (m0.access Writable..Read_only))
+     (m0.locality Global..Local) (m0.access Writable..Read_only)
+     (m0.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -519,7 +567,8 @@ let%expect_test "instances made under a failed atomically are forgotten" =
      ("Mode mismatch" (var m1) (axis locality) (lower Local) (upper Global)
       (lower_because ("x1 is local")) (upper_because ("x1 is global"))))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global) (m1.access Writable..Read_only))
+     (m1.locality Global) (m1.access Writable..Read_only)
+     (m1.ownership Owned..Borrowed))
     |}]
 ;;
 
@@ -550,17 +599,25 @@ let%expect_test "guarded constraints are added once their layout has pointers, \
   [%expect
     {|
     (before
-     (y ((stage Const) (provenance Static) (locality Global) (access Writable))))
+     (y
+      ((stage Const) (provenance Static) (locality Global) (access Writable)
+       (ownership Owned))))
     (after
-     (y ((stage Const) (provenance Static) (locality Local) (access Writable))))
+     (y
+      ((stage Const) (provenance Static) (locality Local) (access Writable)
+       (ownership Owned))))
     |}];
   run ~raise_first:true;
   [%expect
     {|
     (before
-     (y ((stage Const) (provenance Static) (locality Local) (access Writable))))
+     (y
+      ((stage Const) (provenance Static) (locality Local) (access Writable)
+       (ownership Owned))))
     (after
-     (y ((stage Const) (provenance Static) (locality Local) (access Writable))))
+     (y
+      ((stage Const) (provenance Static) (locality Local) (access Writable)
+       (ownership Owned))))
     |}];
   (* A pointer-free layout never adds them; a layout above another has pointers
      once it does. *)
@@ -582,7 +639,9 @@ let%expect_test "guarded constraints are added once their layout has pointers, \
   [%expect
     {|
     (("Layout.has_pointers upper" true)
-     (y ((stage Const) (provenance Static) (locality Local) (access Writable))))
+     (y
+      ((stage Const) (provenance Static) (locality Local) (access Writable)
+       (ownership Owned))))
     |}];
   let annotated = Layout.create layouts in
   ok (Layout.bound_by annotated (reason "annotated pointer_free"));
@@ -621,12 +680,15 @@ let%expect_test "a scheme keeps constraints guarded by a layout not \
      (m0.locality Global..Local
       (generic (m0.locality <= m2.locality unless (l5))))
      (m0.access Writable..Read_only
-      (generic (m0.access <= m2.access unless (l5)))))
+      (generic (m0.access <= m2.access unless (l5))))
+     (m0.ownership Owned..Borrowed
+      (generic (m0.ownership <= m2.ownership unless (l5)))))
     ((m2.stage Const..Nonportable (generic))
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
      (m2.locality Global..Local (generic))
-     (m2.access Writable..Read_only (generic)))
+     (m2.access Writable..Read_only (generic))
+     (m2.ownership Owned..Borrowed (generic)))
     |}];
   let instance () =
     let instance = Var.Instance.create ids ~rank:0 in
@@ -640,7 +702,8 @@ let%expect_test "a scheme keeps constraints guarded by a layout not \
   [%expect
     {|
     ("Var.lower before"
-     ((stage Const) (provenance Static) (locality Global) (access Writable)))
+     ((stage Const) (provenance Static) (locality Global) (access Writable)
+      (ownership Owned)))
     |}];
   ok (Layout.raise layout ~because:[ reason "'a is string" ]);
   let after = instance () in
@@ -648,9 +711,11 @@ let%expect_test "a scheme keeps constraints guarded by a layout not \
   [%expect
     {|
     (("Var.lower before"
-      ((stage Const) (provenance Static) (locality Local) (access Writable)))
+      ((stage Const) (provenance Static) (locality Local) (access Writable)
+       (ownership Owned)))
      ("Var.lower after"
-      ((stage Const) (provenance Static) (locality Local) (access Writable))))
+      ((stage Const) (provenance Static) (locality Local) (access Writable)
+       (ownership Owned))))
     |}]
 ;;
 
@@ -692,7 +757,9 @@ let%expect_test "a guarded constraint that failed in an attempt is dropped" =
     {|
     (Ok ())
     (("Layout.has_pointers both" true)
-     (y ((stage Const) (provenance Static) (locality Global) (access Writable))))
+     (y
+      ((stage Const) (provenance Static) (locality Global) (access Writable)
+       (ownership Owned))))
     |}];
   (* Under a failed atomically, the drop is undone with the rest. *)
   let third = Layout.create layouts
@@ -761,9 +828,12 @@ let%expect_test "what a failed layout guards is dropped together" =
       (upper_because ("y2 is global"))))
     (Ok ())
     ("List.map uppers ~f:Var.lower"
-     (((stage Const) (provenance Static) (locality Global) (access Writable))
-      ((stage Const) (provenance Static) (locality Global) (access Writable))
-      ((stage Const) (provenance Static) (locality Global) (access Writable))))
+     (((stage Const) (provenance Static) (locality Global) (access Writable)
+       (ownership Owned))
+      ((stage Const) (provenance Static) (locality Global) (access Writable)
+       (ownership Owned))
+      ((stage Const) (provenance Static) (locality Global) (access Writable)
+       (ownership Owned))))
     |}]
 ;;
 
@@ -845,10 +915,14 @@ let%expect_test "what a layout raised in a failed attempt guards is dropped" =
      ("Mode mismatch" (var m2) (axis locality) (lower Local) (upper Global)
       (lower_because ("x is local" "x is z" "'a turned out to be string"))
       (upper_because ("z is global"))))
-    (y ((stage Const) (provenance Static) (locality Global) (access Writable)))
+    (y
+     ((stage Const) (provenance Static) (locality Global) (access Writable)
+      (ownership Owned)))
     (Ok ())
     (("Layout.has_pointers fine" true)
-     (y ((stage Const) (provenance Static) (locality Global) (access Writable))))
+     (y
+      ((stage Const) (provenance Static) (locality Global) (access Writable)
+       (ownership Owned))))
     |}]
 ;;
 
@@ -1193,12 +1267,16 @@ let%expect_test "meet of variables: bounds, resolution, schemes" =
   bounds [ c ];
   [%expect
     {|
-    (2 ((stage Const) (provenance Static) (locality Global) (access Writable))
+    (2
+     ((stage Const) (provenance Static) (locality Global) (access Writable)
+      (ownership Owned))
      ((stage Nonportable) (provenance External) (locality Local)
-      (access Read_only)))
-    (2 ((stage Portable) (provenance Static) (locality Global) (access Writable))
+      (access Read_only) (ownership Borrowed)))
+    (2
+     ((stage Portable) (provenance Static) (locality Global) (access Writable)
+      (ownership Owned))
      ((stage Nonportable) (provenance External) (locality Local)
-      (access Read_only)))
+      (access Read_only) (ownership Borrowed)))
     |}];
   Var.generalize [ a; b; c ] ~rank:0;
   show [ c ];
@@ -1225,29 +1303,41 @@ let%expect_test "meet of variables: bounds, resolution, schemes" =
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
      (m2.locality Global..Local (generic))
-     (m2.access Writable..Read_only (generic)))
-    (5 ((stage Portable) (provenance Static) (locality Global) (access Writable))
-     ((stage Nonportable) (provenance Static) (locality Local)
-      (access Read_only)))
-    (4 ((stage Nonportable) (provenance Gc) (locality Global) (access Writable))
+     (m2.access Writable..Read_only (generic))
+     (m2.ownership Owned..Borrowed (generic)))
+    (5
+     ((stage Portable) (provenance Static) (locality Global) (access Writable)
+      (ownership Owned))
+     ((stage Nonportable) (provenance Static) (locality Local) (access Read_only)
+      (ownership Borrowed)))
+    (4
+     ((stage Nonportable) (provenance Gc) (locality Global) (access Writable)
+      (ownership Owned))
      ((stage Nonportable) (provenance External) (locality Local)
-      (access Read_only)))
-    (3 ((stage Portable) (provenance Static) (locality Global) (access Writable))
-     ((stage Nonportable) (provenance Static) (locality Local)
-      (access Read_only)))
+      (access Read_only) (ownership Borrowed)))
+    (3
+     ((stage Portable) (provenance Static) (locality Global) (access Writable)
+      (ownership Owned))
+     ((stage Nonportable) (provenance Static) (locality Local) (access Read_only)
+      (ownership Borrowed)))
     (Error
      ("Mode mismatch" (var m5) (axis provenance) (lower Gc) (upper Static)
       (lower_because ("a1 gc")) (upper_because ("c1 static" meet))))
     (8
-     ((stage Portable) (provenance External) (locality Global) (access Writable))
+     ((stage Portable) (provenance External) (locality Global) (access Writable)
+      (ownership Owned))
      ((stage Nonportable) (provenance External) (locality Local)
-      (access Read_only)))
+      (access Read_only) (ownership Borrowed)))
     (7
-     ((stage Nonportable) (provenance Static) (locality Global)
-      (access Writable))
-     ((stage Nonportable) (provenance Gc) (locality Local) (access Read_only)))
-    (6 ((stage Portable) (provenance Static) (locality Global) (access Writable))
-     ((stage Nonportable) (provenance Gc) (locality Local) (access Read_only)))
+     ((stage Nonportable) (provenance Static) (locality Global) (access Writable)
+      (ownership Owned))
+     ((stage Nonportable) (provenance Gc) (locality Local) (access Read_only)
+      (ownership Borrowed)))
+    (6
+     ((stage Portable) (provenance Static) (locality Global) (access Writable)
+      (ownership Owned))
+     ((stage Nonportable) (provenance Gc) (locality Local) (access Read_only)
+      (ownership Borrowed)))
     |}]
 ;;
 
@@ -1276,22 +1366,26 @@ let%expect_test "a meet through an internal variable keeps it" =
      (m0.provenance Static..External
       (generic (m0.provenance <= (const_is_static m0.stage))))
      (m0.locality Global..Local (generic))
-     (m0.access Writable..Read_only (generic)))
+     (m0.access Writable..Read_only (generic))
+     (m0.ownership Owned..Borrowed (generic)))
     ((m2.stage Const..Nonportable (generic))
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
      (m2.locality Global..Local (generic))
-     (m2.access Writable..Read_only (generic)))
+     (m2.access Writable..Read_only (generic))
+     (m2.ownership Owned..Borrowed (generic)))
     ((m3.stage Const..Nonportable (generic))
      (m3.provenance Static..External
       (generic (m3.provenance <= (const_is_static m3.stage))))
      (m3.locality Global..Local (generic))
-     (m3.access Writable..Read_only (generic)))
+     (m3.access Writable..Read_only (generic))
+     (m3.ownership Owned..Borrowed (generic)))
     ((m1.stage Const..Nonportable
       (generic ((meet m1.stage m2.stage) <= m3.stage)))
      (m1.provenance Static..External) (m1.locality Global..Local)
-     (m1.access Writable..Read_only))
-    ((stage Nonportable) (provenance Static) (locality Global) (access Writable))
+     (m1.access Writable..Read_only) (m1.ownership Owned..Borrowed))
+    ((stage Nonportable) (provenance Static) (locality Global) (access Writable)
+     (ownership Owned))
     |}]
 ;;
 
@@ -1308,7 +1402,8 @@ let%expect_test "weak variables: defaulting then checking" =
   print_result (Var.at_least b Stage Nonportable (reason "b nonportable"));
   [%expect
     {|
-    ((stage Portable) (provenance External) (locality Local) (access Read_only))
+    ((stage Portable) (provenance External) (locality Local) (access Read_only)
+     (ownership Borrowed))
     (Error
      ("Mode mismatch" (var m1) (axis stage) (lower Nonportable) (upper Portable)
       (lower_because ("b nonportable")) (upper_because ("c portable" meet))))
@@ -1522,7 +1617,7 @@ let%expect_test "duplicate and inflationary self edges are skipped, respecting \
         ~h_upper:((Var.upper h).locality : Locality.t)];
   [%expect
     {|
-    ((once 33) (fifty 33))
+    ((once 38) (fifty 38))
     ("outer survives" (b_locality Local))
     ("both rolled back" (d_locality Global))
     (re-added (d_locality Local))
@@ -1590,8 +1685,8 @@ let%expect_test "generalize skips guarded_implied when no dormant constraint \
         (reachable_down : int * int)];
   [%expect
     {|
-    ((none (237 0)) (unrelated (237 0)) (fired (252 0)) (reachable_up (362 1))
-     (reachable_down (358 2)))
+    ((none (276 0)) (unrelated (276 0)) (fired (293 0)) (reachable_up (421 1))
+     (reachable_down (417 2)))
     |}]
 ;;
 

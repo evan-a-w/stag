@@ -79,7 +79,7 @@ let generated = wrap .<1>.
 |};
   [%expect
     {|
-    val wrap : <'a @ 'm0>{y?'b : immut 'a @ _[>= nonportable, >= locality('m0), >= access('m0)]; ..'c} @ 'm1[<= global] -> <'a * 'a @ _[>= nonportable, >= 'm0]>{..'d} @ ('m1 >= gc) @@ const where ..'c <= {..'d} except [y]
+    val wrap : <'a @ 'm0>{y?'b : immut 'a @ _[>= nonportable, >= locality('m0), >= access('m0), >= ownership('m0)]; ..'c} @ 'm1[<= global] -> <'a * 'a @ _[>= nonportable, >= 'm0]>{..'d} @ ('m1 >= gc) @@ const where ..'c <= {..'d} except [y]
     val wrapped : int * int @@ portable static
     (* val generated : <int * int @ '_m0[>= nonportable]>{..'_a} @@ portable: weakly polymorphic, so annotate generated *)
     sealed
@@ -215,7 +215,7 @@ let c1 = .< fun c -> .< fun x -> (.~c, forget x in .< x >.) >. >.
     {|
     default %apply.Stag.Sig.const_vals
     val value : string @ 'm0[<= global] -> @('m0 >= gc) <'a @ _>{..'b} @ _[<= global gc] -> list[Stag.Toplevel.t] @ ('m0 >= nonportable gc)
-    val c1 : <(<'a @ 'm0[<= regional]>{x?'b : immut 'c @ 'm1[>= portable]; ..'d} @ 'm2[<= global] -> <('c @ 'm3 -> 'a * <'e @ 'm4>{x : 'e @ 'm5 <- _; ..'f} @ 'm6[>= nonportable, >= 'm0]) @ 'm7>{..'g} @ _[>= gc, >= stage('m2), >= provenance('m2)]) @ _>{..'h} where ..'d <= {..'g} except [x] under [closure 'm8] with release(locality('m0)) <= locality('m6) and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1) and 'm5 <= 'm4 and nonportable gc <= 'm8 and 'm8 <= 'm7 and release(locality('m8)) <= locality('m7)
+    val c1 : <(<'a @ 'm0[<= regional]>{x?'b : immut 'c @ 'm1[>= portable]; ..'d} @ 'm2[<= global] -> <('c @ 'm3 -> 'a * <'e @ 'm4>{x : 'e @ 'm5 <- _; ..'f} @ 'm6[>= nonportable, >= 'm0]) @ 'm7>{..'g} @ _[>= gc, >= stage('m2), >= provenance('m2)]) @ _>{..'h} where ..'d <= {..'g} except [x] under [closure 'm8] with release(locality('m0)) <= locality('m6) and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1) and ownership('m3) <= ownership('m1) and 'm5 <= 'm4 and nonportable gc <= 'm8 and 'm8 <= 'm7 and release(locality('m8)) <= locality('m7)
     sealed
     |}]
 ;;
@@ -232,7 +232,7 @@ let q_param c = .< let h a = .~c in forget h in .<h>. >.
     default %apply.Stag.Sig.const_vals
     val q : <<'a @ 'm0>{h : 'a @ 'm1 <- _; ..'b} @ _[>= nonportable]>{x : 'c @ _ <- _; ..'d} with 'm1 <= 'm0
     val q_direct : <<'a @ 'm0>{h : 'a @ 'm1 <- _; ..'b} @ _[>= nonportable]>{x : 'c @ _ <- _; ..'d} with 'm1 <= 'm0
-    val q_param : <'a @ 'm0[<= regional]>{a?'b : immut 'c @ 'm1[>= portable]; h?'d : immut ('c @ 'm2 -> 'a @ 'm3[>= nonportable, >= 'm0]) @ 'm4[>= nonportable]; ..'e} @ 'm5[<= global] -> <<'f @ 'm6>{h : 'f @ 'm7 <- _; ..'g} @ _[>= nonportable]>{..'h} @ ('m5 >= gc) where ..'e <= {..'h} except [a; h] under [closure 'm8] with release(locality('m0)) <= locality('m3) and stage('m2) <= stage('m1) and provenance('m2) <= provenance('m1) and meet(locality('m2), regional) <= locality('m1) and access('m2) <= access('m1) and 'm7 <= 'm6 and nonportable gc <= 'm8 and meet(locality('m8), regional) <= locality('m4)
+    val q_param : <'a @ 'm0[<= regional]>{a?'b : immut 'c @ 'm1[>= portable]; h?'d : immut ('c @ 'm2 -> 'a @ 'm3[>= nonportable, >= 'm0]) @ 'm4[>= nonportable]; ..'e} @ 'm5[<= global] -> <<'f @ 'm6>{h : 'f @ 'm7 <- _; ..'g} @ _[>= nonportable]>{..'h} @ ('m5 >= gc) where ..'e <= {..'h} except [a; h] under [closure 'm8] with release(locality('m0)) <= locality('m3) and stage('m2) <= stage('m1) and provenance('m2) <= provenance('m1) and meet(locality('m2), regional) <= locality('m1) and access('m2) <= access('m1) and ownership('m2) <= ownership('m1) and 'm7 <= 'm6 and nonportable gc <= 'm8 and meet(locality('m8), regional) <= locality('m4)
     sealed
     |}]
 ;;
@@ -410,11 +410,11 @@ let closed (c : <int>{}) = .< let h b = .~c in .< h 1 >. >.
   [%expect
     {|
     default %apply.Stag.Sig.const_vals
-    val argument : <'a @ 'm0[<= regional]>{a?'b : immut 'c @ 'm1[>= portable]; b?'d : immut 'e @ 'm2[>= portable]; h?'f : immut ('e @ 'm3 -> 'a @ 'm4[>= nonportable, >= 'm0]) @ 'm5[>= nonportable]; ..'g} @ 'm6[<= global] -> <('c @ 'm7 -> <'h @ 'm8>{h : (int @ _ -> 'h @ 'm9) @ _ <- _; ..'i} @ _[>= nonportable]) @ 'm10>{..'j} @ ('m6 >= gc) where ..'g <= {..'j} except [a; b; h] under [closure 'm12; closure 'm11] with release(locality('m0)) <= locality('m4) and stage('m3) <= stage('m2) and provenance('m3) <= provenance('m2) and meet(locality('m3), regional) <= locality('m2) and access('m3) <= access('m2) and stage('m7) <= stage('m1) and provenance('m7) <= provenance('m1) and meet(locality('m7), regional) <= locality('m1) and access('m7) <= access('m1) and provenance('m7) <= provenance('m12) and meet(locality('m7), regional) <= locality('m12) and access('m7) <= access('m12) and 'm9 <= 'm8 and nonportable gc <= 'm12 and meet(locality('m12), regional) <= locality('m5) and nonportable gc <= 'm11 and 'm11 <= 'm10 and release(locality('m11)) <= locality('m10)
+    val argument : <'a @ 'm0[<= regional]>{a?'b : immut 'c @ 'm1[>= portable]; b?'d : immut 'e @ 'm2[>= portable]; h?'f : immut ('e @ 'm3 -> 'a @ 'm4[>= nonportable, >= 'm0]) @ 'm5[>= nonportable]; ..'g} @ 'm6[<= global] -> <('c @ 'm7 -> <'h @ 'm8>{h : (int @ _ -> 'h @ 'm9) @ _ <- _; ..'i} @ _[>= nonportable]) @ 'm10>{..'j} @ ('m6 >= gc) where ..'g <= {..'j} except [a; b; h] under [closure 'm12; closure 'm11] with release(locality('m0)) <= locality('m4) and stage('m3) <= stage('m2) and provenance('m3) <= provenance('m2) and meet(locality('m3), regional) <= locality('m2) and access('m3) <= access('m2) and ownership('m3) <= ownership('m2) and stage('m7) <= stage('m1) and provenance('m7) <= provenance('m1) and meet(locality('m7), regional) <= locality('m1) and access('m7) <= access('m1) and ownership('m7) <= ownership('m1) and provenance('m7) <= provenance('m12) and meet(locality('m7), regional) <= locality('m12) and access('m7) <= access('m12) and ownership('m7) <= ownership('m12) and 'm9 <= 'm8 and nonportable gc <= 'm12 and meet(locality('m12), regional) <= locality('m5) and nonportable gc <= 'm11 and 'm11 <= 'm10 and release(locality('m11)) <= locality('m10)
     (* val uses_argument : <('_a @ '_m0 -> <'_b @ '_m1>{h : (int @ '_m2 -> '_b @ '_m3) @ '_m4 <- '_m5; ..'_c} @ '_m6[>= nonportable]) @ '_m7[>= nonportable gc]>{..'_d} @@ portable with '_m3 <= '_m1: weakly polymorphic, so annotate uses_argument *)
-    val mutable_ : <'a @ 'm0[<= regional]>{b?'b : immut 'c @ 'm1[>= portable]; h?'d : immut ('c @ 'm2 -> 'a @ 'm3[>= nonportable, >= 'm0]) @ 'm4[>= nonportable]; m?'e : mut?'f int @ _[>= nonportable] <- 'm5; ..'g} @ 'm6[<= global] -> <<'h @ 'm7>{h : (int @ _ -> 'h @ 'm8) @ _ <- _; ..'i} @ _[>= nonportable]>{..'j} @ ('m6 >= gc) where 'f => assign(m : int @ 'm5 <= _ under [closure 'm9]), ..'g <= {..'j} except [b; h; m] under [closure 'm9] with release(locality('m0)) <= locality('m3) and stage('m2) <= stage('m1) and provenance('m2) <= provenance('m1) and meet(locality('m2), regional) <= locality('m1) and access('m2) <= access('m1) and 'm8 <= 'm7 and nonportable gc <= 'm9 and meet(locality('m9), regional) <= locality('m4)
+    val mutable_ : <'a @ 'm0[<= regional]>{b?'b : immut 'c @ 'm1[>= portable]; h?'d : immut ('c @ 'm2 -> 'a @ 'm3[>= nonportable, >= 'm0]) @ 'm4[>= nonportable]; m?'e : mut?'f int @ _[>= nonportable] <- 'm5; ..'g} @ 'm6[<= global] -> <<'h @ 'm7>{h : (int @ _ -> 'h @ 'm8) @ _ <- _; ..'i} @ _[>= nonportable]>{..'j} @ ('m6 >= gc) where 'f => assign(m : int @ 'm5 <= _ under [closure 'm9]), ..'g <= {..'j} except [b; h; m] under [closure 'm9] with release(locality('m0)) <= locality('m3) and stage('m2) <= stage('m1) and provenance('m2) <= provenance('m1) and meet(locality('m2), regional) <= locality('m1) and access('m2) <= access('m1) and ownership('m2) <= ownership('m1) and 'm8 <= 'm7 and nonportable gc <= 'm9 and meet(locality('m9), regional) <= locality('m4)
     (* val uses_mutable : <<'_a @ '_m0>{h : (int @ '_m1 -> '_a @ '_m2) @ '_m3 <- '_m4; ..'_b} @ '_m5[>= nonportable]>{..'_c} @@ portable with '_m2 <= '_m0: weakly polymorphic, so annotate uses_mutable *)
-    val free_of_the_quote : <'a @ 'm0[<= regional]>{b?'b : immut 'c @ 'm1[>= portable]; h?'d : immut ('c @ 'm2 -> 'a @ 'm3[>= nonportable, >= 'm0]) @ 'm4[>= nonportable]; ..'e} @ 'm5[<= global] -> <<'f @ 'm6>{h : (int @ _ -> 'f @ 'm7) @ _ <- _; ..'g} @ _[>= nonportable]>{..'h} @ ('m5 >= gc) where ..'e <= {..'h} except [b; h] under [closure 'm8] with release(locality('m0)) <= locality('m3) and stage('m2) <= stage('m1) and provenance('m2) <= provenance('m1) and meet(locality('m2), regional) <= locality('m1) and access('m2) <= access('m1) and 'm7 <= 'm6 and nonportable gc <= 'm8 and meet(locality('m8), regional) <= locality('m4)
+    val free_of_the_quote : <'a @ 'm0[<= regional]>{b?'b : immut 'c @ 'm1[>= portable]; h?'d : immut ('c @ 'm2 -> 'a @ 'm3[>= nonportable, >= 'm0]) @ 'm4[>= nonportable]; ..'e} @ 'm5[<= global] -> <<'f @ 'm6>{h : (int @ _ -> 'f @ 'm7) @ _ <- _; ..'g} @ _[>= nonportable]>{..'h} @ ('m5 >= gc) where ..'e <= {..'h} except [b; h] under [closure 'm8] with release(locality('m0)) <= locality('m3) and stage('m2) <= stage('m1) and provenance('m2) <= provenance('m1) and meet(locality('m2), regional) <= locality('m1) and access('m2) <= access('m1) and ownership('m2) <= ownership('m1) and 'm7 <= 'm6 and nonportable gc <= 'm8 and meet(locality('m8), regional) <= locality('m4)
     val closed : <int>{} @ 'm0[<= global] -> <<int @ _[>= portable]>{..'a} @ _>{..'b} @ ('m0 >= gc)
     sealed
     |}]
@@ -545,7 +545,7 @@ let cube x = .~(P.power 3 .< x >.)
     end) : sig
       default %apply.Stag.Sig.const_vals
       type elt = R.t
-      val power : int @ _ -> <R.t @ _[<= global gc writable]>{..'a} @ 'm0[<= global] -> <R.t>{..'b} @ ('m0 >= gc) where ..'a <= {..'b}
+      val power : int @ _ -> <R.t @ _[<= global gc writable owned]>{..'a} @ 'm0[<= global] -> <R.t>{..'b} @ ('m0 >= gc) where ..'a <= {..'b}
       val wrap : <'a @ 'm0>{y?'b : immut R.t @ _[>= nonportable gc]; ..'c} @ 'm1[<= global] -> <'a @ _[>= nonportable, >= 'm0]>{..'d} @ ('m1 >= gc) where ..'c <= {..'d} except [y]
     end
     module Int_ring : sig
@@ -1323,8 +1323,8 @@ end
     default %apply.Stag.Sig.const_vals
     val g : int @ _ -> int @ _
     val r : ptr[int -> int] @@ nonportable
-    val f9 : int @ _ -> option[int @ _[<= global gc writable] -> int @ _[>= nonportable gc]]
-    val f_tup : int @ _ -> option[int @ _[<= global gc writable] -> int @ _[>= nonportable gc]] * int
+    val f9 : int @ _ -> option[int @ _[<= global gc writable owned] -> int @ _[>= nonportable gc]]
+    val f_tup : int @ _ -> option[int @ _[<= global gc writable owned] -> int @ _[>= nonportable gc]] * int
     val f_arrow_ro : option[int -> (int -> int) @ read_only] @ 'm0 -> option[int -> (int -> int) @ read_only] @ exclave('m0)
     val f_code_ro : ptr[<int @ read_only>{}] @ 'm0 -> ptr[<int @ read_only>{}] @ exclave('m0)
     val f_code_top : <int>{} @ 'm0 -> <int>{} @ exclave('m0)
@@ -1855,7 +1855,7 @@ let iter (f : 'a -> unit) xs =
     val last : list['a] @ 'm0 -> option['a] @ exclave('m0)
     val exists : ('a @ ('m0 <= regional >= portable) -> bool @ _) @ _ -> list['a] @ 'm0 -> bool @ _
     val find : ('a @ ('m0 <= regional >= portable) -> bool @ _) @ _ -> list['a] @ 'm0 -> option['a] @ exclave('m0)
-    val iter : ('a -> unit) @ _ -> list['a] @ _[<= global gc writable] -> unit @ _
+    val iter : ('a -> unit) @ _ -> list['a] @ _[<= global gc writable owned] -> unit @ _
     sealed
     as general
     |}]

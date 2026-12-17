@@ -28,6 +28,17 @@ let with_temp_dir ~f =
       | _ -> ())
 ;;
 
+let print_check_errors source =
+  match Parser.program ~file:"test.stag" source with
+  | Error err -> print_s [%message "Parse error" (err : Parser.Error.t)]
+  | Ok program ->
+    (match Driver.check ~interpreter:Runtime_eval.interpreter program with
+     | Ok _ -> print_endline "checks"
+     | Error failed ->
+       List.iter failed.errors ~f:(fun error ->
+         print_endline (Stag_typecheck.Typecheck_error.message error)))
+;;
+
 let lower_source_exn source =
   let program =
     match Parser.program ~file:"test.stag" source with

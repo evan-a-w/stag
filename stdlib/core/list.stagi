@@ -15,7 +15,7 @@ val rev : list['a] @ 'm0[<= global] -> list['a] @ ('m0 >= gc)
 val init : int @ _ -> (int @ _[>= portable] -> 'a @ 'm0[<= global]) @ _ -> list['a] @ ('m0 >= gc)
 val append : list['a] @ 'm0[<= global] -> @('m0 >= gc) list['a] @ ('m1 <= global) -> list['a] @ 'm1[>= gc, >= 'm0]
 val fold_left : ('a @ ('m0 <= regional) -> ('b @ ('m1 <= regional >= portable) -> 'a @ ('m0 <= regional)) @ _) @ _ -> 'a @ 'm0 -> list['b] @ 'm1 -> 'a @ 'm2[>= 'm0, >= stage('m1)] with release(locality('m0)) <= locality('m2)
-val fold_right : ('a @ ('m0 >= gc) -> ('b @ 'm1 -> 'b @ 'm2[<= regional]) @ _) @ _ -> list['a] @ 'm0[<= global] -> 'b @ 'm3 -> 'b @ 'm4[>= 'm2, >= 'm3, >= stage('m0)] with 'm2 <= 'm1 and release(locality('m2, 'm3)) <= locality('m4) and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1)
+val fold_right : ('a @ ('m0 >= gc) -> ('b @ 'm1 -> 'b @ 'm2[<= regional]) @ _) @ _ -> list['a] @ 'm0[<= global] -> 'b @ 'm3 -> 'b @ 'm4[>= 'm2, >= 'm3, >= stage('m0)] with 'm2 <= 'm1 and release(locality('m2, 'm3)) <= locality('m4) and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1) and ownership('m3) <= ownership('m1)
 val rev_map : ('a @ ('m0 <= regional >= portable) -> 'b @ ('m1 <= global)) @ _ -> list['a] @ 'm0 -> list['b] @ 'm1[>= gc, >= stage('m0)]
 val map : ('a @ ('m0 <= regional >= portable) -> 'b @ ('m1 <= global)) @ _ -> list['a] @ 'm0 -> list['b] @ 'm1[>= gc, >= stage('m0)]
 val mapi : (int @ _[>= portable] -> ('a @ ('m0 <= regional >= portable) -> 'b @ ('m1 <= global)) @ _) @ _ -> list['a] @ 'm0 -> list['b] @ 'm1[>= gc, >= stage('m0)]

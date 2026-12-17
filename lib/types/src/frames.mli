@@ -34,6 +34,14 @@ val record_copy
 
 val find_literal : t -> Coroutine_id.t -> Frame_decl.t option
 
+(** The ownership each capture of a literal is used at in its body, at least, by
+    the index of what its frame holds of it ([Frame_decl.Layout.captures]):
+    freeing its frame frees them, so its [Free] and [Copy] need those whose
+    [Free] does something [borrowed]. *)
+val record_ownership : t -> Coroutine_id.t -> (int * Mode.Var.t) list -> unit
+
+val find_ownership : t -> Coroutine_id.t -> (int * Mode.Var.t) list option
+
 (** Records that the code of the literal [id] depends on type variables of the
     code around it that its frame's arguments do not take: instances of it at
     the same arguments may run differently. *)

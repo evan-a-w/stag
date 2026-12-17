@@ -1212,8 +1212,36 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   it can't reach.
 - A frame holds its captures until it is freed, in every state: `Done` holds
   them too (`Frame_decl.cases`), so freeing a frame that returned, or that an
-  exception left, frees them. What it returns is the caller's: returning a
-  capture itself aliases it, so return a copy.
+  exception left, frees them. So a frame has `Free` and `Copy` only if its
+  body uses `borrowed` each capture whose `Free` does something
+  (`Frame_owns`, one variable per capture, checked against what the frame
+  holds at the instance's types; the ownership axis, see modes.md): a frame
+  whose body frees, returns, yields or stores such a capture has neither, so
+  nothing frees it twice. Whether `Free` does something is decided by type
+  (it crosses the ownership axis), not by instance: a type whose `Free` is
+  user-written and does nothing (a handle) still counts, and its sharing
+  `Copy` needs `Unsafe.assume_owned`.
+- A function with implicit parameters whose result is a sealed frame (`val f
+  : {C : Copy ..} -> .. -> (..)[_ : Copy]`) can't be called with a local
+  instance: its call is specialised, which checks its body anew and makes
+  fresh coroutine literals, whose frames are not the one its seal's witness
+  names. Specialising should keep the literals' ids (as rechecked quotes do,
+  `Frames.record_copy`).
+- A coroutine literal in a function with implicit parameters that uses an
+  instance of them (`copy body` with `{C : Copy ..}`) fails to lower ("a
+  coroutine's captures do not fit its frame") when the function is
+  specialised for an inline (local) instance, as for a literal argument
+  (`wrap (fun () => ..)`): the call in the body is specialised once the
+  enclosing definition's obligations settle (they mention its type
+  variables), after the frame's captures were recorded, and the specialised
+  call refers to the local instance's functions, which the frame then
+  captures (as closures, so without `Copy`). The frame's plan should be made
+  once its body's obligations settle, and an instance's functions held as
+  shared (`Instance`) rather than as closures. A static instance (a
+  toplevel argument) works.
+- An explicit implicit argument whose module's values take a mode the
+  parameter's signature does not allow (`copy {M}` with `M.copy : t -> t`) is
+  reported in the specialised body, not at the argument.
 - A partial application of a toplevel function held across a suspension makes
   the frame uncopyable: it is held as a closure, since its arity and whether
   it is a `let mut` are not known when the suspension plan is made. Partial

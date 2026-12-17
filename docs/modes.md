@@ -137,6 +137,26 @@ A type reaching no `ptr` or `array` (other than through a closure or code)
 crosses the axis, so its access is never constrained or printed; a printed
 `'m0 <= 'm1` holds on access too, where it is observable.
 
+## The ownership axis
+
+A value's ownership is `owned ≤ borrowed`. A coroutine's frame frees what it
+captures when it is freed, whatever its state, so its `Free` and `Copy` need
+the body to use its captures only `borrowed`: read them, pass them to functions
+taking them `borrowed`, as `copy` does (`val copy : t @ borrowed -> t`), but
+not `free` them (`val free : t @ local owned -> unit`), return or yield them
+out of the coroutine (which hands them out `owned`), or store them in a cell
+(`Ptr.make`, `p.* <- v`, array stores and literals, like `writable`), so that
+nothing frees them twice. Each use of a capture is at least as owned as the
+frame's ownership (the `Frame` lock it crosses), which the frame's instance
+requires `borrowed`; a frame using a capture as `owned` has no `Free` or
+`Copy`, the error naming the use. A `let mut` the coroutine captures by
+reference is its outside's, so is not involved. Like access, ownership is deep: what is projected out of a
+`borrowed` value is `borrowed`; and arrow sides default to `owned`. A type
+crosses the axis exactly when it crosses access (it reaches no `ptr` or
+`array`): freeing it is trivial. `Unsafe.assume_owned : 'a @ borrowed -> 'a`
+is for a `copy` that shares what it copies, whose `free` frees nothing (eg.
+`Ptr.Shallow.Copy`, `Shared.Copy`).
+
 ## Expression modes
 
 | expression                 | mode                                        |

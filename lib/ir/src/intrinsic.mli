@@ -24,6 +24,7 @@ type t =
   | Ptr_make (** ['a -> ptr['a]] *)
   | Box_make (** ['a -> box['a]] *)
   | Assume_global (** ['a @ local -> 'a] *)
+  | Assume_owned (** ['a @ borrowed -> 'a] *)
   | Transmute
   (** ['a -> 'b] of the same layout, the result at the argument's modes *)
   | Opaque_identity

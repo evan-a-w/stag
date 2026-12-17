@@ -148,7 +148,7 @@ let eval
       ~arg_addr
       ~dst;
     Ok ()
-  | Assume_global | Transmute | Opaque_identity ->
+  | Assume_global | Assume_owned | Transmute | Opaque_identity ->
     let { Arg.layout = arg_layout; addr = arg_addr } = args.(0) in
     Layout_mem.copy arg_layout ~src:arg_addr ~dst;
     Ok ()

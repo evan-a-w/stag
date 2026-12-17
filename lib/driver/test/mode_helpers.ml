@@ -161,7 +161,13 @@ module Positions = struct
           | AMode (Fixed { stage; provenance }) ->
             (* Its locality is unread. *)
             add
-              (Fixed { stage; provenance; locality = Global; access = Writable })
+              (Fixed
+                 { stage
+                 ; provenance
+                 ; locality = Global
+                 ; access = Writable
+                 ; ownership = Owned
+                 })
               ~result:false
               ~mode_arg:true
           | AMode (Var var) -> add (Var var) ~result:false ~mode_arg:true)
@@ -252,7 +258,7 @@ let projection positions =
   let dead (p : position) (Mode.Axis.Any.T axis) =
     match axis with
     | Locality -> p.mode_arg
-    | Access -> p.mode_arg || p.crosses_access
+    | Access | Ownership -> p.mode_arg || p.crosses_access
     | Stage | Provenance -> false
   in
   let on (side : Arrow_modes.Side.t) (Mode.Axis.Any.T axis)

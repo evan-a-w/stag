@@ -115,7 +115,7 @@ Copying a frame holding an array of a type whose Copy is a parametric implicit m
   >       match Int.lt i (Array.length inputs) with
   >       | false -> acc
   >       | true ->
-  >         let x = yield_from (H.H.read inputs.[i]) () in
+  >         let x = yield_from (H.H.read (copy inputs.[i])) () in
   >         loop (Int.add i 1) (Int.add acc x)
   >     in
   >     loop 0 0)
@@ -123,7 +123,7 @@ Copying a frame holding an array of a type whose Copy is a parametric implicit m
   $ echo '(library (name g) (libraries h))' > e/g/stag
   $ cat > e/h/h.stag <<'X'
   > type t['a] = Handle.t['a]
-  > let read (n : t['a]) = fun (_ : unit) =>
+  > let read (n : t[int]) = fun (_ : unit) =>
   >   yield 0;
   >   n.cell.*
   > let node {C : Copy with type t = (unit =[int]=> 'a)['k]} (body : C.t) : C.t = C.copy body
@@ -134,7 +134,7 @@ Copying a frame holding an array of a type whose Copy is a parametric implicit m
   > implicit module Copy ['a] : Copy with type t = t['a] = struct
   >   type nonrec t = t['a]
   >   let free (_ : t @ local) = ()
-  >   let copy (x : t) = x
+  >   let copy (x : t @ borrowed) = Unsafe.assume_owned x
   > end
   > X
   $ cat > e/h/handle.stagi <<'X'
@@ -194,3 +194,60 @@ that depends on it is no cycle:
   > let%expect_test "j" = print_int (P.Sigs.w ()); [%expect {| 3 |}]
   > X
   $ (cd j && stag-build test)
+
+A function that seals a type passes an implicit constrained by it on to
+another unit's function with an interface (gap G2): the caller's equation
+for its own type holds when the callee is specialised, but users of the
+sealed unit still can't see it:
+
+  $ mkdir -p g2/p g2/t
+  $ touch g2/stag-project
+  $ echo '(library (name p))' > g2/p/stag
+  $ echo '(test (name pt) (libraries p))' > g2/t/stag
+  $ cat > g2/p/areq.stag <<'X'
+  > module Req = struct
+  >   type t = Need of int
+  > end
+  > X
+  $ cat > g2/p/bdrv.stag <<'X'
+  > let run {C : Copy with type t = (unit =[Areq.Req.t]=> 'a)['k]} (c : C.t) : 'a =
+  >   let co = Ptr.make (C.copy c) in
+  >   let loop _ =
+  >     match resume co () with
+  >     | Yield _ -> loop ()
+  >     | Return v -> v
+  >   in
+  >   loop ()
+  > X
+  $ cat > g2/p/bdrv.stagi <<'X'
+  > val run : {C : Copy with type t = (unit =[Areq.Req.t]=> 'a)['k]} -> C.t -> 'a
+  > X
+  $ cat > g2/p/eng.stag <<'X'
+  > module Req = Areq.Req
+  > type req = Req.t
+  > let need (n : int) : req = Req.Need n
+  > let run {C : Copy with type t = (unit =[req]=> 'a)['k]} (c : C.t) : 'a =
+  >   Bdrv.run {C} c
+  > X
+  $ cat > g2/p/eng.stagi <<'X'
+  > type req
+  > val need : int -> req
+  > val run : {C : Copy with type t = (unit =[req]=> 'a)['k]} -> C.t -> 'a
+  > X
+  $ cat > g2/t/t.stag <<'X'
+  > let%expect_test "sealed" =
+  >   print_int (P.Eng.run (fun (_ : unit) => (yield P.Eng.need 1; 3)));
+  >   [%expect {| 3 |}]
+  > X
+  $ (cd g2 && stag-build test)
+  $ cat > g2/t/t.stag <<'X'
+  > let%expect_test "sealed" =
+  >   print_int (P.Eng.run (fun (_ : unit) => (yield P.Areq.Req.Need 1; 3)));
+  >   [%expect {| 3 |}]
+  > X
+  $ (cd g2 && stag-build test)
+  File "t/t.stag", line 2, characters 23-71:
+  2 |   print_int (P.Eng.run (fun (_ : unit) => (yield P.Areq.Req.Need 1; 3)));
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: This expression has type P.Areq.Req.t but an expression was expected of type P.Eng.req
+  [1]
