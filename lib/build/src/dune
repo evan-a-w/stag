@@ -10,8 +10,10 @@
   stag_driver
   stag_measure
   stag_runtime_eval
+  stag_treewalk
   stag_core_ir
   stag_llvm
+  stag_js
   stag_jit
   stag_runtime_archive
   core

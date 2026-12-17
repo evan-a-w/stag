@@ -1308,7 +1308,7 @@ module Writer = struct
         tag Expect;
         Out.string w expected.txt;
         Ok ()
-      | External { symbol; signature = _; at_compile_time = _ } ->
+      | External { symbol; kind = _ } ->
         tag External;
         Out.string w symbol;
         Ok ()

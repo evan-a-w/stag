@@ -28,7 +28,11 @@ type t =
       [Stag.Code.run] code, compiling it at run time. *)
   ; compiled_only : bool
   (** [(compiled_only)]: its tests run only compiled ([test -compiled]): [test]
-      and [test -differential] check it but skip running them. *)
+      and [test -differential] check it but skip running them. It concerns
+      only expect tests, which no JavaScript build runs. *)
+  ; js_externals : string Located.t list
+  (** [(js_externals PATH ...)]: JS external module paths (relative to the
+      stanza's directory) or ESM specifiers to import when compiling to JS. *)
   ; loc : Loc.t
   }
 [@@deriving sexp_of]

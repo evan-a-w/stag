@@ -1,0 +1,18 @@
+(library
+ (name stag_js)
+ (libraries
+  core
+  core_unix.filename_unix
+  core_unix.sys_unix
+  stag_common
+  stag_types
+  stag_syntax
+  stag_ir
+  stag_eval
+  stag_runtime
+  stag_runtime_types
+  stag_typecheck
+  stag_treewalk
+  stag_driver)
+ (preprocess
+  (pps ppx_jane)))

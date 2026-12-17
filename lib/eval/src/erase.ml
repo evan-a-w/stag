@@ -495,7 +495,7 @@ let expr_or_error
     | Dynamic_exn_construct _ ->
       Or_error.error_s
         [%message "A first-class module operation cannot be erased to syntax"]
-    | External { symbol; signature = _; at_compile_time = _ } ->
+    | External { symbol; kind = _ } ->
       Or_error.error_s [%message "An external is not code" (symbol : string)]
     | Coroutine_frame { op; _ } ->
       Or_error.error_s

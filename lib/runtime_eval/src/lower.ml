@@ -1249,8 +1249,7 @@ let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
 let resolve_external t (expr : Typed.Expr.t) =
   let rec go seen (expr : Typed.Expr.t) =
     match expr.desc with
-    | External { symbol; signature; at_compile_time } ->
-      Some (symbol, signature, at_compile_time)
+    | External { symbol; kind } -> Some (symbol, kind)
     | Var
         ( ( Bound (Toplevel ident)
           | Persistent (Toplevel ident)
@@ -3525,30 +3524,21 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
          in
          lower_chain_indirect t ctx env ~init:inner ~rest_args:rest ~tail ~loc)
      | _ when Option.is_some (resolve_external t head) ->
-       let symbol, signature, at_compile_time =
-         Option.value_exn (resolve_external t head)
-       in
-       let arity = C_signature.arity signature in
+       let symbol, kind = Option.value_exn (resolve_external t head) in
+       let arity = External_kind.arity kind in
        let given = List.length args in
-       if given = arity
+       if arity > 0 && given = arity
        then (
          let%map args, arg_slots = lower_args t ctx env args in
-         Compiled.Expr.External_call
-           { symbol; signature; at_compile_time; args; arg_slots; loc })
-       else if given > arity
+         Compiled.Expr.External_call { symbol; kind; args; arg_slots; loc })
+       else if arity > 0 && given > arity
        then (
          let first = List.take args arity in
          let rest = List.drop args arity in
          let%bind first_args, first_slots = lower_args t ctx env first in
          let inner =
            Compiled.Expr.External_call
-             { symbol
-             ; signature
-             ; at_compile_time
-             ; args = first_args
-             ; arg_slots = first_slots
-             ; loc
-             }
+             { symbol; kind; args = first_args; arg_slots = first_slots; loc }
          in
          lower_chain_indirect t ctx env ~init:inner ~rest_args:rest ~tail ~loc)
        else fallback_indirect ()
@@ -7600,8 +7590,8 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       }
   | Type ty -> Ok (Compiled.Expr.Type_val ty)
   | Expect expected -> Ok (Compiled.Expr.Expect expected)
-  | External { symbol; signature; at_compile_time } ->
-    Ok (Compiled.Expr.External_val { symbol; signature; at_compile_time })
+  | External { symbol; kind } ->
+    Ok (Compiled.Expr.External_val { symbol; kind; loc = expr.loc })
   | Coroutine { id; arg; body; unboxed_closure; reached; instances; _ } ->
     lower_coroutine
       t

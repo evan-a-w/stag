@@ -11,6 +11,14 @@ external c_labs : int -> int = "labs"
 (* <-------- keyword.other.external.stag
 (*       ^^^^^^ entity.name.function.stag
 (*                             ^^^^^^ string.quoted.double.stag
+external js_add : int -> int -> int = "add" [@@js]
+(* <-------- keyword.other.external.stag
+(*       ^^^^^^ entity.name.function.stag
+(*                                    ^^^^^ string.quoted.double.stag
+(*                                          ^ meta.attribute.stag punctuation.section.attribute.begin.stag
+(*                                           ^^ meta.attribute.stag punctuation.definition.attribute.stag
+(*                                             ^^ meta.attribute.stag entity.name.attribute.stag
+(*                                               ^ meta.attribute.stag punctuation.section.attribute.end.stag
   [@@@warning "-unused"]
 (*^ meta.attribute.stag punctuation.section.attribute.begin.stag
 (* ^^^ meta.attribute.stag punctuation.definition.attribute.stag

@@ -201,6 +201,7 @@ end
    the same ones ([Check_cache]); and as the whole program only if its
    compile-time code hits a stubbed library interface. [explain] prints how. *)
 let outcomes
+  ?interpreter
   ?(stale_are_errors = false)
   ?(against_interfaces = false)
   ?(explain = false)
@@ -254,7 +255,15 @@ let outcomes
       Failed, false
   in
   let whole (target : Project.Target.t) : Outcome.t =
-    match Program.check ~load_prelude ~output:ignore ~limits project target with
+    match
+      Program.check
+        ?interpreter
+        ~load_prelude
+        ~output:ignore
+        ~limits
+        project
+        target
+    with
     | Error (_ : Diagnostic.t) ->
       (* The prelude's, which [load_prelude] reported. *)
       Failed
@@ -278,6 +287,7 @@ let outcomes
       else (
         match
           Program.check
+            ?interpreter
             ~load_prelude
             ~output:ignore
             ~parsed
@@ -328,8 +338,10 @@ let outcomes
   check
 ;;
 
-let checker ?stale_are_errors ?load_prelude ~limits project =
-  let check = outcomes ?stale_are_errors ?load_prelude ~limits project in
+let checker ?interpreter ?stale_are_errors ?load_prelude ~limits project =
+  let check =
+    outcomes ?interpreter ?stale_are_errors ?load_prelude ~limits project
+  in
   fun target -> Outcome.driver (check target)
 ;;
 
@@ -364,6 +376,132 @@ let exec ~limits project name =
          "%s is %s, not an executable"
          name
          (Stanza.Kind.to_string_with_article kind))
+;;
+
+module Target = struct
+  type t =
+    | Native
+    | Js
+  [@@deriving sexp_of, equal, enumerate]
+
+  let to_string = function
+    | Native -> "native"
+    | Js -> "js"
+  ;;
+
+  let of_string = function
+    | "native" -> Ok Native
+    | "js" -> Ok Js
+    | target ->
+      Or_error.error_s
+        [%message
+          "Invalid target (expected \"native\" or \"js\")" (target : string)]
+  ;;
+end
+
+let compile ~target ~output ~js_externs ~limits project name =
+  match target, js_externs with
+  | Target.Native, _ :: _ ->
+    error "--js-extern can't be used with --target=native"
+  | _ ->
+    (match Project.find project name with
+     | None -> error (sprintf "Unknown executable %s" name)
+     | Some ({ stanza = { kind = Executable; _ }; _ } as exec_target) ->
+       (match target with
+        | Js ->
+          (match
+             checker
+               ~interpreter:Treewalk.interpreter
+               ~limits
+               project
+               exec_target
+           with
+           | None -> false
+           | Some driver ->
+             let cwd = Sys_unix.getcwd () in
+             let stanza_imports =
+               Program.js_externals project exec_target
+               |> List.map ~f:(fun (base_dir, spec) ->
+                 Js.Import_path.resolve_for_output ~cwd ~base_dir ~output spec)
+             in
+             let cli_imports =
+               List.map js_externs ~f:(fun spec ->
+                 Js.Import_path.resolve_for_output
+                   ~cwd
+                   ~base_dir:cwd
+                   ~output
+                   spec)
+             in
+             let extern_imports =
+               List.stable_dedup
+                 (stanza_imports @ cli_imports)
+                 ~compare:String.compare
+             in
+             (match
+                Js.Compile.compile_to_file ~extern_imports driver ~output
+              with
+              | Ok () -> true
+              | Error err -> error (Error.to_string_hum err)))
+        | Native ->
+          (match
+             checker
+               ~interpreter:Runtime_eval.interpreter
+               ~limits
+               project
+               exec_target
+           with
+           | None -> false
+           | Some driver ->
+             let runtime_codegen =
+               match Program.program_source project exec_target with
+               | None -> Ok None
+               | Some program_source ->
+                 let%bind.Or_error program_source in
+                 let%map.Or_error lib = Stag_jit.Jit_lib.find () in
+                 Some
+                   { Core_ir.Runtime_codegen.program =
+                       Stag_jit.Program_source.to_string program_source
+                   ; lib
+                   }
+             in
+             let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+             let lowered =
+               Exn.protect
+                 ~finally:(fun () -> Runtime_eval.destroy rt)
+                 ~f:(fun () ->
+                   let%bind.Or_error runtime_codegen in
+                   Core_ir.Lower.of_lower
+                     (Runtime_eval.lower rt)
+                     ~state:(Runtime_eval.runtime_state rt)
+                     ?runtime_codegen
+                     ~toplevels:(Driver.eval_order driver)
+                     ()
+                   |> Or_error.map ~f:(fun program ->
+                     program, Option.is_some runtime_codegen))
+             in
+             (match lowered with
+              | Error err -> error (Error.to_string_hum err)
+              | Ok (program, has_runtime_codegen) ->
+                (match Core_ir.Verify.check_program program with
+                 | Error err ->
+                   Out_channel.flush stdout;
+                   eprintf "Internal error: %s\n%!" (Error.to_string_hum err);
+                   false
+                 | Ok () ->
+                   (match
+                      Llvm.Compile.compile_to_exe
+                        ~runtime_codegen:has_runtime_codegen
+                        program
+                        ~output
+                    with
+                    | Ok () -> true
+                    | Error err -> error (Error.to_string_hum err))))))
+     | Some { stanza = { kind = (Library | Test) as kind; _ }; _ } ->
+       error
+         (sprintf
+            "%s is %s, not an executable"
+            name
+            (Stanza.Kind.to_string_with_article kind)))
 ;;
 
 let compiled_dir = corrections_dir ^/ "compiled"

@@ -12,7 +12,7 @@ module Policy : sig
         ; library : string option
         (** The library declaring it, if it is in a project. *)
         }
-  [@@deriving sexp_of, equal]
+  [@@deriving sexp_of, equal, compare, hash]
 
   (** Why a call at compile time of an external [Denied] it fails. *)
   val denial : external_:Canonical_name.t -> library:string option -> string

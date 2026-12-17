@@ -402,18 +402,11 @@ module Pretty = struct
       [%sexp
         Intrinsic_val
           { intrinsic : Intrinsic.t; placement : Compiled.Placement.t }]
-    | External_call
-        { symbol
-        ; signature = _
-        ; at_compile_time = _
-        ; args
-        ; arg_slots = _
-        ; loc = _
-        } ->
+    | External_call { symbol; kind = _; args; arg_slots = _; loc = _ } ->
       [%sexp
         External_call
           { symbol : string; args : Sexp.t array = Array.map args ~f:expr }]
-    | External_val { symbol; signature = _; at_compile_time = _ } ->
+    | External_val { symbol; kind = _; loc = _ } ->
       [%sexp External_val (symbol : string)]
     | Tuple elems ->
       List

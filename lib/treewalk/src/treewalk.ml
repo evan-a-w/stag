@@ -1743,7 +1743,11 @@ and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
     let%bindl.Local_result { global = place } =
       store_place t ~env ~level ~type_subst inner
     in
-    Eval_result.return { place with path = place.path @ [ Field field.index ] }
+    let step =
+      Value.Field_path.Step.Field
+        { index = field.index; name = field.record.fields.(field.index).name }
+    in
+    Eval_result.return { place with path = place.path @ [ step ] }
   | Poly_field (inner, label) ->
     let%bindl.Local_result { global = place } =
       store_place t ~env ~level ~type_subst inner
@@ -1974,9 +1978,14 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   | Var (Free name, _) ->
     Eval_result.error_s [%message "Free variable of code evaluated" name]
   | Var (Prim prim, _) -> Eval_result.return (Value.Prim { prim; applied = [] })
-  | External { symbol; signature; at_compile_time } ->
-    Eval_result.return
-      (Value.External { symbol; signature; at_compile_time; applied = [] })
+  | External { symbol; kind = Js { arity = 0; _ } } ->
+    runtime_error
+      ~loc:expr.loc
+      (sprintf
+         "JS external %S cannot be evaluated outside the JS backend"
+         symbol)
+  | External { symbol; kind } ->
+    Eval_result.return (Value.External { symbol; kind; applied = [] })
   | Var (Intrinsic intrinsic, _) ->
     let viewpoint =
       match intrinsic, t.viewpoint with
@@ -2169,7 +2178,13 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
       let e = Typed.Expr.unwrap e in
       match e.desc with
       | Field (inner, field) ->
-        steps inner (Value.Field_path.Step.Field field.index :: acc)
+        let step =
+          Value.Field_path.Step.Field
+            { index = field.index
+            ; name = field.record.fields.(field.index).name
+            }
+        in
+        steps inner (step :: acc)
       | Poly_field (inner, label) -> steps inner (Poly_field label :: acc)
       | _ -> acc
     in
@@ -3042,28 +3057,34 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
          with
          | Ok result -> Eval_result.return (Syntax_value.of_prim result)
          | Error exn -> raise_exn ~loc (prim_exception exn)))
-  | External { symbol; signature; at_compile_time; applied } ->
+  | External { symbol; kind; applied } ->
     let applied = arg :: applied in
-    if List.length applied < C_signature.arity signature
-    then
-      Eval_result.return
-        (Value.External { symbol; signature; at_compile_time; applied })
+    if List.length applied < External_kind.arity kind
+    then Eval_result.return (Value.External { symbol; kind; applied })
     else (
-      match
-        C_call.call
-          t.c_functions
-          ~symbol
-          ~signature
-          ~at_compile_time
-          ~is_compile_time:(Phase.is_compile_time t.phase)
-          (List.rev applied)
-      with
-      | Ok result -> Eval_result.return result
-      | Error (Sys_error message) ->
-        raise_exn ~loc (prim_exception (Sys_error message))
-      | Error (Failure message) ->
-        raise_exn ~loc (prim_exception (Failure message))
-      | Error (Runtime_error message) -> runtime_error ~loc message)
+      match kind with
+      | Js _ ->
+        runtime_error
+          ~loc
+          (sprintf
+             "JS external %S cannot be called outside the JS backend"
+             symbol)
+      | C { signature; at_compile_time } ->
+        (match
+           C_call.call
+             t.c_functions
+             ~symbol
+             ~signature
+             ~at_compile_time
+             ~is_compile_time:(Phase.is_compile_time t.phase)
+             (List.rev applied)
+         with
+         | Ok result -> Eval_result.return result
+         | Error (Sys_error message) ->
+           raise_exn ~loc (prim_exception (Sys_error message))
+         | Error (Failure message) ->
+           raise_exn ~loc (prim_exception (Failure message))
+         | Error (Runtime_error message) -> runtime_error ~loc message))
   | Intrinsic { intrinsic; applied; viewpoint = intrinsic_vp } ->
     let applied = arg :: applied in
     if List.length applied < Intrinsic.arity intrinsic
@@ -3728,6 +3749,15 @@ let eval_toplevel t ~ident =
 ;;
 
 let collect t = Observes_modes.Memo.clean t.observes_memo
+let runtime_types t = t.runtime_types
+let fresh_exn_name t id = Hashtbl.find t.fresh_exn_names id
+let stamps t = t.stamps
+
+let find_slot t ~ident =
+  match Env.find_slot t.env ~fallback:t.env ident with
+  | This slot -> Some slot
+  | Null -> None
+;;
 
 let table_sizes t =
   Scope.table_sizes t.root

@@ -505,6 +505,8 @@ module Kind : sig
         } (** An [external] whose type has no C signature. *)
     | Invalid_external_symbol of string
     (** An [external]'s symbol is empty or contains a NUL character. *)
+    | Invalid_js_attribute
+    (** [[@@js]] written on an item other than an [external] declaration. *)
     | Invalid_export of
         { symbol : string
         ; reason : string

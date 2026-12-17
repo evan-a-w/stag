@@ -1,10 +1,17 @@
 open! Import
 
 module External = struct
+  module Abi = struct
+    type t =
+      | C of { at_compile_time : Compile_time_c_calls.Policy.t }
+      | Js
+    [@@deriving sexp_of]
+  end
+
   type t =
     { ty : Syntax.Type_expr.t
     ; symbol : string Located.t
-    ; at_compile_time : Compile_time_c_calls.Policy.t
+    ; abi : Abi.t
     }
   [@@deriving sexp_of]
 end

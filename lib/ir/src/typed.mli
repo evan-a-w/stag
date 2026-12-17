@@ -750,11 +750,11 @@ module Expr : sig
       (** Checks the output so far against the string, see [Expect_test_runner]. *)
       | External of
           { symbol : string
-          ; signature : C_signature.t
-          ; at_compile_time : Compile_time_c_calls.Policy.t
+          ; kind : External_kind.t
           }
-      (** The body of [external f : t = "symbol"]: the C function [symbol],
-          called once given [C_signature.arity signature] arguments. *)
+      (** The body of [external f : t = "symbol"]: the external [symbol] (C or
+          JS), called once given [External_kind.arity kind] arguments (or
+          evaluated directly when [arity = 0]). *)
       | Type of Syntax.Type_expr.t
       (** [type t], its types named by canonical names ([Resolved]). *)
       | Error of 'e list

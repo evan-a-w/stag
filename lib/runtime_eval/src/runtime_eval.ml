@@ -1363,30 +1363,43 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
     in
     Memory.store_addr dst handle;
     Done
-  | External_call { symbol; signature; at_compile_time; args; arg_slots; loc }
-    ->
+  | External_call { symbol; kind; args; arg_slots; loc } ->
     eval_args_into_slots t frame args arg_slots;
-    (match
-       C_call.call_slots
-         t.c_functions
-         ~symbol
-         ~signature
-         ~at_compile_time
-         ~is_compile_time:(Phase.is_compile_time t.phase)
-         ~frame:frame.frame
-         ~arg_slots
-         ~dst
-     with
-     | Ok () -> Done
-     | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
-     | Error (Failure msg) -> raise_prim_exn t ~loc (Failure msg)
-     | Error (Runtime_error msg) -> raise_runtime_error ~loc msg)
-  | External_val { symbol; signature; at_compile_time } ->
+    (match kind with
+     | Js _ ->
+       raise_runtime_error
+         ~loc
+         (sprintf
+            "JS external %S cannot be called outside the JS backend"
+            symbol)
+     | C { signature; at_compile_time } ->
+       (match
+          C_call.call_slots
+            t.c_functions
+            ~symbol
+            ~signature
+            ~at_compile_time
+            ~is_compile_time:(Phase.is_compile_time t.phase)
+            ~frame:frame.frame
+            ~arg_slots
+            ~dst
+        with
+        | Ok () -> Done
+        | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
+        | Error (Failure msg) -> raise_prim_exn t ~loc (Failure msg)
+        | Error (Runtime_error msg) -> raise_runtime_error ~loc msg))
+  | External_val { symbol; kind = Js { arity = 0; _ }; loc } ->
+    raise_runtime_error
+      ~loc
+      (sprintf
+         "JS external %S cannot be evaluated outside the JS backend"
+         symbol)
+  | External_val { symbol; kind; loc = _ } ->
     let handle =
       Runtime_state.alloc_handle
         t.state
         Runtime_objects.Callable.handle_kind
-        (External { symbol; signature; at_compile_time; applied = [] })
+        (External { symbol; kind; applied = [] })
     in
     Memory.store_addr dst handle;
     Done
@@ -2545,8 +2558,8 @@ and dispatch_indirect
          with
          | Ok () -> Done
          | Error err -> raise (Eval_failed err))
-     | Some (External { symbol; signature; at_compile_time; applied }) ->
-       if List.length applied + 1 < C_signature.arity signature
+     | Some (External { symbol; kind; applied }) ->
+       if List.length applied + 1 < External_kind.arity kind
        then (
          let snap =
            Runtime_objects.Value_snapshot.of_memory
@@ -2558,31 +2571,34 @@ and dispatch_indirect
            Runtime_state.alloc_handle
              t.state
              Runtime_objects.Callable.handle_kind
-             (External
-                { symbol
-                ; signature
-                ; at_compile_time
-                ; applied = applied @ [ snap ]
-                })
+             (External { symbol; kind; applied = applied @ [ snap ] })
          in
          Memory.store_addr dst handle;
          Done)
        else (
-         match
-           C_call.call_snapshots
-             t.c_functions
-             ~symbol
-             ~signature
-             ~at_compile_time
-             ~is_compile_time:(Phase.is_compile_time t.phase)
-             ~applied
-             ~last:(slot_addr frame.frame arg_slot)
-             ~dst
-         with
-         | Ok () -> Done
-         | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
-         | Error (Failure msg) -> raise_prim_exn t ~loc (Failure msg)
-         | Error (Runtime_error msg) -> raise_runtime_error ~loc msg)
+         match kind with
+         | Js _ ->
+           raise_runtime_error
+             ~loc
+             (sprintf
+                "JS external %S cannot be called outside the JS backend"
+                symbol)
+         | C { signature; at_compile_time } ->
+           (match
+              C_call.call_snapshots
+                t.c_functions
+                ~symbol
+                ~signature
+                ~at_compile_time
+                ~is_compile_time:(Phase.is_compile_time t.phase)
+                ~applied
+                ~last:(slot_addr frame.frame arg_slot)
+                ~dst
+            with
+            | Ok () -> Done
+            | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
+            | Error (Failure msg) -> raise_prim_exn t ~loc (Failure msg)
+            | Error (Runtime_error msg) -> raise_runtime_error ~loc msg))
      | None ->
        raise (Eval_failed (Error.create_s [%message "Applied a non-function"])))
   | Ptr_only | Free | Desc_array ->

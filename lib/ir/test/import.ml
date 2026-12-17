@@ -1,5 +1,8 @@
 include Core
 module Intrinsic = Stag_ir.Intrinsic
+module C_signature = Stag_ir.C_signature
+module Js_signature = Stag_ir.Js_signature
+module External_kind = Stag_ir.External_kind
 module Compile_time_c_calls = Stag_ir.Compile_time_c_calls
 module Canonical_name = Stag_types.Canonical_name
 module Coroutine_id = Stag_types.Coroutine_id

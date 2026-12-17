@@ -5,6 +5,7 @@ module Parser = Stag_syntax.Parser
 module Source_file = Stag_syntax.Source_file
 module Typed = Stag_ir.Typed
 module C_signature = Stag_ir.C_signature
+module External_kind = Stag_ir.External_kind
 module Interpreter = Stag_eval.Interpreter
 module Runtime_error = Stag_eval.Runtime_error
 module Treewalk = Stag_treewalk

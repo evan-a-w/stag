@@ -1245,8 +1245,11 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
         Runtime_objects.Callable.handle_kind
         (External
            { symbol = "c_fn"
-           ; signature = { args = [ String; Int ]; result = Int }
-           ; at_compile_time = Allowed
+           ; kind =
+               C
+                 { signature = { args = [ String; Int ]; result = Int }
+                 ; at_compile_time = Allowed
+                 }
            ; applied = [ s_ext ]
            })
     in

@@ -919,8 +919,12 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
         desc =
           External
             { symbol = "abs"
-            ; signature = { args = [ Int ]; result = Int }
-            ; at_compile_time = Stag_ir.Compile_time_c_calls.Policy.Allowed
+            ; kind =
+                C
+                  { signature = { args = [ Int ]; result = Int }
+                  ; at_compile_time =
+                      Stag_ir.Compile_time_c_calls.Policy.Allowed
+                  }
             }
       }
     | _ ->

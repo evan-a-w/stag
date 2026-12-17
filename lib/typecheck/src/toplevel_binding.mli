@@ -4,10 +4,17 @@ open! Import
 
 (** [external name : ty = "symbol"], whose [expr] is a placeholder. *)
 module External : sig
+  module Abi : sig
+    type t =
+      | C of { at_compile_time : Compile_time_c_calls.Policy.t }
+      | Js
+    [@@deriving sexp_of]
+  end
+
   type t =
     { ty : Syntax.Type_expr.t
     ; symbol : string Located.t
-    ; at_compile_time : Compile_time_c_calls.Policy.t
+    ; abi : Abi.t
     }
   [@@deriving sexp_of]
 end
