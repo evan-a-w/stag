@@ -251,3 +251,64 @@ sealed unit still can't see it:
                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Error: This expression has type P.Areq.Req.t but an expression was expected of type P.Eng.req
   [1]
+
+The callee passes the implicit on once more, from inside its own unit (gap
+G3): the equation still holds there, as the callee's specialisation sees
+what its caller sees.
+
+  $ mkdir -p g3/p g3/t
+  $ touch g3/stag-project
+  $ echo '(library (name p))' > g3/p/stag
+  $ echo '(test (name pt) (libraries p))' > g3/t/stag
+  $ cp g2/p/areq.stag g3/p/
+  $ cat > g3/p/bdrv.stag <<'X'
+  > module type R = sig
+  >   val step : unit -> bool
+  > end
+  > 
+  > let make {C : Copy with type t = (unit =[Areq.Req.t]=> 'a)['k]} (c : C.t) : (module R) =
+  >   (module struct
+  >     let co = Ptr.make (C.copy c)
+  >     let step (_ : unit) =
+  >       match resume co () with
+  >       | Yield (Areq.Req.Need n) -> print_int n; false
+  >       | Return _ -> true
+  >   end : R)
+  > 
+  > let run {C : Copy with type t = (unit =[Areq.Req.t]=> 'a)['k]} (c : C.t) : unit =
+  >   let module M = (val make {C} c : R) in
+  >   let loop _ =
+  >     match M.step () with
+  >     | false -> loop ()
+  >     | true -> ()
+  >   in
+  >   loop ()
+  > X
+  $ cat > g3/p/bdrv.stagi <<'X'
+  > module type R = sig
+  >   val step : unit -> bool
+  > end
+  > 
+  > val make : {C : Copy with type t = (unit =[Areq.Req.t]=> 'a)['k]} -> C.t -> (module R)
+  > val run : {C : Copy with type t = (unit =[Areq.Req.t]=> 'a)['k]} -> C.t -> unit
+  > X
+  $ cat > g3/p/eng.stag <<'X'
+  > module Req = Areq.Req
+  > type req = Req.t
+  > let need (n : int) : req = Req.Need n
+  > let run {C : Copy with type t = (unit =[req]=> 'a)['k]} (c : C.t) : unit =
+  >   Bdrv.run {C} c
+  > X
+  $ cat > g3/p/eng.stagi <<'X'
+  > type req
+  > val need : int -> req
+  > val run : {C : Copy with type t = (unit =[req]=> 'a)['k]} -> C.t -> unit
+  > X
+  $ cat > g3/t/t.stag <<'X'
+  > let%expect_test "sealed" =
+  >   P.Eng.run (fun (_ : unit) => (yield P.Eng.need 1; yield P.Eng.need 2; 3));
+  >   print_endline " done";
+  >   [%expect {| 12 done |}]
+  > X
+  $ (cd g3 && stag-build test)
+  $ (cd g3 && stag-build test -compiled)

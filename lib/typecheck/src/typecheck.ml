@@ -1053,6 +1053,13 @@ and elaborate_implicit_params_into_scope
    concrete argument's type members, registers each [Mi] in [local_modules], and
    pushes [Mi] into Level-1 [local_implicits] so overrides propagate
    transitively through inner implicit calls. *)
+(* A type of [lm] as the scope that made it sees it: it may see through seals
+   [scope] does not. *)
+and local_module_type t (scope : Scope.t) (lm : Local_module.t) cn args =
+  let viewpoint = Option.value lm.viewpoint ~default:scope.module_ in
+  Type_env.con scope.program.type_env ~viewpoint cn args
+  |> Type_env.open_type_for_viewpoint t scope.program.type_env ~viewpoint
+
 and bind_specialised_implicits_into_scope
   t
   (spec_scope : Scope.t)
@@ -1066,18 +1073,7 @@ and bind_specialised_implicits_into_scope
       bound_args
       ~init:(spec_scope, [])
       ~f:(fun (cur_scope, rev_imps) (pname, pmty) (lm, source) ->
-        (* [lm]'s types as the scope passing it sees them: it may see through
-           seals the specialisation's scope does not. *)
-        let arg_type cn args =
-          let viewpoint =
-            Option.value lm.viewpoint ~default:cur_scope.module_
-          in
-          Type_env.con cur_scope.program.type_env ~viewpoint cn args
-          |> Type_env.open_type_for_viewpoint
-               t
-               cur_scope.program.type_env
-               ~viewpoint
-        in
+        let arg_type = local_module_type t cur_scope lm in
         let compiled_opt, isig_opt =
           match
             Type_env.elaborate_implicit_param
@@ -3745,9 +3741,7 @@ and resolve_explicit_implicit_arg
                   ; reason = sprintf "missing type member `%s`" tname
                   }))
         | Some cn ->
-          let arg_ty =
-            Type_env.con scope.program.type_env ~viewpoint:scope.module_ cn []
-          in
+          let arg_ty = local_module_type t scope arg_lm cn [] in
           Unify.unify_ty t ~ty1:arg_ty ~ty2:goal_ty
           |> Result.map_error ~f:(Typecheck_error.unification_error ~loc))
   in
@@ -4259,8 +4253,8 @@ and materialize_resolved_as_local
                   ; _
                   } ->
                 let f_module =
-                  Module_scope.with_viewer_of
-                    ~viewer:cur_scope.module_
+                  Module_scope.specialised_for
+                    ~caller:cur_scope.module_
                     decl_scope
                 in
                 let implicit_instance =
@@ -5304,7 +5298,9 @@ and specialize_inline_expr
               else "", None
             in
             let spec_module =
-              Module_scope.with_viewer_of ~viewer:after_scope.module_ def_module
+              Module_scope.specialised_for
+                ~caller:after_scope.module_
+                def_module
             in
             let spec_base =
               { after_scope with

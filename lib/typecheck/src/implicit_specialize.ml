@@ -170,7 +170,7 @@ and specialize_toplevel_static
           ~of_module_code:template.of_module_code
           ~ident
           ~module_:
-            (Module_scope.with_viewer_of ~viewer:viewpoint template.module_)
+            (Module_scope.specialised_for ~caller:viewpoint template.module_)
           ~kind:template.kind
           ~annot:template.annot
           ~mode:template.mode

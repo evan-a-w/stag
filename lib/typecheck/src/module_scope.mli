@@ -978,3 +978,11 @@ val create_synth_module
     [type_visibility] can see modules of [viewer]'s program while lexical lookup
     stays in [target]). *)
 val with_viewer_of : viewer:t -> t -> t
+
+(** As [with_viewer_of], for the code of a specialisation made for a call at
+    [caller]: its types are also as [caller] sees them (see [caller]). *)
+val specialised_for : caller:t -> t -> t
+
+(** The scope of the call a specialisation's code is made for, if [t] is of one:
+    what that call knows of sealed types holds in the specialisation too. *)
+val caller : t -> t option

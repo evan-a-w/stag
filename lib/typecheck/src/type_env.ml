@@ -5830,8 +5830,17 @@ let view_member
     view_member_with_seals t module_ ~type_name ~seals ~f
 ;;
 
-let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
+let rec open_type_for_viewpoint
+  fresh
+  t
+  ~(viewpoint : Module_scope.t)
+  (ty : Type.ty)
   =
+  let ty =
+    match Module_scope.caller viewpoint with
+    | None -> ty
+    | Some caller -> open_type_for_viewpoint fresh t ~viewpoint:caller ty
+  in
   let is_alias_decl (decl : Decl.t) =
     match decl.compiled with
     | Some { kind = Alias _; _ } -> true
