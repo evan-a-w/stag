@@ -43,6 +43,7 @@ let%expect_test "every erasable intrinsic has a valid prelude public name" =
     Transmute -> erasable Unsafe.transmute
     Opaque_identity -> erasable Sys.opaque_identity
     Array_length -> erasable Array.length
+    Array_capacity -> erasable Array.capacity
     Array_get -> erasable Array.get
     Array_set -> erasable Array.set
     Array_make -> erasable Array.make

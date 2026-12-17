@@ -327,6 +327,7 @@ end
 
 module Array = struct
   let length = Intrinsic.array_length
+  let capacity = Intrinsic.array_capacity
   let get = Intrinsic.array_get
   let set = Intrinsic.array_set
   let make = Intrinsic.array_make

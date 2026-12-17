@@ -151,6 +151,7 @@ module Array_buf = struct
   ;;
 
   let length t = t.length
+  let capacity t = Storage.capacity t.data
   let address t i = Storage.address t.data i
   let get_unchecked t i = Storage.read t.data i
 

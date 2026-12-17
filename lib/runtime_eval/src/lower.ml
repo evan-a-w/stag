@@ -1442,6 +1442,7 @@ let info_of_intrinsic
   | Transmute
   | Opaque_identity
   | Array_length
+  | Array_capacity
   | Int_lsl
   | Int_lsr
   | Int_asr
@@ -1582,6 +1583,7 @@ let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
   | Array_clear
   | Array_copy
   | Array_length
+  | Array_capacity
   | Int_lsl
   | Int_lsr
   | Int_asr

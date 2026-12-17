@@ -3104,6 +3104,9 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
       | Array_length, [ Array buf ] ->
         Eval_result.return
           (Value.Int (Int64.of_int (Value.Array_buf.length buf)))
+      | Array_capacity, [ Array buf ] ->
+        Eval_result.return
+          (Value.Int (Int64.of_int (Value.Array_buf.capacity buf)))
       | Array_get, [ Array buf; Int i ] ->
         (match Value.Array_buf.get buf i with
          | Some value -> Eval_result.return value

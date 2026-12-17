@@ -656,6 +656,9 @@ let lower_intrinsic_saturated
   | Array_length ->
     Lower_array.lower_length ctx ~arr:args.(0).addr ~dst;
     Ok ()
+  | Array_capacity ->
+    Lower_array.lower_capacity ctx ~arr:args.(0).addr ~dst;
+    Ok ()
   | Array_get ->
     let%map info = require_array_info () in
     Lower_array.lower_get

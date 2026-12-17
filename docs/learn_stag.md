@@ -325,7 +325,7 @@ let bad _ =
 
 `array[t]` is a growable mutable array: `[|a; b; c|]` is a literal, `a.[i]`
 reads, `a.[i] <- v` writes, `Array.push` appends, `Array.length` gives the
-length, and `[|a; b|]` / `[|a; ..|]` match in patterns.
+length (`Array.capacity` how many it holds before a push grows it), and `[|a; b|]` / `[|a; ..|]` match in patterns.
 
 ```stag
 let xs = [|10; 20; 30|]             (* val xs : array[int] *)
