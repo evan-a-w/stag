@@ -2891,6 +2891,7 @@ let lower_expr
                   ; viewpoint
                   ; captures = sub_caps
                   ; parent_subst
+                  ; parent_default_poly
                   } ->
                 flatten_poly
                   ~ident:cap.ident
@@ -2903,6 +2904,7 @@ let lower_expr
                   ~owner
                   ~viewpoint
                   ~parent_subst
+                  ~parent_default_poly
                   ~sub_caps
               | Generic_value
                   { body = val_body
@@ -2912,6 +2914,7 @@ let lower_expr
                   ; viewpoint
                   ; captures = sub_caps
                   ; parent_subst
+                  ; parent_default_poly
                   } ->
                 flatten_poly
                   ~ident:cap.ident
@@ -2922,6 +2925,7 @@ let lower_expr
                   ~owner
                   ~viewpoint
                   ~parent_subst
+                  ~parent_default_poly
                   ~sub_caps
             and flatten_poly
               ~ident
@@ -2932,6 +2936,7 @@ let lower_expr
               ~owner
               ~viewpoint
               ~parent_subst
+              ~parent_default_poly
               ~sub_caps
               =
               let sub_list = Array.to_list sub_caps in
@@ -2952,6 +2957,7 @@ let lower_expr
                   ; owner
                   ; viewpoint
                   ; parent_subst
+                  ; parent_default_poly
                   ; sub_idents
                   }
               in

@@ -66,6 +66,7 @@ module Poly_binding : sig
     ; owner : Typed.Allocation.Owner.t option
     ; viewpoint : Module_path.t option
     ; parent_subst : Mono_type.Subst.t
+    ; parent_default_poly : bool
     ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
     (** [(orig_ident, bound_ident)] mapping each free local of [body] to its
         decoded ident in [compile_expr]'s [bindings] / [poly_bindings]. *)

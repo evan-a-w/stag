@@ -1009,13 +1009,10 @@ let h (u : unit) = let f = fun v -> c v in f .< 1 >.
     ((members
       (((ident h/6) (kind (Function (u/17))) (scheme "unit -> <int>{..'a}")
         (body
-         (Let (ident f/18) (args ()) (generalized true)
+         (Let (ident f/18) (args (v/19)) (generalized true)
           (body
-           (Fun (args (v/19))
-            (body
-             (App (Var (Bound (Toplevel c/5)) : "<int>{..'b} -> <int>{..'c}")
-              (Var (Bound (Local v/19)) : <int>{..'b}) : <int>{..'c}))
-            : "<int>{..'b} -> <int>{..'c}"))
+           (App (Var (Bound (Toplevel c/5)) : "<int>{..'b} -> <int>{..'c}")
+            (Var (Bound (Local v/19)) : <int>{..'b}) : <int>{..'c}))
           (in_
            (App (Var (Bound (Local f/18)) : "<int>{..'_d} -> <int>{..'a}")
             (Quote (Lit (Int 1) : int) : <int>{..'_d}) : <int>{..'a}))
@@ -1063,26 +1060,23 @@ let h (u : unit) = let f = fun v -> let k = c v in (k, (v : <'a>{..'r})) in f .<
       (((ident h/6) (kind (Function (u/17)))
         (scheme "unit -> <int>{..'a} * <int>{..'b}")
         (body
-         (Let (ident f/18) (args ()) (generalized true)
+         (Let (ident f/18) (args (v/19)) (generalized true)
           (body
-           (Fun (args (v/19))
+           (Let (ident k/20) (args ()) (generalized false)
             (body
-             (Let (ident k/20) (args ()) (generalized false)
-              (body
-               (App (Var (Bound (Toplevel c/5)) : "<int>{..'b} -> <int>{..'c}")
-                (Var (Bound (Local v/19)) : <int>{..'b}) : <int>{..'c}))
-              (in_
-               (Tuple
-                ((Var (Bound (Local k/20)) : <int>{..'c})
-                 (Annotated (Var (Bound (Local v/19)) : <int>{..'b})
-                  ((ty
-                    ((Code (inner ((Var a) @ t.stag:4:61-63))
-                      (context ((Var (r @ t.stag:4:67-69)) @ t.stag:4:64-70)))
-                     @ t.stag:4:60-70)))
-                  : <int>{..'b}))
-                : "<int>{..'c} * <int>{..'b}"))
+             (App (Var (Bound (Toplevel c/5)) : "<int>{..'b} -> <int>{..'c}")
+              (Var (Bound (Local v/19)) : <int>{..'b}) : <int>{..'c}))
+            (in_
+             (Tuple
+              ((Var (Bound (Local k/20)) : <int>{..'c})
+               (Annotated (Var (Bound (Local v/19)) : <int>{..'b})
+                ((ty
+                  ((Code (inner ((Var a) @ t.stag:4:61-63))
+                    (context ((Var (r @ t.stag:4:67-69)) @ t.stag:4:64-70)))
+                   @ t.stag:4:60-70)))
+                : <int>{..'b}))
               : "<int>{..'c} * <int>{..'b}"))
-            : "<int>{..'b} -> <int>{..'c} * <int>{..'b}"))
+            : "<int>{..'c} * <int>{..'b}"))
           (in_
            (App
             (Var (Bound (Local f/18)) :

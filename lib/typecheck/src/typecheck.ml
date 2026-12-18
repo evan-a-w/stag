@@ -3707,6 +3707,14 @@ and let_type_k
         Env.with_bindings scope.locals (Option.to_list entry_opt) ~f:(fun () ->
           k (Option.map entry_opt ~f:snd)))
     in
+    (* [let v = fun x -> e] is [let v x = e]: a value referring to itself only
+       within its closure is that closure's function. *)
+    let args, annots, body, made =
+      match args, result_annot, mode_annot, body.desc with
+      | [], None, None, Fun { args = fun_args; annots; body = fun_body } ->
+        Nonempty_list.to_list fun_args, annots, fun_body, body.made
+      | _ -> args, annots, body, made
+    in
     node
       ~made:
         { made with

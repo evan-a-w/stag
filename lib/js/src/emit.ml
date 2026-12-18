@@ -627,6 +627,9 @@ module Self_tail = struct
   type t =
     { binder : Typed.Binder.t
     ; params : Ident.t list (** Its dictionary's, then its arguments'. *)
+    ; current : Ident.t list
+    (** What holds each of [params] in an iteration: it, or its iteration's
+        copy. *)
     ; arity : int
     }
 end
@@ -640,9 +643,8 @@ module Fn_ctx = struct
     ; mutable_scope_idents : Typed.Ident.Set.t
     ; self_tail : Self_tail.t option
     ; tmp_counter : int ref
-    ; sizes : (Type.ty * Expr.t) list
-    (** The sizes the dictionaries of the enclosing binders hold
-        ([Layout_needs]). *)
+    ; sizes : (Js_size.Atom.t * Expr.t) list
+    (** What the dictionaries of the enclosing binders hold ([Layout_needs]). *)
     }
 
   let fresh_tmp t prefix =
@@ -868,46 +870,81 @@ let reachability
   , persistent_exn_tags )
 ;;
 
-(* The size of a value of [ty]: fixed, or held by a dictionary of an enclosing
-   binder. *)
+let cant_size ~(loc : Loc.t) ~ty error =
+  Or_error.error_s
+    [%message
+      "Stag.Layout.size_of: the JavaScript backend can't size this type"
+        ~loc:(Loc.to_string loc : string)
+        ~ty:(Type.to_string_hum ty : string)
+        (error : Error.t)]
+;;
+
+let atom_expr (ctx : Fn_ctx.t) ~loc ~ty atom =
+  match List.Assoc.find ctx.sizes atom ~equal:Js_size.Atom.equal with
+  | Some expr -> Ok expr
+  | None ->
+    cant_size
+      ~loc
+      ~ty
+      (Error.create_s [%message "no instance fixes it" (atom : Js_size.Atom.t)])
+;;
+
+let rec render_size ctx ~loc ~ty (size : Js_size.Size.t) : Expr.t Or_error.t =
+  let open Or_error.Let_syntax in
+  let all sizes =
+    List.map sizes ~f:(render_size ctx ~loc ~ty) |> Or_error.all
+  in
+  match size with
+  | Const bytes -> Ok (Expr.Bigint (Int64.of_int bytes))
+  | Atom atom -> atom_expr ctx ~loc ~ty atom
+  | Sum sizes ->
+    let%map exprs = all sizes in
+    List.reduce_exn exprs ~f:(fun a b -> Expr.Binop (Add, a, b))
+  | Max sizes ->
+    let%map exprs = all sizes in
+    Expr.Call (Expr.Ident (Ident.of_string "$sizeMax"), exprs)
+  | If_present (var, size) ->
+    let%map present = atom_expr ctx ~loc ~ty (Present var)
+    and size = render_size ctx ~loc ~ty size in
+    Expr.Ternary (present, size, Expr.Bigint 0L)
+;;
+
+(* The size of a value of [ty]: fixed, or computed from the dictionaries of the
+   enclosing binders. *)
 let size_expr (env : Env.t) (ctx : Fn_ctx.t) ~(loc : Loc.t) (ty : Type.ty)
   : Expr.t Or_error.t
   =
-  match Layout_needs.static_bytes env.layout_needs ty with
-  | Some bytes -> Ok (Expr.Bigint bytes)
-  | None ->
-    (match
-       List.find ctx.sizes ~f:(fun (ty', _) -> Layout_needs.same_type ty ty')
-     with
-     | Some (_, size) -> Ok size
-     | None ->
-       let error = Result.error (Type_util.js_bytes env.runtime_types ty) in
-       Or_error.error_s
-         [%message
-           "Stag.Layout.size_of: the JavaScript backend can't size this type"
-             ~loc:(Loc.to_string loc : string)
-             ~ty:(Type.to_string_hum ty : string)
-             (error : (Runtime_types.Error.t option[@sexp.option]))])
+  match Layout_needs.size env.layout_needs ty with
+  | Ok size -> render_size ctx ~loc ~ty size
+  | Error error -> cant_size ~loc ~ty error
 ;;
 
 (* The dictionary [binder] takes at the reference [at] to it. *)
 let dicts_at (env : Env.t) (ctx : Fn_ctx.t) binder ~(at : Typed.Expr.t) =
-  Layout_needs.at_instance env.layout_needs binder ~instance:at.ty
-  |> List.map ~f:(size_expr env ctx ~loc:at.loc)
-  |> Or_error.all
+  let loc = at.loc
+  and ty = at.ty in
+  match Layout_needs.at_reference env.layout_needs binder ~instance:ty with
+  | Error error -> cant_size ~loc ~ty error
+  | Ok values ->
+    List.map values ~f:(fun (value : Layout_needs.Value.t) ->
+      match value with
+      | Size size -> render_size ctx ~loc ~ty size
+      | Present present -> Ok (Expr.Bool present)
+      | Atom atom -> atom_expr ctx ~loc ~ty atom)
+    |> Or_error.all
 ;;
 
-(* [binder]'s dictionary parameters, fresh in [scope], and [ctx] with their
-   sizes. *)
+(* [binder]'s dictionary parameters, fresh in [scope], and [ctx] with them. *)
 let bind_dicts (env : Env.t) (ctx : Fn_ctx.t) ~scope binder =
-  let needs = Layout_needs.needs env.layout_needs binder in
+  let atoms = Layout_needs.dictionary env.layout_needs binder in
   let params =
-    List.map needs ~f:(fun _ -> Mangle.Scope.fresh_ident scope "size")
+    List.map atoms ~f:(fun _ -> Mangle.Scope.fresh_ident scope "size")
   in
   ( params
   , { ctx with
       sizes =
-        List.map2_exn needs params ~f:(fun ty p -> ty, Expr.Ident p) @ ctx.sizes
+        List.map2_exn atoms params ~f:(fun atom p -> atom, Expr.Ident p)
+        @ ctx.sizes
     } )
 ;;
 
@@ -1204,7 +1241,7 @@ let rec emit_expr (env : Env.t) (ctx : Fn_ctx.t) (expr : Typed.Expr.t)
             Ok ([], Expr.Ident js_id))
           else if not
                     (List.is_empty
-                       (Layout_needs.needs
+                       (Layout_needs.dictionary
                           env.layout_needs
                           (Typed.Binder.Local cap_id)))
           then
@@ -1463,42 +1500,65 @@ and lift_persistent env (id : Typed.Ident.t) : Persistent.Lifted.t Or_error.t =
 (* [binder]'s value at the reference [at]: its definition [raw] applied to its
    dictionary, if it takes one. *)
 and with_dicts env ctx binder ~raw ~at =
-  match Layout_needs.needs env.Env.layout_needs binder with
-  | [] -> Ok None
-  | _ :: _ ->
-    (match at with
-     | None ->
-       Or_error.error_s
-         [%message
-           "Stag_js.Emit: a reference to code that takes sizes, at no type"
-             (binder : Typed.Binder.t)]
-     | Some at ->
-       let%map dicts = dicts_at env ctx binder ~at in
-       (match Layout_needs.arity env.layout_needs binder with
-        | 0 -> Some (Expr.Call (raw, dicts))
-        | arity ->
-          Some
-            (curry_call raw ~arity:(List.length dicts + arity) ~applied:dicts)))
+  match at with
+  | None ->
+    Or_error.error_s
+      [%message
+        "Stag_js.Emit: a reference to code that takes sizes, at no type"
+          (binder : Typed.Binder.t)]
+  | Some at ->
+    let%map dicts = dicts_at env ctx binder ~at in
+    (match Layout_needs.arity env.Env.layout_needs binder with
+     | 0 -> Expr.Call (raw, dicts)
+     | arity -> curry_call raw ~arity:(List.length dicts + arity) ~applied:dicts)
 
+(* A reference to a binder that takes a dictionary applies it, however the
+   binder is held. *)
 and resolve_var_ref ?at env (ctx : Fn_ctx.t) (vr : Typed.Var_ref.t)
   : (Stmt.t list * Expr.t) Or_error.t
   =
-  let%bind dicts =
+  let binder : Typed.Binder.t option =
     match vr with
-    | Bound (Local id) ->
-      (match Map.find ctx.ident_map id with
-       | Some js_id -> with_dicts env ctx (Local id) ~raw:(Expr.Ident js_id) ~at
-       | None -> Ok None)
-    | Bound (Toplevel tid) | Persistent (Toplevel tid) | By_symbol tid ->
-      (match Hashtbl.find env.toplevel_info tid with
-       | Some (Fn { js_name; _ } | Instances { js_name; _ }) ->
-         with_dicts env ctx (Toplevel tid) ~raw:(Expr.Ident js_name) ~at
-       | _ -> Ok None)
-    | Persistent (Local _) | Free _ | Prim _ | Intrinsic _ -> Ok None
+    | Bound binder | Persistent binder -> Some binder
+    | By_symbol tid -> Some (Toplevel tid)
+    | Free _ | Prim _ | Intrinsic _ -> None
   in
-  match dicts with
-  | Some v -> Ok ([], v)
-  | None -> resolve_plain_var_ref env ctx vr
+  match binder with
+  | Some binder
+    when not
+           (List.is_empty (Layout_needs.dictionary env.Env.layout_needs binder))
+    ->
+    let%bind pre, raw = resolve_dictionary_fn env ctx vr in
+    let%map v = with_dicts env ctx binder ~raw ~at in
+    pre, v
+  | Some _ | None -> resolve_plain_var_ref env ctx vr
+
+(* The definition of a binder that takes a dictionary: a function of it. *)
+and resolve_dictionary_fn env (ctx : Fn_ctx.t) (vr : Typed.Var_ref.t)
+  : (Stmt.t list * Expr.t) Or_error.t
+  =
+  let missing () =
+    Or_error.error_s
+      [%message
+        "Stag_js.Emit: code that takes sizes, not emitted as a function of them"
+          (vr : Typed.Var_ref.t)]
+  in
+  match vr with
+  | Bound (Local id) | Persistent (Local id) ->
+    (match Map.find ctx.ident_map id with
+     | Some js_id -> Ok ([], Expr.Ident js_id)
+     | None ->
+       (match vr with
+        | Persistent _ ->
+          let%map lifted = lift_persistent env id in
+          [], Expr.Ident lifted.js_ident
+        | _ -> missing ()))
+  | Bound (Toplevel tid) | Persistent (Toplevel tid) | By_symbol tid ->
+    (match Hashtbl.find env.toplevel_info tid with
+     | Some (Fn { js_name; _ } | Instances { js_name; _ }) ->
+       Ok ([], Expr.Ident js_name)
+     | _ -> missing ())
+  | Free _ | Prim _ | Intrinsic _ -> missing ()
 
 and resolve_plain_var_ref env (ctx : Fn_ctx.t) (vr : Typed.Var_ref.t)
   : (Stmt.t list * Expr.t) Or_error.t
@@ -1851,7 +1911,23 @@ and emit_stmt env (ctx : Fn_ctx.t) ~(dest : Dest.t) (expr : Typed.Expr.t)
       | s -> [ s ]
     in
     pre @ assign_stmts @ deliver dest Expr.Undefined
-  | Let { ident; args = []; body; in_; _ } ->
+  | Let { ident; generalized; in_; _ }
+    when Layout_needs.elided ident ~generalized -> emit_stmt env ctx ~dest in_
+  | Let { ident; args; body; in_; _ }
+    when not (List.is_empty (fst (Layout_needs.function_params args body))) ->
+    let args, body = Layout_needs.function_params args body in
+    let%bind js_id, fn_stmts = emit_local_function env ctx ~ident ~args ~body in
+    let arity = List.length args in
+    let in_ctx =
+      { ctx with
+        ident_map = Map.set ctx.ident_map ~key:ident ~data:js_id
+      ; known_local_fns =
+          Map.set ctx.known_local_fns ~key:ident ~data:(js_id, arity)
+      }
+    in
+    let%map s_in = emit_stmt env in_ctx ~dest in_ in
+    fn_stmts @ s_in
+  | Let { ident; args = _; body; in_; _ } ->
     if ident.wildcard
     then (
       let%bind s1 = emit_stmt env ctx ~dest:Drop body in
@@ -1866,7 +1942,7 @@ and emit_stmt env (ctx : Fn_ctx.t) ~(dest : Dest.t) (expr : Typed.Expr.t)
         | _
           when not
                  (List.is_empty
-                    (Layout_needs.needs
+                    (Layout_needs.dictionary
                        env.layout_needs
                        (Typed.Binder.Local ident))) ->
           let snap_stmts, body_ctx =
@@ -1888,18 +1964,6 @@ and emit_stmt env (ctx : Fn_ctx.t) ~(dest : Dest.t) (expr : Typed.Expr.t)
       in
       let%map s_in = emit_stmt env inner_ctx ~dest in_ in
       bind_stmts @ s_in)
-  | Let { ident; args = _ :: _ as args; body; in_; _ } ->
-    let%bind js_id, fn_stmts = emit_local_function env ctx ~ident ~args ~body in
-    let arity = List.length args in
-    let in_ctx =
-      { ctx with
-        ident_map = Map.set ctx.ident_map ~key:ident ~data:js_id
-      ; known_local_fns =
-          Map.set ctx.known_local_fns ~key:ident ~data:(js_id, arity)
-      }
-    in
-    let%map s_in = emit_stmt env in_ctx ~dest in_ in
-    fn_stmts @ s_in
   | Let_mut { ident; body; in_; _ } ->
     let js_id =
       Mangle.Scope.fresh_ident ctx.scope (Typed.Ident.to_string ident)
@@ -2053,10 +2117,13 @@ and emit_tail_app env ctx (expr : Typed.Expr.t) : Stmt.t list Or_error.t =
       String.Set.of_list (List.map st.params ~f:Ident.to_string)
     in
     let temps, assigns =
-      List.filter_map (List.zip_exn st.params vs) ~f:(fun (param, v) ->
-        match v with
-        | Expr.Ident id when Ident.equal id param -> None
-        | _ -> Some (param, v))
+      List.filter_map
+        (List.zip_exn (List.zip_exn st.params st.current) vs)
+        ~f:(fun ((param, current), v) ->
+          match v with
+          | Expr.Ident id when Ident.equal id param || Ident.equal id current ->
+            None
+          | _ -> Some (param, v))
       |> List.map ~f:(fun (param, v) ->
         match v with
         | Expr.Bigint _
@@ -2296,11 +2363,13 @@ and emit_local_function env ctx ~ident ~args ~body =
 and emit_local_binding
   env
   ctx
-  ({ ident; args; body; _ } : Suspension_plan.Stmt.Binding.t)
+  ({ ident; args; body; generalized; _ } : Suspension_plan.Stmt.Binding.t)
   =
+  let args, body = Layout_needs.function_params args body in
   match args with
+  | [] when Layout_needs.elided ident ~generalized -> Ok ([], Expr.Undefined)
   | [] ->
-    (match Layout_needs.needs env.Env.layout_needs (Local ident) with
+    (match Layout_needs.dictionary env.Env.layout_needs (Local ident) with
      | [] -> emit_expr env ctx body
      | _ :: _ ->
        let snap_stmts, body_ctx = snapshot_mutable_scope ctx ~bound:[] body in
@@ -2401,6 +2470,10 @@ and emit_named_function
            Some
              { Self_tail.binder = self_binder
              ; params = dict_params @ param_ids
+             ; current =
+                 dicts
+                 @ List.map2_exn args param_ids ~f:(fun id p ->
+                   Map.find ident_map id |> Option.value ~default:p)
              ; arity
              }
          else None)
@@ -2609,7 +2682,7 @@ let emit_program
       ~expect_tests:(Option.value expect_tests ~default:[])
       ~treewalk
   in
-  let%bind layout_needs =
+  let layout_needs =
     Layout_needs.compute
       runtime_types
       ~fresh_id:(fun () -> Treewalk.fresh_type_id treewalk)
@@ -2654,7 +2727,7 @@ let emit_program
            | _
              when not
                     (List.is_empty
-                       (Layout_needs.needs
+                       (Layout_needs.dictionary
                           layout_needs
                           (Typed.Binder.Toplevel tid))) ->
              let js_name = Mangle.Scope.fresh_ident top_scope base in
@@ -2689,8 +2762,16 @@ let emit_program
     }
   in
   let persistent_hooks : Persistent.Hooks.t =
-    { emit_closure =
-        (fun ~cell_idents ~ident_map ~args ~body ->
+    { takes_dictionary =
+        (fun ident value ->
+          (match value with
+           | Function { body; _ } ->
+             Layout_needs.lifted layout_needs ident ~body
+           | _ -> ());
+          not
+            (List.is_empty (Layout_needs.dictionary layout_needs (Local ident))))
+    ; emit_closure =
+        (fun ~dictionary ~cell_idents ~ident_map ~args ~body ->
           let scope = Mangle.Scope.copy top_scope in
           Map.iter ident_map ~f:(Mangle.Scope.reserve scope);
           let ctx =
@@ -2704,7 +2785,12 @@ let emit_program
             ; sizes = []
             }
           in
-          emit_closure_expr env ctx ~args ~body)
+          match dictionary with
+          | None -> emit_closure_expr env ctx ~args ~body
+          | Some ident ->
+            let dicts, ctx = bind_dicts env ctx ~scope (Local ident) in
+            let%map closure = emit_closure_expr env ctx ~args ~body in
+            Expr.Arrow { params = dicts; body = Arrow_body.Expr closure })
     ; compile_coroutine_plan =
         (fun ~capture_is_cell plan ->
           let%map step_name, (_ : Stmt.t list) =

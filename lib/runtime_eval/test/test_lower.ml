@@ -167,6 +167,7 @@ module Pretty = struct
           ; scheme
           ; captures
           ; parent_subst = _
+          ; parent_default_poly = _
           } ->
         [%sexp
           Generic_fn
@@ -174,7 +175,13 @@ module Pretty = struct
             ; scheme : Mono_type.Mono_ty.t
             ; captures : Sexp.t array = Array.map captures ~f:quote_capture
             }]
-      | Generic_value { body = _; scheme; captures; parent_subst = _ } ->
+      | Generic_value
+          { body = _
+          ; scheme
+          ; captures
+          ; parent_subst = _
+          ; parent_default_poly = _
+          } ->
         [%sexp
           Generic_value
             { scheme : Mono_type.Mono_ty.t

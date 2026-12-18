@@ -511,6 +511,14 @@ function $run(v) {
   return v;
 }
 
+// The largest of sizes (BigInts), as polymorphic code computes them from its
+// dictionary.
+function $sizeMax(...sizes) {
+  let largest = 0n;
+  for (const size of sizes) if (size > largest) largest = size;
+  return largest;
+}
+
 // A value of polymorphic code taking the sizes of its instance: evaluated once
 // per instance.
 function $instances(make) {

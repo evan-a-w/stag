@@ -76,6 +76,11 @@ val shape : t -> Type.ty -> (Shape.t, Error.t) Result.t
     that represent values otherwise. *)
 val repr : t -> Type.ty -> (Repr.t, Error.t) Result.t
 
+(** [repr] of a type that may have generic variables: each one no binding gives
+    is a leaf ([Repr.Var], [Row] and [Maybe]), for what computes from a [Repr.t]
+    in terms of the instances of those variables. *)
+val repr_open : t -> Type.ty -> (Repr.t, Error.t) Result.t
+
 (** A coroutine's frame as [shape] lays it out, by the types of its parts, for
     what walks its values: field 0 is the [resume] closure, field 1 the union of
     [cases], each a struct of its types. *)

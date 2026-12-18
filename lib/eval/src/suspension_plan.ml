@@ -141,6 +141,7 @@ let bindings t =
   |> List.concat_map ~f:(fun (block : Block.t) ->
     List.filter_map block.stmts ~f:Stmt.binding)
 ;;
+
 let captures t = t.captures
 let suspensions t = t.suspensions
 
@@ -299,7 +300,6 @@ end
 let expr ~loc ty desc =
   { Typed.Expr.desc; ty; loc; made = Typed.Expr.Made.none }
 ;;
-
 
 let step_constructor name index : Typed.Constructor_ref.t =
   { type_name = Prelude_name.step; name; index; views = [] }
@@ -570,6 +570,9 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
            ~kind
            ~stable
            in_
+       | Let { ident; generalized = true; in_; _ } when ident.wildcard ->
+         (* A generalised value has no effects, and a wildcard no uses. *)
+         split b ctx ~kind ~stable in_
        | Let { ident; args; body; in_; generalized; _ } ->
          let%bind stmt =
            match args with

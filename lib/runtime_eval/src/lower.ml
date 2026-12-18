@@ -130,6 +130,7 @@ module Poly_binding = struct
     ; owner : Typed.Allocation.Owner.t option
     ; viewpoint : Module_path.t option
     ; parent_subst : Mono_type.Subst.t
+    ; parent_default_poly : bool
     ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
     }
   [@@deriving sexp_of]
@@ -208,6 +209,7 @@ module Binding = struct
         ; viewpoint : Module_path.t option
         ; captures : (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         ; level : int
         ; scope_id : int
         }
@@ -220,6 +222,7 @@ module Binding = struct
         ; viewpoint : Module_path.t option
         ; captures : (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         ; level : int
         ; scope_id : int
         }
@@ -235,6 +238,7 @@ module Binding = struct
         ; owner : Typed.Allocation.Owner.t option
         ; viewpoint : Module_path.t option
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
         ; scope_id : int
         }
@@ -246,6 +250,7 @@ module Binding = struct
         ; owner : Typed.Allocation.Owner.t option
         ; viewpoint : Module_path.t option
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
         ; mutable evaluating : bool
         }
@@ -2005,8 +2010,13 @@ let callee_default_poly t (ctx : Frame_ctx.t) ~instance_ty =
 ;;
 
 (* A local's body is in its definer's scope, so it reads the definer's type
-   variables whatever its instance: they are defaulted as the definer's are. *)
-let local_callee_default_poly (ctx : Frame_ctx.t) = ctx.default_poly
+   variables whatever its instance: they are defaulted where the definer's are
+   ([parent_default_poly], kept with the definer's substitution), or where the
+   instance carries the caller's. *)
+let local_callee_default_poly t ctx ~parent_default_poly ~instance_ty =
+  parent_default_poly
+  || callee_default_poly t ctx ~instance_ty:(Some instance_ty)
+;;
 
 (* A value is evaluated once unless it is generalized, and so [const]: then it
    is specialized per instance, as its closures' code depends on their modes. *)
@@ -2671,6 +2681,7 @@ and specialize_poly_fn
   ~scope_id
   ~same_region
   ~parent_subst
+  ~parent_default_poly
   ~instance_ty
   ~observed
   ~parent_instance
@@ -2693,7 +2704,9 @@ and specialize_poly_fn
       ~scheme
       ~instance:instance_ty
   in
-  let default_poly = local_callee_default_poly ctx in
+  let default_poly =
+    local_callee_default_poly t ctx ~parent_default_poly ~instance_ty
+  in
   let mono_key =
     instance_mono_key
       ~default_poly
@@ -2779,6 +2792,7 @@ and specialize_generic_fn
     ~same_region:
       ((not ctx.cross_region_inline) && Int.equal ctx.region_id def_region_id)
     ~parent_subst:ctx.subst
+    ~parent_default_poly:ctx.default_poly
     ~instance_ty
     ~observed:(observes_modes t ident ~body ~env ~captures:[])
     ~parent_instance:ctx.instance
@@ -2805,6 +2819,7 @@ and specialize_captured_poly_fn
   ~owner
   ~viewpoint
   ~parent_subst
+  ~parent_default_poly
   ~sub_captures
   ~scope_id
   ~instance_ty
@@ -2839,6 +2854,7 @@ and specialize_captured_poly_fn
     ~scope_id
     ~same_region:false
     ~parent_subst
+    ~parent_default_poly
     ~instance_ty:exact_instance
     ~observed:(observes_modes t memo_ident ~body ~env:sub_env ~captures:[])
     ~parent_instance:ctx.instance
@@ -2873,6 +2889,7 @@ and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option 
           ; viewpoint
           ; captures
           ; parent_subst
+          ; parent_default_poly
           ; level
           } ->
         Persistent_poly_fn
@@ -2888,6 +2905,7 @@ and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option 
           ; viewpoint
           ; captures
           ; parent_subst
+          ; parent_default_poly
           ; level
           ; scope_id = 0
           }
@@ -2899,6 +2917,7 @@ and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option 
           ; viewpoint
           ; captures
           ; parent_subst
+          ; parent_default_poly
           ; level
           } ->
         Persistent_poly_value
@@ -2910,6 +2929,7 @@ and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option 
           ; viewpoint
           ; captures
           ; parent_subst
+          ; parent_default_poly
           ; level
           ; scope_id = 0
           })
@@ -2944,6 +2964,7 @@ and bind_persistent_captures
         ; viewpoint
         ; captures
         ; parent_subst
+        ; parent_default_poly
         ; level
         } ->
       let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
@@ -2964,12 +2985,21 @@ and bind_persistent_captures
              ; viewpoint
              ; captures
              ; parent_subst
+             ; parent_default_poly
              ; level
              ; scope_id = alloc_scope_id t
              })
     | Poly_value
-        { body; scheme; mode; owner; viewpoint; captures; parent_subst; level }
-      ->
+        { body
+        ; scheme
+        ; mode
+        ; owner
+        ; viewpoint
+        ; captures
+        ; parent_subst
+        ; parent_default_poly
+        ; level
+        } ->
       let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
       Map.set
         env
@@ -2984,6 +3014,7 @@ and bind_persistent_captures
              ; viewpoint
              ; captures
              ; parent_subst
+             ; parent_default_poly
              ; level
              ; scope_id = alloc_scope_id t
              }))
@@ -3065,6 +3096,7 @@ and quote_capture_kind_of_persistent_entry
       ; viewpoint
       ; captures
       ; parent_subst
+      ; parent_default_poly
       ; level = _
       } ->
     let%map captures =
@@ -3092,6 +3124,7 @@ and quote_capture_kind_of_persistent_entry
       ; viewpoint
       ; captures = Array.of_list captures
       ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst
+      ; parent_default_poly
       }
   | Poly_value
       { body
@@ -3101,6 +3134,7 @@ and quote_capture_kind_of_persistent_entry
       ; viewpoint
       ; captures
       ; parent_subst
+      ; parent_default_poly
       ; level = _
       } ->
     let%map captures =
@@ -3124,6 +3158,7 @@ and quote_capture_kind_of_persistent_entry
       ; viewpoint
       ; captures = Array.of_list captures
       ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst
+      ; parent_default_poly
       }
 
 and persistent_capture t ~subst ~persistent_ident =
@@ -3158,6 +3193,7 @@ and specialize_persistent_poly_fn
   ~viewpoint
   ~captures
   ~parent_subst
+  ~parent_default_poly
   ~level
   ~scope_id
   ~instance_ty
@@ -3181,6 +3217,7 @@ and specialize_persistent_poly_fn
     ~scope_id
     ~same_region:false
     ~parent_subst
+    ~parent_default_poly
     ~instance_ty:exact_instance
     ~observed:
       (observes_modes t memo_ident ~body ~env:Typed.Ident.Map.empty ~captures)
@@ -3206,6 +3243,7 @@ and specialize_persistent_poly_fn
           ; viewpoint
           ; captures
           ; parent_subst
+          ; parent_default_poly
           ; level
           ; scope_id
           }
@@ -3222,6 +3260,7 @@ and specialize_persistent_poly_value
   ~viewpoint
   ~captures
   ~parent_subst
+  ~parent_default_poly
   ~level
   ~scope_id
   ~instance_ty
@@ -3249,7 +3288,9 @@ and specialize_persistent_poly_value
   let concrete_ty =
     Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
   in
-  let default_poly = local_callee_default_poly ctx in
+  let default_poly =
+    local_callee_default_poly t ctx ~parent_default_poly ~instance_ty
+  in
   let mono_key =
     instance_mono_key
       ~default_poly
@@ -3422,6 +3463,7 @@ and inline_poly_value
   ~owner
   ~viewpoint
   ~parent_subst
+  ~parent_default_poly
   ~instance_ty
   ~value_env
   ~cross_region
@@ -3449,7 +3491,9 @@ and inline_poly_value
         ~scheme
         ~instance:instance_ty
     in
-    let default_poly = local_callee_default_poly ctx in
+    let default_poly =
+      local_callee_default_poly t ctx ~parent_default_poly ~instance_ty
+    in
     let inline_scope_id = alloc_scope_id t in
     let instance =
       Type_instance.of_mono_key
@@ -3767,6 +3811,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ; viewpoint
               ; captures
               ; parent_subst
+              ; parent_default_poly
               ; level
               ; scope_id
               }) ->
@@ -3786,6 +3831,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ~viewpoint
               ~captures
               ~parent_subst
+              ~parent_default_poly
               ~level
               ~scope_id
               ~instance_ty:head.ty
@@ -3815,6 +3861,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ; owner
               ; viewpoint
               ; parent_subst
+              ; parent_default_poly
               ; sub_captures
               ; scope_id
               }) ->
@@ -3833,6 +3880,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ~owner
               ~viewpoint
               ~parent_subst
+              ~parent_default_poly
               ~sub_captures
               ~scope_id
               ~instance_ty:head.ty
@@ -3907,6 +3955,7 @@ and lower_var
          ~owner:gv.owner
          ~viewpoint:ctx.viewpoint
          ~parent_subst:ctx.subst
+         ~parent_default_poly:ctx.default_poly
          ~instance_ty:expr.ty
          ~value_env:env
          ~cross_region:
@@ -3965,6 +4014,7 @@ and lower_var
            ; viewpoint
            ; captures
            ; parent_subst
+           ; parent_default_poly
            ; level
            ; scope_id
            }) ->
@@ -3984,6 +4034,7 @@ and lower_var
            ~viewpoint
            ~captures
            ~parent_subst
+           ~parent_default_poly
            ~level
            ~scope_id
            ~instance_ty:expr.ty
@@ -4000,6 +4051,7 @@ and lower_var
            ; viewpoint
            ; captures
            ; parent_subst
+           ; parent_default_poly
            ; level
            ; scope_id
            }) ->
@@ -4013,6 +4065,7 @@ and lower_var
          ~viewpoint
          ~captures
          ~parent_subst
+         ~parent_default_poly
          ~level
          ~scope_id
          ~instance_ty:expr.ty
@@ -4030,6 +4083,7 @@ and lower_var
            ; owner
            ; viewpoint
            ; parent_subst
+           ; parent_default_poly
            ; sub_captures
            ; scope_id
            }) ->
@@ -4048,6 +4102,7 @@ and lower_var
            ~owner
            ~viewpoint
            ~parent_subst
+           ~parent_default_poly
            ~sub_captures
            ~scope_id
            ~instance_ty:expr.ty
@@ -4071,6 +4126,7 @@ and lower_var
          ~owner:pv.owner
          ~viewpoint:(Option.first_some pv.viewpoint ctx.viewpoint)
          ~parent_subst
+         ~parent_default_poly:pv.parent_default_poly
          ~instance_ty:exact_instance
          ~value_env:pv_env
          ~cross_region:true
@@ -4777,6 +4833,7 @@ and capture_quote_ident
   t
   ~(env : Binding.t Typed.Ident.Map.t)
   ~(subst : Mono_type.Subst.t)
+  ~default_poly
   ~viewpoint
   ~memo
   ~visiting
@@ -4820,7 +4877,15 @@ and capture_quote_ident
         let%map results =
           List.map
             ref_idents
-            ~f:(capture_quote_ident t ~env ~subst ~viewpoint ~memo ~visiting)
+            ~f:
+              (capture_quote_ident
+                 t
+                 ~env
+                 ~subst
+                 ~default_poly
+                 ~viewpoint
+                 ~memo
+                 ~visiting)
           |> Or_error.all
         in
         let caps = List.filter_map results ~f:fst |> Array.of_list in
@@ -4836,6 +4901,7 @@ and capture_quote_ident
                 t
                 ~env
                 ~subst
+                ~default_poly
                 ~viewpoint
                 ~memo
                 ~visiting
@@ -4888,6 +4954,7 @@ and capture_quote_ident
                 ; viewpoint = poly_vp
                 ; captures
                 ; parent_subst
+                ; parent_default_poly
                 ; level
                 ; scope_id = _
                 }) ->
@@ -4909,6 +4976,7 @@ and capture_quote_ident
                    ; viewpoint = Option.first_some poly_vp viewpoint
                    ; captures
                    ; parent_subst
+                   ; parent_default_poly
                    ; level
                    })
             in
@@ -4923,6 +4991,7 @@ and capture_quote_ident
                 ; viewpoint = poly_vp
                 ; captures
                 ; parent_subst
+                ; parent_default_poly
                 ; level
                 ; scope_id = _
                 }) ->
@@ -4940,6 +5009,7 @@ and capture_quote_ident
                    ; viewpoint = Option.first_some poly_vp viewpoint
                    ; captures
                    ; parent_subst
+                   ; parent_default_poly
                    ; level
                    })
             in
@@ -4965,6 +5035,7 @@ and capture_quote_ident
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower subst
+                   ; parent_default_poly = default_poly
                    })
             , hit_cycle )
           | Some (Generic_value gv) ->
@@ -4984,6 +5055,7 @@ and capture_quote_ident
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower subst
+                   ; parent_default_poly = default_poly
                    })
             , hit_cycle )
           | Some (Captured_poly_fn pf) ->
@@ -5004,6 +5076,7 @@ and capture_quote_ident
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower pf.parent_subst
+                   ; parent_default_poly = pf.parent_default_poly
                    })
             , hit_cycle )
           | Some (Captured_poly_value pv) ->
@@ -5020,6 +5093,7 @@ and capture_quote_ident
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower pv.parent_subst
+                   ; parent_default_poly = pv.parent_default_poly
                    })
             , hit_cycle )
           | None -> Ok (None, false))
@@ -5043,6 +5117,7 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
           t
           ~env
           ~subst:ctx.subst
+          ~default_poly:ctx.default_poly
           ~viewpoint:ctx.viewpoint
           ~memo:capture_memo
           ~visiting:Typed.Ident.Set.empty
@@ -7701,6 +7776,7 @@ let compile_expr
                  ; owner
                  ; viewpoint
                  ; parent_subst
+                 ; parent_default_poly
                  ; sub_captures
                  } :
                   Poly_binding.t)
@@ -7720,6 +7796,7 @@ let compile_expr
                     ; owner
                     ; viewpoint
                     ; parent_subst
+                    ; parent_default_poly
                     ; sub_captures
                     ; scope_id = alloc_scope_id t
                     }
@@ -7732,6 +7809,7 @@ let compile_expr
                     ; owner
                     ; viewpoint
                     ; parent_subst
+                    ; parent_default_poly
                     ; sub_captures
                     ; evaluating = false
                     }

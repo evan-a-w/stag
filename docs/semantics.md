@@ -88,14 +88,18 @@ bytes) decides by what that backend actually spends:
   values by reference).
 
 JavaScript doesn't monomorphise, so polymorphic code takes the sizes it reads
-at run time (`Stag_js.Layout_needs`). A binder, a toplevel or a generalised
-local `let` (function or value), takes as leading arguments the size of each
-type its code sizes that depends on a variable it generalises, itself or
-through what it refers to at such types. Every reference to it, called,
-partially applied or as a value, passes those sizes at its instance, so
+at run time (`Stag_js.Layout_needs`). A size is computed from what it is made
+of (`Js_size.Size`): the sizes of the instances of type variables, of the
+entries of row variables, and whether presence variables are present. A
+binder, a toplevel or a generalised local `let` (function or value), takes
+those of the variables it generalises that its code reads, itself or through
+what it refers to, as leading arguments: its dictionary. Every reference to
+it, called, partially applied or as a value, passes them at its instance, so
 closures, coroutines and higher-order uses see the right ones. A generalised
-value taking sizes is evaluated once per instance, on first use. A size is
-never a guess: a type that depends on no binder's variables (as `'a` in
+value taking a dictionary is evaluated once per instance, on first use; one
+bound to a wildcard is never evaluated, as it has no effect. A closure made at
+compile time and lifted into the program takes its dictionary likewise. A size
+is never a guess: a type that depends on no binder's variables (as `'a` in
 `Stag.Layout.size_of (type 'a : Stag.Type.t['a])` in a function of type
 `unit -> int`) fails to compile, located at the type.
 

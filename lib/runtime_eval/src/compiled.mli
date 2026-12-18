@@ -169,6 +169,7 @@ module Quote_capture : sig
         ; viewpoint : Module_path.t option
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         }
     | Generic_value of
         { body : Typed.Expr.t
@@ -178,6 +179,7 @@ module Quote_capture : sig
         ; viewpoint : Module_path.t option
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         }
     | Persistent_value of
         { persistent_ident : Typed.Ident.t
@@ -216,6 +218,7 @@ module Quote_capture : sig
           ; viewpoint : Module_path.t option
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
+          ; parent_default_poly : bool
           }
       | Generic_value of
           { body : Typed.Expr.t
@@ -225,6 +228,7 @@ module Quote_capture : sig
           ; viewpoint : Module_path.t option
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
+          ; parent_default_poly : bool
           }
       | Persistent_value of
           { persistent_ident : Typed.Ident.t

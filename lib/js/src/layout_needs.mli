@@ -1,15 +1,15 @@
 open! Import
 
 (** Which sizes polymorphic code takes at run time on JavaScript, which does not
-    monomorphise: what [Stag.Layout.size_of] of a type depending on a type
-    variable reads.
+    monomorphise: what [Stag.Layout.size_of] of a type of a type variable reads.
 
-    A binder (a toplevel, or a generalised local [let]) needs the size of each
-    type its code sizes, or a binder it refers to needs at its instance there,
-    that depends on a variable the binder itself generalises. It takes those
-    sizes as leading arguments, its dictionary, and each reference to it passes
-    them at the reference's instance. A size that depends on no binder's
-    variables is fixed, or is a type no backend can size. *)
+    A size is computed at run time from what it is made of ([Js_size.Atom.t]):
+    the sizes of the instances of generic type variables, of the entries of
+    generic row variables, and whether generic presence variables are present. A
+    binder (a toplevel, or a generalised local [let]) takes those of the
+    variables it generalises that its code reads, itself or through the binders
+    it refers to, as leading arguments: its dictionary. Each reference to it
+    passes them at its instance there. *)
 
 type t
 
@@ -17,20 +17,49 @@ val compute
   :  Runtime_types.t
   -> fresh_id:(unit -> Type.Id.t)
   -> Typed.Toplevel.t list
-  -> t Or_error.t
+  -> t
 
-(** The types whose sizes [binder] takes, in the order it takes them. *)
-val needs : t -> Typed.Binder.t -> Type.ty list
+(** Registers a closure of compile time, [ident] bound to one of [body], lifted
+    into the program: its code is a copy of the code that ran, whose binders the
+    program's code doesn't bind, so is analysed as it is lifted. It encloses no
+    binder: it refers to the program's binders only at its instances. Taking a
+    dictionary, it is lifted as a function of it to the closure ([arity] 0). *)
+val lifted : t -> Typed.Ident.t -> body:Typed.Expr.t -> unit
 
-(** The arguments [binder] is defined with: [0] for a value. *)
+(** What a dictionary entry is at an instance: a size, or a condition. *)
+module Value : sig
+  type t =
+    | Size of Js_size.Size.t
+    | Present of bool
+    | Atom of Js_size.Atom.t (** A [Present] atom. *)
+end
+
+(** The dictionary [binder] takes, in order. *)
+val dictionary : t -> Typed.Binder.t -> Js_size.Atom.t list
+
+(** The arguments [binder] takes after its dictionary, if it is a function: a
+    reference to one that takes a dictionary of none is a value made by applying
+    its dictionary. *)
 val arity : t -> Typed.Binder.t -> int
 
-(** [needs] of [binder] at a reference to it of type [instance]. *)
-val at_instance : t -> Typed.Binder.t -> instance:Type.ty -> Type.ty list
+(** [dictionary] of [binder] at a reference to it of type [instance]. *)
+val at_reference
+  :  t
+  -> Typed.Binder.t
+  -> instance:Type.ty
+  -> Value.t list Or_error.t
 
-(** The size of a type that depends on no type variable's instance. *)
-val static_bytes : t -> Type.ty -> int64 option
+(** The size of a value of [ty], in terms of the dictionaries in scope. *)
+val size : t -> Type.ty -> Js_size.Size.t Or_error.t
 
-(** Whether two types have the same size whatever their variables are: the same
-    up to modes. *)
-val same_type : Type.ty -> Type.ty -> bool
+(** The arguments of a [let] of [args] and [body], with those of the functions
+    [body] is, and what the last of them returns: a [let] binding a function
+    value is a function, and may refer to itself. *)
+val function_params
+  :  Typed.Ident.t list
+  -> Typed.Expr.t
+  -> Typed.Ident.t list * Typed.Expr.t
+
+(** Whether a [let] of [ident] binds nothing to evaluate: a generalised one
+    binds a value with no effect, and one of a wildcard is never read. *)
+val elided : Typed.Ident.t -> generalized:bool -> bool

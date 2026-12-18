@@ -29,6 +29,12 @@ type t =
   | Record of t list
   | Variant of t list list
   | Structural_variant of t list
+  | Var of Type.Id.t
+  | Row of Type.Id.t
+  | Maybe of
+      { presence : Type.Id.t
+      ; repr : t
+      }
   | Frame of t Frame.t
   | Declared of
       { id : int
@@ -53,6 +59,8 @@ let rec to_shape shapes repr =
     union (List.map cases ~f:(fun payload -> struct_ [ to_shape payload ]))
   | Declared { id; repr } ->
     memo_declared shapes ~id ~f:(fun () -> to_shape repr)
+  | Var _ | Row _ | Maybe _ ->
+    raise_s [%message "Repr.to_shape: an open repr" (repr : t)]
   | Frame { held; layout = _; cases } ->
     let held = Array.of_list held in
     let stored index : Shape.t option =

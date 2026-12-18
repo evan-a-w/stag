@@ -1344,6 +1344,18 @@ unsubstituted `#selfN.t[int]`.
   Self-rooted paths in a decision should name the parameter they belong to
   (its binder level and slot), so that plain equality is right.
 
+### Gap: a value referring to itself within its closures
+
+A `let` value may refer to itself inside the closures it makes. The checker
+turns `let v = fun x -> e` (unannotated) into the function `let v x = e`, so
+every backend binds it recursively. Others (annotated, `let v : t = fun ...`,
+or a closure inside data, `let p = (1, fun () -> p)`) fail to compile on
+Runtime_eval and native code ("unbound local ident"); JavaScript accepts the
+annotated function but not data. The principled fix is for every backend to
+bind such a value before evaluating it (a cell assigned once, read by the
+closures), keyed by whether its body refers to it, rather than recognising
+the function shape.
+
 ## 4. Running generated code at run time
 
 `Stag.Code.run` works in compiled binaries built with `-runtime-codegen`, by

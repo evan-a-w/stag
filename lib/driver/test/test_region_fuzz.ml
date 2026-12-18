@@ -562,9 +562,9 @@ let%expect_test "no allocation is used after its region ends" =
       [%message (seed : int) (outcomes : (string * int) list) (regions : int)]);
   [%expect
     {|
-    ((seed 7) (outcomes ((ran 708) (rejected 792))) (regions 3293))
+    ((seed 7) (outcomes ((ran 708) (rejected 792))) (regions 3289))
     ((seed 8) (outcomes ((ran 733) (rejected 767))) (regions 3490))
-    ((seed 9) (outcomes ((ran 683) (rejected 817))) (regions 3164))
+    ((seed 9) (outcomes ((ran 683) (rejected 817))) (regions 3160))
     |}]
 ;;
 
