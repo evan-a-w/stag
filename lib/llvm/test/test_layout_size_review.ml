@@ -975,6 +975,31 @@ let _ =
   |}]
 ;;
 
+let%expect_test "cancelling nested recursive initialisers frees only the ready \
+                 cell"
+  =
+  diff_source
+    ~js:true
+    {|
+type pair = { h : int -> int; x : int }
+implicit module Pair : Free with type t = pair = struct
+  type t = pair
+  let free (v : t @ local) = print_endline (Int.to_string v.x)
+end
+let make = fun (_ : int) =>
+  let outer = { h = fun n -> Int.add outer.x n; x =
+    let inner = { h = fun n -> Int.add inner.x n; x = yield 1 } in
+    let y = yield 2 in inner.h y }
+  in outer.h 0
+let _ =
+  let mut c = make in
+  (match resume (&c) 0 with Yield _ -> () | Return _ -> ());
+  (match resume (&c) 7 with Yield _ -> () | Return _ -> ());
+  free c
+|};
+  [%expect {| 7 |}]
+;;
+
 let%expect_test "self_referencing_values" =
   diff_source
     ~test_o2:false
