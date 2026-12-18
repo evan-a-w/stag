@@ -238,8 +238,6 @@ let _ =
     |}]
 ;;
 
-(* Native code can't yet size a type of an enclosing function's variables in a
-   local function it doesn't generalise them in (Treewalk and JavaScript can). *)
 let%expect_test "sizes of an enclosing function's variables in local functions" =
   let source =
     size_of_val
@@ -267,24 +265,10 @@ let drive (co : unit =[int]=> int) =
 let _ = show (count 3 (1, 2)); drive (in_coroutine true)
 |}
   in
-  let tw_out, tw_err = run_treewalk_source source in
-  print_endline tw_out;
-  print_s [%message (tw_err : Error.t option)];
-  let native =
-    Or_error.try_with (fun () ->
-      ignore (lower_source_exn source : Core_ir.Program.t))
-  in
-  print_s [%message (native : unit Or_error.t)];
-  [%expect
-    {|
+  diff_source ~test_o2:false source;
+  [%expect {|
     72
     16
     16
-
-    (tw_err ())
-    (native
-     (Error
-      ("Stag.Layout.size_of's type is unconstrained: annotate it"
-       (ty "'a * int"))))
     |}]
 ;;

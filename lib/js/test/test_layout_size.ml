@@ -457,3 +457,43 @@ let _ =
     40
     |}]
 ;;
+
+let%expect_test "sizes of an enclosing function's variables in local functions" =
+  check_each
+    (size_of_val
+     ^ {|
+let count (n : int) (x : 'a) : int =
+  let go (n : int) (acc : int) : int =
+    match n with
+    | 0 -> acc
+    | _ -> go (Int.sub n 1) (Int.add acc (size_of_val (x, n)))
+  in
+  go n 0
+
+let in_coroutine (x : 'a) =
+  fun (_ : unit) =>
+    let sz y = size_of_val (x, y) in
+    yield (sz 1);
+    sz 2
+
+let drive (co : unit =[int]=> int) =
+  let mut c = co in
+  match resume &c () with
+  | Yield y -> (show y; match resume &c () with | Yield _ -> show (-1) | Return r -> show r)
+  | Return r -> show r
+
+let _ = show (count 3 (1, 2)); drive (in_coroutine true)
+|}
+    );
+  [%expect
+    {|
+    treewalk:
+    72
+    16
+    16
+    js:
+    216
+    40
+    40
+    |}]
+;;

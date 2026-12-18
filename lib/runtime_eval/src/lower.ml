@@ -2004,6 +2004,10 @@ let callee_default_poly t (ctx : Frame_ctx.t) ~instance_ty =
       (Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t) inst)
 ;;
 
+(* A local's body is in its definer's scope, so it reads the definer's type
+   variables whatever its instance: they are defaulted as the definer's are. *)
+let local_callee_default_poly (ctx : Frame_ctx.t) = ctx.default_poly
+
 (* A value is evaluated once unless it is generalized, and so [const]: then it
    is specialized per instance, as its closures' code depends on their modes. *)
 let is_generalized scheme =
@@ -2209,8 +2213,8 @@ let plan_binders plan =
       ~f:(fun (block : Suspension_plan.Block.t) ->
         block.params
         @ List.filter_map block.stmts ~f:(function
-          | Let { ident; _ } | Let_mut { ident; _ } | Let_binding { ident; _ } ->
-            Some ident
+          | Let { ident; _ } | Let_mut { ident; _ } | Let_binding { ident; _ }
+            -> Some ident
           | Drop _ -> None)
         @ (match block.terminator with
            | Match { cases; _ } -> pattern_idents cases
@@ -2689,9 +2693,7 @@ and specialize_poly_fn
       ~scheme
       ~instance:instance_ty
   in
-  let default_poly =
-    callee_default_poly t ctx ~instance_ty:(Some instance_ty)
-  in
+  let default_poly = local_callee_default_poly ctx in
   let mono_key =
     instance_mono_key
       ~default_poly
@@ -3247,9 +3249,7 @@ and specialize_persistent_poly_value
   let concrete_ty =
     Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
   in
-  let default_poly =
-    callee_default_poly t ctx ~instance_ty:(Some instance_ty)
-  in
+  let default_poly = local_callee_default_poly ctx in
   let mono_key =
     instance_mono_key
       ~default_poly
@@ -3449,9 +3449,7 @@ and inline_poly_value
         ~scheme
         ~instance:instance_ty
     in
-    let default_poly =
-      callee_default_poly t ctx ~instance_ty:(Some instance_ty)
-    in
+    let default_poly = local_callee_default_poly ctx in
     let inline_scope_id = alloc_scope_id t in
     let instance =
       Type_instance.of_mono_key
@@ -6270,7 +6268,8 @@ and lower_let
   t
   (ctx : Frame_ctx.t)
   env
-  ({ ident; args; generalized; body; loc; made } : Suspension_plan.Stmt.Binding.t)
+  ({ ident; args; generalized; body; loc; made } :
+    Suspension_plan.Stmt.Binding.t)
   ~k
   =
   match args with
@@ -6279,7 +6278,7 @@ and lower_let
     let scheme = info.ty in
     let let_owner =
       if generalized
-      then extend_owner ctx ~ident ~loc:loc ~owns:made.owns
+      then extend_owner ctx ~ident ~loc ~owns:made.owns
       else ctx.owner
     in
     let needs_specialization =
@@ -6351,7 +6350,7 @@ and lower_let
     let scheme = info.ty in
     let let_owner =
       if generalized
-      then extend_owner ctx ~ident ~loc:loc ~owns:made.owns
+      then extend_owner ctx ~ident ~loc ~owns:made.owns
       else ctx.owner
     in
     let needs_specialization =
