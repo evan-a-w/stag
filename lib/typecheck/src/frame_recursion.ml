@@ -172,15 +172,35 @@ let bind_tail fresh (pending : Pending.t) ty =
 
 (* The tail is left of [rank], so that the [let] does not generalise it: those
    around it may add to it. *)
-let extend fresh ~frames pending ~rank =
+let extend fresh ~frames pending ~rank ~implicit_params =
   List.iter pending ~f:(fun (pending : Pending.t) ->
-    (match own_vars fresh pending ~rank with
+    (* The tail stays shared by every use of the local function. Its parameters
+       must be visible to substitution before the first call. *)
+    let parameters =
+      match implicit_params with
+      | [] -> []
+      | params ->
+        List.filter_map (self_types fresh pending.plan) ~f:(fun (name, args) ->
+          let%bind.Option self = Module_path.self_id name.module_ in
+          Option.some_if
+            (List.exists params ~f:(fun (param : Type.Implicit_sig.t) ->
+               Int.equal self param.self))
+            (Type.TCon (name, args)))
+    in
+    (match own_vars fresh pending ~rank @ parameters with
      | [] -> Unify.lower_ty ~rank pending.extension_tail
      | vars ->
        let tail = Type.TVar (Fresh.var fresh ~rank) in
        bind_tail fresh pending (TTuple (vars @ [ tail ]));
        pending.extension_tail <- tail);
     mark_site_dependent ~frames pending ~rank)
+;;
+
+let rec in_extension extension ty =
+  match Type.canonical_ty extension with
+  | TTuple entries ->
+    List.exists entries ~f:(fun entry -> in_extension entry ty)
+  | _ -> Type.same_ty_structurally extension ty
 ;;
 
 let rec strip_prefix segments ~prefix =
@@ -207,19 +227,26 @@ let instance_types fresh ~frames (pending : Pending.t) =
     then (
       let refs =
         List.filter_map (self_types fresh pending.plan) ~f:(fun (name, args) ->
-          List.find_mapi
-            pending.instances
-            ~f:(fun param (instance : Instance.t) ->
-              let%bind.Option segments =
-                strip_prefix
-                  name.module_.segments
-                  ~prefix:instance.argument.segments
-              in
-              Option.some_if
-                (Module_path.Root.equal
-                   name.module_.root
-                   instance.argument.root)
-                { Frames.Instance_type.param; segments; name = name.name; args }))
+          if in_extension pending.extension (Type.TCon (name, args))
+          then None
+          else
+            List.find_mapi
+              pending.instances
+              ~f:(fun param (instance : Instance.t) ->
+                let%bind.Option segments =
+                  strip_prefix
+                    name.module_.segments
+                    ~prefix:instance.argument.segments
+                in
+                Option.some_if
+                  (Module_path.Root.equal
+                     name.module_.root
+                     instance.argument.root)
+                  { Frames.Instance_type.param
+                  ; segments
+                  ; name = name.name
+                  ; args
+                  }))
       in
       Frames.record_instance_types frames id refs;
       refs)

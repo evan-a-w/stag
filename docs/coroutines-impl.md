@@ -271,7 +271,10 @@ declaration's variables), so each specialisation substitutes its argument's
 types for them, and the frame is laid out by them. Each distinct application
 of an abstract constructor gets its own variable. For example, `K.t[int]`
 and `K.t[string]` can have different layouts. The call interprets the
-applications once it has resolved the implicit argument.
+applications once it has resolved the implicit argument. For a local
+implicit function, the checker adds these types to the frame extension
+before generalising the function so that each call substitutes its own
+arguments. Only the remaining tail of the extension is shared.
 A local instance's `val` with type variables
 of its own is instantiated at each use, so a coroutine holds what it refers
 to apart (`Frame_decl.held_apart`): a specialisation to such an instance is

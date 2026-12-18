@@ -562,9 +562,22 @@ let _ =
   let _ = resume (&b) () in
   let ra = match resume (&a) () with Return v -> v | Yield n -> n in
   let rb = match resume (&b) () with Return v -> v | Yield n -> n in
-  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])
+  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb]);
+  let local_go {K : Mk} (_ : unit) =
+    fun (_ : unit) => (let y = K.make 1 in yield 0; K.get y)
+  in
+  let mut x = local_go {Small} () in
+  let mut y = local_go {Big} () in
+  let _ = resume (&x) () in
+  let _ = resume (&y) () in
+  let rx = match resume (&x) () with Return v -> v | Yield n -> n in
+  let ry = match resume (&y) () with Return v -> v | Yield n -> n in
+  print_endline (Core.String.concat ", " [Int.to_string rx; Int.to_string ry])
 |};
-  [%expect {| 15, 1 |}]
+  [%expect {|
+    15, 1
+    1, 15
+  |}]
 ;;
 
 let%expect_test "a frame holds the values of its implicit parameters' members, \

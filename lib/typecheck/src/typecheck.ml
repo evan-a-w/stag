@@ -6652,7 +6652,7 @@ and check_local_implicit_let
       b
   in
   Scope.settle_pending ~bubble_to:scope body_check_scope;
-  extend_frames t scope;
+  extend_frames ~implicit_params:isigs t scope;
   Scheme.generalize t ~rank:scope.rank [ full_ty ];
   let in_scope =
     match lif_opt with
@@ -6725,7 +6725,7 @@ and check_anon_implicit_fun
       b
   in
   Scope.settle_pending ~bubble_to:scope gen_scope;
-  extend_frames t scope;
+  extend_frames ~implicit_params:isigs t scope;
   Scheme.generalize t ~rank:scope.rank [ full_ty ];
   instantiate_and_defer_implicit
     t
@@ -8808,8 +8808,9 @@ and settle_body_implicits (scope : Scope.t) body_implicits =
   loop ();
   Pending_implicits.forward body_implicits ~outer:scope.pending_implicits
 
-and extend_frames t (scope : Scope.t) =
+and extend_frames ?(implicit_params = []) t (scope : Scope.t) =
   Frame_recursion.extend
+    ~implicit_params
     t
     ~frames:scope.program.frames
     (Scc_frame.frame_checks scope.scc)
