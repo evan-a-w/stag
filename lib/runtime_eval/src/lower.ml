@@ -2212,6 +2212,20 @@ let seq (ctx : Frame_ctx.t) first second =
     }
 ;;
 
+let declare_cell t (ctx : Frame_ctx.t) env ~ident ~ty ~k =
+  let%bind content_ty, content_layout = layout_of_ty t ctx.subst ty in
+  let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+  let env =
+    Map.set
+      env
+      ~key:ident
+      ~data:(Binding.Local { slot; cell = Mut_cell; ty = content_ty })
+  in
+  let%map in_ = k env in
+  Compiled.Expr.Let
+    { slot; body = Empty_cell { content_ty; content_layout }; in_ }
+;;
+
 (* Every binder of [plan]'s blocks, and its captures. *)
 let plan_binders plan =
   let pattern_idents cases =
@@ -2222,10 +2236,7 @@ let plan_binders plan =
       (Suspension_plan.blocks plan)
       ~f:(fun (block : Suspension_plan.Block.t) ->
         block.params
-        @ List.filter_map block.stmts ~f:(function
-          | Let { ident; _ } | Let_mut { ident; _ } | Let_binding { ident; _ }
-            -> Some ident
-          | Drop _ -> None)
+        @ List.filter_map block.stmts ~f:Suspension_plan.Stmt.binds
         @ (match block.terminator with
            | Match { cases; _ } -> pattern_idents cases
            | Return _ | Jump _ | Suspend _ -> [])
@@ -2622,7 +2633,6 @@ and compile_fn_body
           ; content_layout
           ; content_ty
           ; placement = Compiled.Placement.Region
-          ; recursive = false
           ; body = Compiled.Expr.Local slot
           ; in_
           })
@@ -4819,7 +4829,6 @@ and lower_match_cases
             ; content_layout
             ; content_ty
             ; placement = Compiled.Placement.Region
-            ; recursive = false
             ; body = Compiled.Expr.Local slot
             ; in_
             })
@@ -5977,7 +5986,6 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
         ; content_layout
         ; content_ty = ty
         ; placement = Region
-        ; recursive = false
         ; body = value
         ; in_
         }
@@ -6083,6 +6091,13 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
         let%bind first = lower_expr t ctx env e ~tail:false in
         let%map second = stmts env rest ~value in
         Compiled.Expr.Seq { first; first_slot = alloc layout; second }
+      | Declare ident :: rest ->
+        let%bind info = Typed.Ident.info ident in
+        declare_cell t ctx env ~ident ~ty:info.ty ~k:(fun env ->
+          stmts env rest ~value)
+      | Initialise { ident; value = body } :: rest ->
+        initialise_cell t ctx env ~ident ~body ~k:(fun env ->
+          stmts env rest ~value)
       | Let { ident; value = body } :: rest ->
         lower_let
           ~held:true
@@ -6227,7 +6242,6 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
              ; content_layout = slot.layout
              ; content_ty = ty
              ; placement = Region
-             ; recursive = false
              ; body = Local slot
              ; in_
              }
@@ -6339,6 +6353,64 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
   in
   Ok (set_fn t fn_id fn)
 
+and lower_assignment
+  t
+  (ctx : Frame_ctx.t)
+  env
+  ~loc
+  (var_ref : Typed.Var_ref.t)
+  (value_expr : Typed.Expr.t)
+  =
+  let%bind _, value_layout = layout_of_ty t ctx.subst value_expr.ty in
+  let value_slot = Frame_layout.Builder.alloc ctx.builder value_layout in
+  let%bind value = lower_expr t ctx env value_expr ~tail:false in
+  match var_ref with
+  | Bound (Local ident) | Persistent (Local ident) ->
+    let store ptr =
+      let ptr_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+      Ok
+        (Compiled.Expr.Store
+           { ptr
+           ; ptr_slot
+           ; place = Slot.root_place value_layout
+           ; value
+           ; value_slot
+           })
+    in
+    (match Map.find env ident with
+     | Some (Local { slot; cell = Value; _ }) ->
+       Ok (Compiled.Expr.Assign_local { slot; value; value_slot })
+     | Some (Local { slot; cell = Mut_cell; _ }) -> store (Local slot)
+     | Some (Capture { place; cell = Mut_cell; _ }) -> store (Capture place)
+     | _ ->
+       Or_error.error_s
+         [%message "Lower: assigning non-mutable local" (ident : Typed.Ident.t)])
+  | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
+    (match Hashtbl.find t.toplevels ident with
+     | Some top ->
+       let%map global =
+         specialize_toplevel_global
+           t
+           ~parent_subst:ctx.subst
+           top
+           ~instance_ty:None
+       in
+       Compiled.Expr.Assign_global { global; value; value_slot; loc }
+     | None ->
+       Or_error.error_s
+         [%message
+           "Lower: assigning unknown toplevel" (ident : Typed.Toplevel_ident.t)])
+  | Free _ | Prim _ | Intrinsic _ ->
+    Or_error.error_s
+      [%message "Lower: assigning non-variable" (var_ref : Typed.Var_ref.t)]
+
+and initialise_cell t ctx env ~ident ~(body : Typed.Expr.t) ~k =
+  let%bind first =
+    lower_assignment t ctx env ~loc:body.loc (Bound (Local ident)) body
+  in
+  let%map second = k env in
+  seq ctx first second
+
 (* A [Let] binding: [k] lowers what is in its scope, given the bindings. *)
 (* With [held], of a coroutine's resume: a binding not polymorphic in its type
    is made once, as the frame may hold it, rather than at each use's modes. *)
@@ -6387,33 +6459,9 @@ and lower_let
       in
       k env')
     else if Typed.Expr.refers_to_itself ~ident body
-    then (
-      (* Its cell is made before its value, which refers to it. *)
-      let%bind concrete_ty, layout = layout_of_ty t ctx.subst body.ty in
-      let value_slot = Frame_layout.Builder.alloc ctx.builder layout in
-      let cell_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
-      let env =
-        Map.set
-          env
-          ~key:ident
-          ~data:
-            (Binding.Local
-               { slot = cell_slot; cell = Mut_cell; ty = concrete_ty })
-      in
-      let%bind body =
-        lower_expr t { ctx with owner = let_owner } env body ~tail:false
-      in
-      let%map in_ = k env in
-      Compiled.Expr.Let_mut_cell
-        { slot = cell_slot
-        ; value_slot
-        ; content_layout = layout
-        ; content_ty = concrete_ty
-        ; placement = Compiled.Placement.Heap
-        ; recursive = true
-        ; body
-        ; in_
-        })
+    then
+      declare_cell t ctx env ~ident ~ty:body.ty ~k:(fun env ->
+        initialise_cell t { ctx with owner = let_owner } env ~ident ~body ~k)
     else (
       let%bind concrete_ty, layout = layout_of_ty t ctx.subst body.ty in
       let slot = Frame_layout.Builder.alloc ctx.builder layout in
@@ -6439,7 +6487,6 @@ and lower_let
           ; content_layout = layout
           ; content_ty = concrete_ty
           ; placement = Compiled.Placement.Region
-          ; recursive = false
           ; body
           ; in_
           })
@@ -6569,7 +6616,6 @@ and lower_let
             ; content_layout = Slot.ptr_layout
             ; content_ty = fn_ty
             ; placement = Compiled.Placement.Region
-            ; recursive = false
             ; body = closure
             ; in_
             })
@@ -6607,7 +6653,6 @@ and lower_let
             ; content_layout = Slot.ptr_layout
             ; content_ty = fn_ty
             ; placement = Compiled.Placement.Region
-            ; recursive = false
             ; body = closure
             ; in_
             })
@@ -6651,7 +6696,6 @@ and lower_let_mut
       ; content_layout
       ; content_ty = concrete_ty
       ; placement = force placement
-      ; recursive = false
       ; body
       ; in_
       }
@@ -6776,7 +6820,6 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
              ; content_layout = root_layout
              ; content_ty = root_ty
              ; placement = Compiled.Placement.Heap
-             ; recursive = false
              ; body = value
              ; in_ = Compiled.Expr.Local cell_slot
              }
@@ -6834,62 +6877,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let%map offset = lower_expr t ctx env offset ~tail:false in
     Compiled.Expr.Interior_at { base; base_slot; offset; offset_slot }
   | Assign (var_ref, _, value_expr) ->
-    let%bind _, value_layout = layout_of_ty t ctx.subst value_expr.ty in
-    let value_slot = Frame_layout.Builder.alloc ctx.builder value_layout in
-    let%bind value = lower_expr t ctx env value_expr ~tail:false in
-    (match var_ref with
-     | Bound (Local ident) | Persistent (Local ident) ->
-       (match Map.find env ident with
-        | Some (Local { slot; cell = Value; _ }) ->
-          Ok (Compiled.Expr.Assign_local { slot; value; value_slot })
-        | Some (Local { slot; cell = Mut_cell; _ }) ->
-          let ptr_slot =
-            Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
-          in
-          Ok
-            (Compiled.Expr.Store
-               { ptr = Local slot
-               ; ptr_slot
-               ; place = Slot.root_place value_layout
-               ; value
-               ; value_slot
-               })
-        | Some (Capture { place; cell = Mut_cell; _ }) ->
-          let ptr_slot =
-            Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
-          in
-          Ok
-            (Compiled.Expr.Store
-               { ptr = Capture place
-               ; ptr_slot
-               ; place = Slot.root_place value_layout
-               ; value
-               ; value_slot
-               })
-        | _ ->
-          Or_error.error_s
-            [%message
-              "Lower: assigning non-mutable local" (ident : Typed.Ident.t)])
-     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
-       (match Hashtbl.find t.toplevels ident with
-        | Some top ->
-          let%map global =
-            specialize_toplevel_global
-              t
-              ~parent_subst:ctx.subst
-              top
-              ~instance_ty:None
-          in
-          Compiled.Expr.Assign_global
-            { global; value; value_slot; loc = expr.loc }
-        | None ->
-          Or_error.error_s
-            [%message
-              "Lower: assigning unknown toplevel"
-                (ident : Typed.Toplevel_ident.t)])
-     | Free _ | Prim _ | Intrinsic _ ->
-       Or_error.error_s
-         [%message "Lower: assigning non-variable" (var_ref : Typed.Var_ref.t)])
+    lower_assignment t ctx env ~loc:expr.loc var_ref value_expr
   | Fun { args; body; _ } ->
     let params, body = merged_params (Nonempty_list.to_list args) body in
     let uses = Local_uses.analyze ~env ~params ~self:None [ body ] in
@@ -7918,7 +7906,6 @@ let compile_expr
                 ; content_layout
                 ; content_ty
                 ; placement = Compiled.Placement.Region
-                ; recursive = false
                 ; body = Compiled.Expr.Local slot
                 ; in_
                 })

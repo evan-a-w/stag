@@ -548,13 +548,14 @@ module Pretty = struct
           ; body : Sexp.t = expr body
           ; in_ : Sexp.t = expr in_
           }]
+    | Empty_cell { content_layout; _ } ->
+      [%sexp Empty_cell (layout_size content_layout : Sexp.t)]
     | Let_mut_cell
         { slot = s
         ; value_slot = _
         ; content_layout
         ; content_ty = _
         ; placement
-        ; recursive
         ; body
         ; in_
         } ->
@@ -563,7 +564,6 @@ module Pretty = struct
           { slot : Sexp.t = slot s
           ; content : Sexp.t = layout_size content_layout
           ; placement : Compiled.Placement.t
-          ; recursive : bool
           ; body : Sexp.t = expr body
           ; in_ : Sexp.t = expr in_
           }]

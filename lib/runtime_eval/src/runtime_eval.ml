@@ -1611,36 +1611,15 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
   | Let { slot; body; in_ } | Let_mut { slot; body; in_ } ->
     eval_into_slot t frame body slot;
     eval_expr t frame in_ ~tail ~dst
-  | Let_mut_cell
-      { slot
-      ; value_slot
-      ; content_layout
-      ; content_ty
-      ; placement
-      ; recursive = true
-      ; body
-      ; in_
-      } ->
-    let blk = Runtime_state.alloc_block t.state ~placement content_layout in
+  | Empty_cell { content_layout; content_ty } ->
+    let blk =
+      Runtime_state.alloc_block t.state ~placement:Heap content_layout
+    in
     Runtime_state.register_cell t.state blk content_ty;
-    Memory.store_addr (slot_addr frame.frame slot) blk;
-    eval_into_slot t frame body value_slot;
-    let blk = Memory.load_addr (slot_addr frame.frame slot) in
-    Layout_mem.copy
-      content_layout
-      ~src:(slot_addr frame.frame value_slot)
-      ~dst:blk;
-    eval_expr t frame in_ ~tail ~dst
+    Memory.store_addr dst blk;
+    Done
   | Let_mut_cell
-      { slot
-      ; value_slot
-      ; content_layout
-      ; content_ty
-      ; placement
-      ; recursive = false
-      ; body
-      ; in_
-      } ->
+      { slot; value_slot; content_layout; content_ty; placement; body; in_ } ->
     eval_into_slot t frame body value_slot;
     let rt = Runtime_state.rt t.state in
     let src = slot_addr frame.frame value_slot in

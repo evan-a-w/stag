@@ -36,6 +36,12 @@ module Stmt : sig
   end
 
   type t =
+    | Declare of Typed.Ident.t
+    (** A recursive value whose initialiser suspends. *)
+    | Initialise of
+        { ident : Typed.Ident.t
+        ; value : Typed.Expr.t
+        }
     | Let of
         { ident : Typed.Ident.t
         ; value : Typed.Expr.t
@@ -47,6 +53,8 @@ module Stmt : sig
     | Drop of Typed.Expr.t (** Evaluated for its effects. *)
     | Let_binding of Binding.t
   [@@deriving sexp_of]
+
+  val binds : t -> Typed.Ident.t option
 end
 
 module Terminator : sig
@@ -167,9 +175,8 @@ val reached
 
 val suspensions : t -> Suspension.t list
 
-(** Whether [ident] is a [let mut] of the body whose cell something nested in it
-    (a closure, a coroutine literal or a quote) refers to: the frame holds such
-    a cell, shared with what refers to it, rather than its value. *)
+(** Whether the frame holds the cell shared with a closure, coroutine or quote.
+    This includes recursive values whose initialisers suspend. *)
 val is_shared_cell : t -> Typed.Ident.t -> bool
 
 (** Whether the frame holds [ident] by reference, shared by its copies and freed

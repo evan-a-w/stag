@@ -2874,6 +2874,12 @@ and run_blocks t (co : Value.coroutine) ~loc ~env ~block ~args =
         ~init:()
         ~f:(fun () (stmt : Suspension_plan.Stmt.t) ->
           match stmt with
+          | Declare ident ->
+            Env.declare env ~ident;
+            Ok ()
+          | Initialise { ident; value } ->
+            let%map value = eval_in env value in
+            Env.set env ~ident ~value
           | Let { ident; value } ->
             Env.declare env ~ident;
             let%map value = eval_in env value in

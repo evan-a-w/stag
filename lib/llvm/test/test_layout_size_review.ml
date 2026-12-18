@@ -871,6 +871,54 @@ let _ = show (f true); show (tv 2 (1, 2)); drive (co (1, 2))
     |}]
 ;;
 
+let%expect_test "recursive local closures across suspension" =
+  diff_source
+    ~js:true
+    {|let show (n : int) = print_endline (Int.to_string n)
+let before (x : int) =
+  fun (_ : unit) =>
+    yield 7;
+    let p = (x, fun (n : int) -> match n with 0 -> 0 | _ -> (match p with (a, h) -> Int.add a (h (Int.sub n 1)))) in
+    yield (match p with (_, h) -> h 2);
+    (match p with (_, h) -> h 3)
+let captured (x : int) =
+  fun (_ : unit) =>
+    let a = Int.add x 1 in
+    yield 6;
+    let h (n : int) = match n with 0 -> a | _ -> h (Int.sub n 1) in
+    yield (h 1);
+    h 2
+let during (x : int) =
+  fun (_ : unit) =>
+    let p = ((yield 8; x), fun (n : int) -> match n with 0 -> 0 | _ -> (match p with (a, h) -> Int.add a (h (Int.sub n 1)))) in
+    (match p with (_, h) -> h 2)
+let after (x : int) =
+  fun (_ : unit) =>
+    let p = ((fun (n : int) -> match n with 0 -> 0 | _ -> (match p with (h, a) -> Int.add a (h (Int.sub n 1)))), (yield 9; x)) in
+    (match p with (h, _) -> h 2)
+let drive (co : unit =[int]=> int) =
+  let mut c = co in
+  let loop (u : unit) = match resume &c () with
+    | Yield y -> (show y; loop ())
+    | Return r -> show r
+  in loop ()
+let _ = drive (captured 4); drive (before 5); drive (during 6); drive (after 7)
+|};
+  [%expect
+    {|
+    6
+    5
+    5
+    7
+    10
+    15
+    8
+    12
+    9
+    14
+    |}]
+;;
+
 let%expect_test "self_referencing_values" =
   diff_source
     ~test_o2:false

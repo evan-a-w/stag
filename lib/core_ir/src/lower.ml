@@ -2331,41 +2331,18 @@ let lower_expr
       | Let { slot; body; in_ } | Let_mut { slot; body; in_ } ->
         let%bind () = lower_into_slot body slot in
         lower_expr ctx in_ ~tail ~dst_layout ~dst
+      | Empty_cell { content_layout; content_ty = _ } ->
+        let blk =
+          Fn_ctx.alloc_layout_block ctx ~placement:Heap content_layout
+        in
+        Builder.store b ~ptr:dst ~offset:0 ~value:blk (Ptr Gc);
+        Ok ()
       | Let_mut_cell
           { slot
           ; value_slot
           ; content_layout
           ; content_ty = _
           ; placement
-          ; recursive = true
-          ; body
-          ; in_
-          } ->
-        let blk = Fn_ctx.alloc_layout_block ctx ~placement content_layout in
-        Builder.store
-          b
-          ~ptr:(Fn_ctx.slot_addr ctx slot)
-          ~offset:0
-          ~value:blk
-          (Ptr Gc);
-        let%bind () = lower_into_slot body value_slot in
-        if_live (fun () ->
-          let blk =
-            Builder.load b ~ptr:(Fn_ctx.slot_addr ctx slot) ~offset:0 (Ptr Gc)
-          in
-          Builder.copy_layout
-            b
-            content_layout
-            ~src:(Fn_ctx.slot_addr ctx value_slot)
-            ~dst:(Builder.as_raw b blk);
-          lower_expr ctx in_ ~tail ~dst_layout ~dst)
-      | Let_mut_cell
-          { slot
-          ; value_slot
-          ; content_layout
-          ; content_ty = _
-          ; placement
-          ; recursive = false
           ; body
           ; in_
           } ->
@@ -4152,7 +4129,8 @@ let collect_reachable_new
     | External_val _
     | Type_val _
     | Expect _
-    | Error _ -> ()
+    | Error _
+    | Empty_cell _ -> ()
     | Self_closure -> Option.iter current_fn ~f:mark_closure
     | Global { id; _ } ->
       mark_global id;
