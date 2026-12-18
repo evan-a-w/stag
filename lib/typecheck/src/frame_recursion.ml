@@ -2,8 +2,7 @@ open! Import
 
 module Instance = struct
   type t =
-    { name : string
-    ; argument : Module_path.t
+    { argument : Module_path.t
     ; type_ : Frames.Instance_type.t -> Type.ty option
     }
 end
@@ -103,11 +102,13 @@ let self_types fresh plan =
              ~needs_rewrite:(fun (name : Canonical_name.t) ->
                Module_path.is_self name.module_)
              ~rewrite_con:(fun ~expanding:_ name args ->
-               Queue.enqueue found (name, not (List.is_empty args));
+               if Module_path.is_self name.module_
+               then Queue.enqueue found (name, args);
                `Unchanged)
            : Type.ty)));
   Queue.to_list found
-  |> List.dedup_and_sort ~compare:[%compare: Canonical_name.t * bool]
+  |> List.stable_dedup ~compare:(fun (a, x) (b, y) ->
+    Type.compare_ty (TCon (a, x)) (TCon (b, y)))
 ;;
 
 let var_ids reached =
@@ -205,37 +206,24 @@ let instance_types fresh ~frames (pending : Pending.t) =
     if generic
     then (
       let refs =
-        List.filter_map
-          (self_types fresh pending.plan)
-          ~f:(fun (name, applied) ->
-            Option.bind (Option.some_if (not applied) ()) ~f:(fun () ->
-              List.find_mapi
-                pending.instances
-                ~f:(fun param (instance : Instance.t) ->
-                  Option.map
-                    (strip_prefix
-                       name.module_.segments
-                       ~prefix:instance.argument.segments)
-                    ~f:(fun segments ->
-                      { Frames.Instance_type.param; segments; name = name.name })
-                  |> Option.bind ~f:(fun ref ->
-                    Option.some_if
-                      (Module_path.Root.equal
-                         name.module_.root
-                         instance.argument.root)
-                      ref))))
+        List.filter_map (self_types fresh pending.plan) ~f:(fun (name, args) ->
+          List.find_mapi
+            pending.instances
+            ~f:(fun param (instance : Instance.t) ->
+              let%bind.Option segments =
+                strip_prefix
+                  name.module_.segments
+                  ~prefix:instance.argument.segments
+              in
+              Option.some_if
+                (Module_path.Root.equal
+                   name.module_.root
+                   instance.argument.root)
+                { Frames.Instance_type.param; segments; name = name.name; args }))
       in
-      if not
-           (Frames.instance_types frames id
-            |> Option.exists ~f:(function
-              | Frames.Instance_types.Constructors_held -> true
-              | Held _ -> false))
-      then Frames.record_instance_types frames id (Held refs);
+      Frames.record_instance_types frames id refs;
       refs)
-    else (
-      match Frames.instance_types frames id with
-      | Some (Held refs) -> refs
-      | Some Constructors_held | None -> [])
+    else Option.value (Frames.instance_types frames id) ~default:[]
   in
   List.filter_map refs ~f:(fun (ref : Frames.Instance_type.t) ->
     let%bind.Option instance = List.nth pending.instances ref.param in
@@ -337,46 +325,7 @@ let check type_env fresh ~frames ({ plan; _ } : Pending.t) ~report =
       | Some _ | None -> ()))
 ;;
 
-(* The type constructors with parameters of the implicit parameters of the code
-   around [pending] that its generic check's frame holds values of: a frame
-   variable can't stand for one, so the frame is no one layout. *)
-let held_instance_constructors fresh (pending : Pending.t) =
-  if not
-       (List.exists pending.instances ~f:(fun (instance : Instance.t) ->
-          Module_path.is_self instance.argument))
-  then []
-  else
-    List.filter_map (self_types fresh pending.plan) ~f:(fun (name, applied) ->
-      if not applied
-      then None
-      else
-        List.find_map pending.instances ~f:(fun (instance : Instance.t) ->
-          let%bind.Option segments =
-            strip_prefix
-              name.module_.segments
-              ~prefix:instance.argument.segments
-          in
-          Option.some_if
-            (Module_path.Root.equal name.module_.root instance.argument.root)
-            { Typecheck_error.Instance_type_name.param = instance.name
-            ; segments = List.map segments ~f:Module_path.Segment.name
-            ; name = name.name
-            }))
-;;
-
 let finish type_env fresh ~frames pending ~report =
-  List.iter pending ~f:(fun (pending : Pending.t) ->
-    match held_instance_constructors fresh pending with
-    | [] -> ()
-    | types ->
-      Frames.record_instance_types
-        frames
-        (Pending.coroutine_id pending)
-        Constructors_held;
-      report
-        (Typecheck_error.create
-           ~loc:pending.loc
-           (Coroutine_holds_instance_type_constructor { types })));
   List.iter pending ~f:(close fresh ~frames);
   List.iter pending ~f:(check type_env fresh ~frames ~report)
 ;;

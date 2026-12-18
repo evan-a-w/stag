@@ -473,12 +473,6 @@ module Kind : sig
         }
     (** A signature's [val name] seals the frame of its [index]th coroutine type
         written [_] (from 0), and its implementation gives no one frame there. *)
-    | Coroutine_holds_instance_type_constructor of
-        { types : Instance_type_name.t list }
-    (** A coroutine literal's frame holds values of [types], type constructors
-        with parameters of implicit parameters of the code around it: laid out
-        as each implicit argument has them, while a frame's variables stand only
-        for types. *)
     | Sealed_frame_holds_instance_type of
         { name : string
         ; types : Instance_type_name.t list

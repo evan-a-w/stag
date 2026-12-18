@@ -102,7 +102,7 @@ type t =
   ; local_implicits : Implicit_resolve.Local_implicit.t list list
   ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
-  ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
+  ; local_spec_memo : (Env.Entry.t * Local_module.t list) Local_spec_key.Table.t
   ; local_struct : Local_module.t option
   ; implicit_instance : Type_env.Implicit_instance.t option
   ; quote : quote option

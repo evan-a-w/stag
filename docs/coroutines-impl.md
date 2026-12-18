@@ -243,9 +243,16 @@ check of the function: the generic one, a static specialisation (where each is
 bound by a `let` around the literal) and an inline one with a local instance
 (where the frame holds the instance's own local). The generic check decides
 which (`Frame_members.decide`) once its body's implicit arguments are chosen,
-in a pending check: until then the literal is a provisional
-`Settled_splice` holding every member, settled to the one holding what it
-decides. It records the decision with its implicit choices
+in a pending check. A local alias can change the path of a chosen module,
+so this check also recognises its values by binder identity. The generic
+check expands calls to local implicit functions within the coroutine to
+include the outer locals those functions capture.
+Each checked literal has its own write-once
+`Held_instances` decision, even when a copy shares the literal's id.
+Until that decision, walks see every candidate slot so the frame extension
+retains all the variables it might need. Engines use
+`Typed.Expr.bind_held_instances` to bind just the chosen values.
+The generic check records the decision with its implicit choices
 (`Program_env.record_frame_members`), and each specialisation replays it
 (`Implicit_specialize.frame_members_at`), so the layout doesn't depend on the
 argument. A `Copy` or `Free` of a frame leaves out what it holds by reference
@@ -261,7 +268,11 @@ and records both as resumed through the frame, not by type
 holds by value are arguments of its frame (`Frames.instance_types`, appended
 to the extension; `Frame_decl.abstract_self_types` makes them the
 declaration's variables), so each specialisation substitutes its argument's
-types for them, and the frame is laid out by them. A local instance's `val` with type variables
+types for them, and the frame is laid out by them. Each distinct application
+of an abstract constructor gets its own variable. For example, `K.t[int]`
+and `K.t[string]` can have different layouts. The call interprets the
+applications once it has resolved the implicit argument.
+A local instance's `val` with type variables
 of its own is instantiated at each use, so a coroutine holds what it refers
 to apart (`Frame_decl.held_apart`): a specialisation to such an instance is
 laid out otherwise, an error (`Specialised_coroutine_layout`) naming the

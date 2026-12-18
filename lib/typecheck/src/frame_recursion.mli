@@ -11,8 +11,7 @@ open! Import
     member it has in place of one of the parameter's. *)
 module Instance : sig
   type t =
-    { name : string
-    ; argument : Module_path.t
+    { argument : Module_path.t
     ; type_ : Frames.Instance_type.t -> Type.ty option
     }
 end

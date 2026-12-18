@@ -292,8 +292,6 @@ module Error_key = struct
           { name : string
           ; index : int
           }
-      | Coroutine_holds_instance_type_constructor of
-          Typecheck_error.Instance_type_name.t list
       | Sealed_frame_holds_instance_type of
           string * Typecheck_error.Instance_type_name.t list
       | Sealed_frame_ability_not_held of
@@ -626,8 +624,6 @@ module Error_key = struct
       | Frame_ability_unsealed -> Frame_ability_unsealed
       | Sealed_frame_not_determined { name; index } ->
         Sealed_frame_not_determined { name; index }
-      | Coroutine_holds_instance_type_constructor { types } ->
-        Coroutine_holds_instance_type_constructor types
       | Sealed_frame_holds_instance_type { name; types } ->
         Sealed_frame_holds_instance_type (name, types)
       | Sealed_frame_ability_not_held { name; index; ability; reason } ->

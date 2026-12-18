@@ -1235,16 +1235,6 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   type is an argument of the frame (`Frames.instance_types`). A design: a
   sealed frame type parameterised by the implicit parameters' abstract types,
   instantiated at each use from the call's implicit arguments.
-- A coroutine literal can't hold, across a suspension, a value of an implicit
-  parameter's abstract type *constructor* applied to arguments (`{K : Mk}`
-  with `type t['a]`, holding a `K.t[int]`): it is
-  `Coroutine_holds_instance_type_constructor`. Nullary abstract types are
-  abstracted into frame variables (`Frame_decl.abstract_self_types`), which
-  `bind_frame` substitutes; a constructor would need a higher-kinded frame
-  variable (or one frame variable per distinct application, `K.t[int]` and
-  `K.t[bool]` apart), and the frame's code arguments keep the unsubstituted
-  `#self.t[int]`. Holding the value through a pointer or naming the type
-  (`with type t['a] = ...`) avoids it.
 - A partial application of a toplevel function held across a suspension makes
   the frame uncopyable: it is held as a closure, since its arity and whether
   it is a `let mut` are not known when the suspension plan is made. Partial
@@ -1305,17 +1295,6 @@ escape. A dependency read must be mediated by the graph and recorded even
 on cache hits. Neither capability should depend on recognising a function
 by name. Specify aliasing across suspension, observable allocation identity,
 exceptions and nondeterminism before using this mode to justify replay.
-
-### Gap: a frame holding a type constructor of an implicit parameter
-
-A coroutine holding a value of `K.t[...]` (a type with parameters of an
-implicit parameter `K` of the code around it) across a suspension is rejected
-(`Coroutine_holds_instance_type_constructor`), as its frame would be laid out
-as each implicit argument has it and a coroutine type can't name that.
-Supporting it needs the frame's arguments (`code_args` in
-`subtypes_specialisation`) to substitute the argument's type for the
-parameter's self type under the constructor: the attempt left an
-unsubstituted `#selfN.t[int]`.
 
 ### Gaps left by the review of `fix/incr-prereqs`
 

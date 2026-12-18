@@ -14,26 +14,15 @@ module Instance_type : sig
     { param : int
     ; segments : Module_path.segment list
     ; name : string
+    ; args : Type.arg list
     }
-  [@@deriving sexp_of, equal]
-end
-
-module Instance_types : sig
-  type t =
-    | Held of Instance_type.t list
-    (** The abstract types of implicit parameters the generic check of the
-        literal found its frame holds by value, in order. *)
-    | Constructors_held
-    (** It holds values of type constructors with parameters of implicit
-        parameters, which no frame variable stands for: reported, so the frame
-        is no one layout. *)
   [@@deriving sexp_of]
 end
 
-val record_instance_types : t -> Coroutine_id.t -> Instance_types.t -> unit
+val record_instance_types : t -> Coroutine_id.t -> Instance_type.t list -> unit
 
 (** [None] until the literal's generic check is closed. *)
-val instance_types : t -> Coroutine_id.t -> Instance_types.t option
+val instance_types : t -> Coroutine_id.t -> Instance_type.t list option
 
 (** Records the frame of the literal [id]. A literal is checked once, but a
     check that is undone and redone records it anew, so a later one replaces an

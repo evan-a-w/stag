@@ -19,14 +19,8 @@ module Instance_type = struct
     { param : int
     ; segments : Module_path.segment list
     ; name : string
+    ; args : Type.arg list
     }
-  [@@deriving sexp_of, equal]
-end
-
-module Instance_types = struct
-  type t =
-    | Held of Instance_type.t list
-    | Constructors_held
   [@@deriving sexp_of]
 end
 
@@ -34,7 +28,7 @@ type t =
   { literals : (Coroutine_id.t * Frame_decl.t) Coroutine_id.Table.t
   ; sealed : Sealed.t Frame_id.Table.t
   ; not_by_type : Coroutine_id.Hash_set.t
-  ; instance_types : Instance_types.t Coroutine_id.Table.t
+  ; instance_types : Instance_type.t list Coroutine_id.Table.t
   }
 
 let create () =

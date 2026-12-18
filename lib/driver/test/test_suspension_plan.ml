@@ -8,14 +8,16 @@ let plans ?(binders = false) source =
     let stamps = Stamp_counter.create () in
     let rec go (expr : Typed.Expr.t) =
       (match expr.desc with
-       | Coroutine { id; arg; body; unboxed_closure; reached; instances; _ } ->
+       | Coroutine
+           { id; arg; body; unboxed_closure; reached; instances; held; _ } ->
          let plan =
            Suspension_plan.create
              ~id
              ~arg
              ~body
              ~reached
-             ~instances
+             ~instances:
+               (Typed.Expr.Instance_slot.held_idents_exn instances held)
              ~unboxed_closure
              ~stamps
              ~level:0

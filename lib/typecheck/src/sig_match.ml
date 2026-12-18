@@ -308,9 +308,7 @@ let held_instance_types (program : Program_env.t) ~got literals =
   in
   let params = params [] got in
   List.concat_map literals ~f:(fun id ->
-    (match Frames.instance_types program.frames id with
-     | Some (Held held) -> held
-     | Some Constructors_held | None -> [])
+    Option.value (Frames.instance_types program.frames id) ~default:[]
     |> List.filter_map ~f:(fun (held : Frames.Instance_type.t) ->
       let%map.Option param = List.nth params held.param in
       { Typecheck_error.Instance_type_name.param

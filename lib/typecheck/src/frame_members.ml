@@ -10,7 +10,19 @@ let every params =
 let rec add_chosen chosen (resolved : Implicit_resolve.Resolved.t) =
   match resolved with
   | Static path -> Chosen_modules.add chosen path
-  | Local { lm; _ } -> Chosen_modules.add chosen lm.path
+  | Local { lm; _ } ->
+    Chosen_modules.add chosen lm.path;
+    (* A local alias can give the parameter a different path while preserving
+       the identity of its values. *)
+    let rec add_locals (lm : Local_module.t) =
+      Map.iter lm.values ~f:(function
+        | Local_module.Value_binding.Local
+            { entry = { binder = Local ident; _ }; _ } ->
+          Chosen_modules.add_local chosen ident
+        | Local _ | Toplevel _ | Package_slot _ -> ());
+      Map.iter lm.submodules ~f:add_locals
+    in
+    add_locals lm
   | Apply_implicit { functor_path; args } ->
     Chosen_modules.add chosen functor_path;
     List.iter args ~f:(add_chosen chosen)
@@ -51,6 +63,7 @@ let refers_to_member
   program
   (param : Instance_param.t)
   ~captures
+  ~choices
   (refs, gets)
   member
   =
@@ -58,6 +71,8 @@ let refers_to_member
   match Local_module.find_value program param.argument member with
   | Some (Local { entry = { binder = Local ident; _ }; _ }) ->
     List.mem captures ident ~equal:Typed.Ident.equal
+    || List.exists choices ~f:(fun choice ->
+      Chosen_modules.refers_to choice ident)
   | Some (Local { entry; _ }) -> refers entry.binder
   | Some (Toplevel { toplevel; _ }) -> refers (Toplevel toplevel.ident)
   | Some (Package_slot { pkg_entry; index; _ }) ->
@@ -75,13 +90,12 @@ let decide program params ~body ~captures ~chosen ~polymorphic =
        :: List.map polymorphic ~f:(fun (local : Polymorphic_local.t) ->
          local.definition))
   in
-  let chosen =
-    List.concat_map
-      (chosen
-       :: List.map polymorphic ~f:(fun (local : Polymorphic_local.t) ->
-         local.chosen))
-      ~f:Chosen_modules.to_list
+  let choices =
+    chosen
+    :: List.map polymorphic ~f:(fun (local : Polymorphic_local.t) ->
+      local.chosen)
   in
+  let chosen = List.concat_map choices ~f:Chosen_modules.to_list in
   List.map params ~f:(fun (param : Instance_param.t) ->
     let chosen =
       chosen
@@ -92,5 +106,5 @@ let decide program params ~body ~captures ~chosen ~polymorphic =
     ( Instance_param.key param
     , List.filter param.members ~f:(fun member ->
         List.exists chosen ~f:(fun prefix -> is_prefix member ~prefix)
-        || refers_to_member program param ~captures refs member) ))
+        || refers_to_member program param ~captures ~choices refs member) ))
 ;;

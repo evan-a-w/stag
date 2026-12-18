@@ -847,9 +847,9 @@ let reachability
       List.iter exception_cases ~f:(fun (p, arm) ->
         scan_pat p;
         scan_expr arm)
-    | Coroutine { arg; body; _ } ->
+    | Coroutine { arg; _ } ->
       scan_pat arg;
-      scan_expr body
+      Typed.Expr.iter_children e ~f:(fun _ sub -> scan_expr sub)
     | _ -> Typed.Expr.iter_children e ~f:(fun _ sub -> scan_expr sub)
   in
   List.iter eval_order ~f:enqueue_tid;
@@ -900,6 +900,7 @@ let rec emit_expr (env : Env.t) (ctx : Fn_ctx.t) (expr : Typed.Expr.t)
   : (Stmt.t list * Expr.t) Or_error.t
   =
   let expr = unwrap_transparent expr in
+  let expr = Option.value (Typed.Expr.bind_held_instances expr) ~default:expr in
   match expr.desc with
   | Lit (Int n) -> Ok ([], Expr.Bigint n)
   | Lit (Bool b) -> Ok ([], Expr.Bool b)
@@ -1165,7 +1166,8 @@ let rec emit_expr (env : Env.t) (ctx : Fn_ctx.t) (expr : Typed.Expr.t)
     let snap_stmts, inner_ctx = snapshot_mutable_scope ctx ~bound:args body in
     let%map fn_expr = emit_closure_expr env inner_ctx ~args ~body in
     snap_stmts, fn_expr
-  | Coroutine { id; arg; body; unboxed_closure; reached; instances; _ } ->
+  | Coroutine { id; arg; body; unboxed_closure; reached; instances; held; _ } ->
+    let instances = Typed.Expr.Instance_slot.held_idents_exn instances held in
     let plan =
       Suspension_plan.create
         ~id

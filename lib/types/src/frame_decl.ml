@@ -101,7 +101,7 @@ module Resume = struct
 end
 
 let abstract_self_types t ~id =
-  let vars = Canonical_name.Table.create () in
+  let vars = ref [] in
   let abstract ty =
     Type.rewrite_cons
       ty
@@ -109,12 +109,16 @@ let abstract_self_types t ~id =
       ~needs_rewrite:(fun (name : Canonical_name.t) ->
         Module_path.is_self name.module_)
       ~rewrite_con:(fun ~expanding:_ name args ->
-        match args with
-        | [] ->
-          `Replace
-            (Hashtbl.find_or_add vars name ~default:(fun () ->
-               Type.TVar (Type.Var.create (id ()) Generic)))
-        | _ :: _ -> `Unchanged)
+        if not (Module_path.is_self name.module_)
+        then `Unchanged
+        else (
+          let app = Type.TCon (name, args) in
+          match List.Assoc.find !vars app ~equal:Type.same_ty_structurally with
+          | Some var -> `Replace var
+          | None ->
+            let var = Type.TVar (Type.Var.create (id ()) Generic) in
+            vars := (app, var) :: !vars;
+            `Replace var))
   in
   { t with
     args = List.map t.args ~f:abstract

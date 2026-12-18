@@ -477,6 +477,9 @@ module Local_uses = struct
                 pv.body;
               collect_sub_leaves ~subst_ident pv.sub_captures)))
     and scan ~bound ~subst_ident ~closure_depth (expr : Typed.Expr.t) =
+      let expr =
+        Option.value (Typed.Expr.bind_held_instances expr) ~default:expr
+      in
       match expr.desc with
       | Addr place ->
         (match addr_root_local place with
@@ -501,13 +504,6 @@ module Local_uses = struct
           Hashtbl.set bind_depth ~key:arg ~data:child_depth);
         let bound = List.fold args ~init:bound ~f:Set.add in
         scan ~bound ~subst_ident ~closure_depth:child_depth body
-      | Coroutine _ when Option.is_some (Typed.Expr.bind_held_instances expr)
-        ->
-        scan
-          ~bound
-          ~subst_ident
-          ~closure_depth
-          (Option.value_exn (Typed.Expr.bind_held_instances expr))
       | Coroutine { arg; body; _ } ->
         let child_depth = closure_depth + 1 in
         let args = Typed.Pattern.idents arg in
@@ -2216,8 +2212,8 @@ let plan_binders plan =
       ~f:(fun (block : Suspension_plan.Block.t) ->
         block.params
         @ List.filter_map block.stmts ~f:(function
-          | Let { ident; _ } | Let_mut { ident; _ } | Let_binding { ident; _ } ->
-            Some ident
+          | Let { ident; _ } | Let_mut { ident; _ } | Let_binding { ident; _ }
+            -> Some ident
           | Drop _ -> None)
         @ (match block.terminator with
            | Match { cases; _ } -> pattern_idents cases
@@ -6279,7 +6275,8 @@ and lower_let
   t
   (ctx : Frame_ctx.t)
   env
-  ({ ident; args; generalized; body; loc; made } : Suspension_plan.Stmt.Binding.t)
+  ({ ident; args; generalized; body; loc; made } :
+    Suspension_plan.Stmt.Binding.t)
   ~k
   =
   match args with
@@ -6288,7 +6285,7 @@ and lower_let
     let scheme = info.ty in
     let let_owner =
       if generalized
-      then extend_owner ctx ~ident ~loc:loc ~owns:made.owns
+      then extend_owner ctx ~ident ~loc ~owns:made.owns
       else ctx.owner
     in
     let needs_specialization =
@@ -6360,7 +6357,7 @@ and lower_let
     let scheme = info.ty in
     let let_owner =
       if generalized
-      then extend_owner ctx ~ident ~loc:loc ~owns:made.owns
+      then extend_owner ctx ~ident ~loc ~owns:made.owns
       else ctx.owner
     in
     let needs_specialization =
@@ -6568,6 +6565,7 @@ and lower_let_mut
 and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   : Compiled.Expr.t Or_error.t
   =
+  let expr = Option.value (Typed.Expr.bind_held_instances expr) ~default:expr in
   match expr.desc with
   | Lit lit -> Ok (Compiled.Expr.Lit lit)
   | Var (var_ref, _) -> lower_var t ctx env expr ~tail var_ref
@@ -7629,15 +7627,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Expect expected -> Ok (Compiled.Expr.Expect expected)
   | External { symbol; kind } ->
     Ok (Compiled.Expr.External_val { symbol; kind; loc = expr.loc })
-  | Coroutine _ when Option.is_some (Typed.Expr.bind_held_instances expr) ->
-    lower_expr
-      t
-      ctx
-      env
-      (Option.value_exn (Typed.Expr.bind_held_instances expr))
-      ~tail
-  | Coroutine { id; arg; body; unboxed_closure; reached; instances; held; _ }
-    ->
+  | Coroutine { id; arg; body; unboxed_closure; reached; instances; held; _ } ->
     lower_coroutine
       t
       ctx

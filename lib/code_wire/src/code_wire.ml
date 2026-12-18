@@ -1316,9 +1316,7 @@ module Writer = struct
         tag Type;
         Out.u32 w (statics.type_expr ty_expr);
         Ok ()
-      | Coroutine
-          { id; arg; arg_annot; ret_annot; unboxed_closure; body; reached = _ }
-        ->
+      | Coroutine { id; arg; arg_annot; ret_annot; unboxed_closure; body; _ } ->
         tag Coroutine;
         Out.i64 w (Int64.of_int id.id);
         Out.loc w id.loc;
