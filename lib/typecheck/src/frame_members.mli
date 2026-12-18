@@ -6,9 +6,8 @@ open! Import
     it, once the body's implicit arguments are chosen, and its specialisations
     replay that, so that every check lays the frame out alike. *)
 
-(** Of each parameter, outermost first, the paths of its [Instance_param]
-    [members] held. *)
-type t = string list list list [@@deriving equal, sexp_of]
+(** Of each parameter, the paths of its [Instance_param] [members] held. *)
+type t = Held_members.t [@@deriving equal, sexp_of]
 
 (** Every member of each of [params]: of code whose checks don't replay one
     another's choices. *)

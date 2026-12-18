@@ -301,7 +301,7 @@ type t = private
       Implicit_evidence.Decision.t Implicit_body_key.Table.t
   (** What the generic check of a toplevel's code chose for its implicit
       arguments, which its specialisations replay. *)
-  ; frame_members : string list list list Body_site.Table.t
+  ; frame_members : Held_members.t Body_site.Table.t
   (** At the [Frame_members] slot of each coroutine literal: the members of the
       implicit parameters around it its frame holds ([Frame_members.t]), as the
       generic check of its code decided. *)
@@ -779,9 +779,9 @@ val find_implicit_body_choice
 
 (** Records the [Frame_members.t] the generic check of the code at [key]
     decided. *)
-val record_frame_members : t -> Body_site.t -> string list list list -> unit
+val record_frame_members : t -> Body_site.t -> Held_members.t -> unit
 
-val find_frame_members : t -> Body_site.t -> string list list list option
+val find_frame_members : t -> Body_site.t -> Held_members.t option
 
 (** Runs [f] with [owner] as the active emission owner ([Some cn] while checking
     a specialization or synthesized toplevel, [None] while checking a regular

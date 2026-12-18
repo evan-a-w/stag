@@ -1,9 +1,10 @@
 open! Import
 
-type t = string list list list [@@deriving equal, sexp_of]
+type t = Held_members.t [@@deriving equal, sexp_of]
 
 let every params =
-  List.map params ~f:(fun (param : Instance_param.t) -> param.members)
+  List.map params ~f:(fun (param : Instance_param.t) ->
+    Instance_param.key param, param.members)
 ;;
 
 let rec add_chosen chosen (resolved : Implicit_resolve.Resolved.t) =
@@ -88,7 +89,8 @@ let decide program params ~body ~captures ~chosen ~polymorphic =
         Module_path.chop_prefix path ~prefix:param.argument.path)
       |> List.map ~f:(List.map ~f:Module_path.Segment.name)
     in
-    List.filter param.members ~f:(fun member ->
-      List.exists chosen ~f:(fun prefix -> is_prefix member ~prefix)
-      || refers_to_member program param ~captures refs member))
+    ( Instance_param.key param
+    , List.filter param.members ~f:(fun member ->
+        List.exists chosen ~f:(fun prefix -> is_prefix member ~prefix)
+        || refers_to_member program param ~captures refs member) ))
 ;;

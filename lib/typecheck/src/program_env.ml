@@ -303,7 +303,7 @@ type t =
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
   ; implicit_body_choices :
       Implicit_evidence.Decision.t Implicit_body_key.Table.t
-  ; frame_members : string list list list Body_site.Table.t
+  ; frame_members : Held_members.t Body_site.Table.t
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
   ; emission_owners : Canonical_name.t option Stack.t
   ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t

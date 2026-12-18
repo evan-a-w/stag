@@ -6,6 +6,7 @@ open! Import
     of the code, so that its frame is laid out alike whatever the argument. *)
 type t =
   { name : string
+  ; loc : Loc.t (** Of [name], where it is bound. *)
   ; argument : Local_module.t (** As the code sees the parameter. *)
   ; members : string list list
   (** The paths of the [val]s of the parameter's signature that have no type
@@ -16,4 +17,11 @@ type t =
       argument refer to, apart. *)
   }
 
-val create : name:string -> sig_:Compiled_sig.t -> argument:Local_module.t -> t
+val create
+  :  name:string
+  -> loc:Loc.t
+  -> sig_:Compiled_sig.t
+  -> argument:Local_module.t
+  -> t
+
+val key : t -> Held_members.Param.t

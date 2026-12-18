@@ -1057,6 +1057,7 @@ and elaborate_implicit_params_into_scope
                 cur_scope.instance_params
                 @ [ Instance_param.create
                       ~name:pname.txt
+                      ~loc:pname.loc
                       ~sig_:compiled
                       ~argument:lm
                   ]
@@ -1184,6 +1185,7 @@ and bind_specialised_implicits_into_scope
               cur_scope.instance_params
               @ [ Instance_param.create
                     ~name:pname.txt
+                    ~loc:pname.loc
                     ~sig_:sig_for_resolve
                     ~argument:lm
                 ]
@@ -8437,7 +8439,7 @@ and coroutine_type
          Program_env.record_frame_members scope.program key members;
          let held (param, path) =
            List.mem
-             (List.nth_exn members param)
+             (Held_members.find_exn members param)
              path
              ~equal:[%equal: string list]
          in
@@ -8651,28 +8653,28 @@ and held_apart (scope : Scope.t) ~captures =
    ([Typed.Expr.Desc.Coroutine]'s [instances]), as its body's own uses are: a
    local it captures, or what to bind outside it for it to capture. *)
 and instance_uses t (inner : Scope.t) ~loc ~(held : Frame_members.t) =
-  List.concat_mapi
-    (List.zip_exn inner.instance_params held)
-    ~f:(fun index ((param : Instance_param.t), held) ->
-      List.filter_map held ~f:(fun path ->
-        let name = String.concat ~sep:"." (param.name :: path) in
-        match Local_module.find_value inner.program param.argument path with
-        | None -> None
-        | Some binding ->
-          (match
-             Pack_check.local_value_expr
-               (pack_callbacks ())
-               t
-               inner
-               ~at:(Mode_rules.Expected.fresh (Scope.modes inner))
-               ~loc
-               ~name
-               binding
-           with
-           | Ok expr -> Some ((index, path), name, expr)
-           | Error error ->
-             ignore (Scope.report inner error : Error_sink.Reported.t);
-             None)))
+  List.concat_map inner.instance_params ~f:(fun (param : Instance_param.t) ->
+    let key = Instance_param.key param in
+    Held_members.find_exn held key
+    |> List.filter_map ~f:(fun path ->
+      let name = String.concat ~sep:"." (param.name :: path) in
+      match Local_module.find_value inner.program param.argument path with
+      | None -> None
+      | Some binding ->
+        (match
+           Pack_check.local_value_expr
+             (pack_callbacks ())
+             t
+             inner
+             ~at:(Mode_rules.Expected.fresh (Scope.modes inner))
+             ~loc
+             ~name
+             binding
+         with
+         | Ok expr -> Some ((key, path), name, expr)
+         | Error error ->
+           ignore (Scope.report inner error : Error_sink.Reported.t);
+           None)))
 
 (* The locals a coroutine's frame holds for [instance_uses], and the [let]s
    binding those that are not locals already, outermost first. *)
