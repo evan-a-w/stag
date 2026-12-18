@@ -39,6 +39,16 @@ type t =
   (** A nominal variant's constructors' arguments, in declaration order. *)
   | Structural_variant of t list
   (** A structural variant's present cases' payloads, sorted by tag. *)
+  | Var of Type.Id.t
+  (** A generic type variable's instance ([Stag_runtime_types.repr_open] only,
+      as are [Row] and [Maybe]). *)
+  | Row of Type.Id.t
+  (** Last of a [Record]'s fields or a [Structural_variant]'s cases: the entries
+      of a generic row variable's instance. *)
+  | Maybe of
+      { presence : Type.Id.t
+      ; repr : t
+      } (** A field or case present if a generic presence variable is. *)
   | Frame of t Frame.t
   (** A coroutine literal's frame. A sealed frame is what its witness stands
       for. *)
@@ -52,7 +62,8 @@ type t =
       [repr] once. *)
 [@@deriving sexp_of]
 
-(** [Stag_runtime_types.shape]'s description of native memory:
+(** [Stag_runtime_types.shape]'s description of native memory, of a [repr] (not
+    [repr_open]'s, which may have variables):
     - a scalar is itself and a unit an empty [Struct];
     - a tuple or record is a [Struct] of its fields, a variant a [Union] of a
       [Struct] per case;

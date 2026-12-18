@@ -2880,7 +2880,17 @@ and run_blocks t (co : Value.coroutine) ~loc ~env ~block ~args =
         ~init:()
         ~f:(fun () (stmt : Suspension_plan.Stmt.t) ->
           match stmt with
-          | Let { ident; value } | Let_mut { ident; value } ->
+          | Declare ident ->
+            Env.declare env ~ident;
+            Ok ()
+          | Initialise { ident; value } ->
+            let%map value = eval_in env value in
+            Env.set env ~ident ~value
+          | Let { ident; value } ->
+            Env.declare env ~ident;
+            let%map value = eval_in env value in
+            Env.set env ~ident ~value
+          | Let_mut { ident; value } ->
             let%map value = eval_in env value in
             bind env ident value
           | Drop value ->
@@ -2888,8 +2898,7 @@ and run_blocks t (co : Value.coroutine) ~loc ~env ~block ~args =
             ()
           | Let_binding { ident; args; body; _ } ->
             Eval_result.to_or_error
-              (bind_let t ~env ~level ~type_subst ~ident ~args ~body)
-            [@nontail])
+              (bind_let t ~env ~level ~type_subst ~ident ~args ~body) [@nontail])
     in
     match block.terminator with
     | Return value ->

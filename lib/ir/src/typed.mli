@@ -893,6 +893,11 @@ module Expr : sig
   (** Whether [t] refers to a binder satisfying [f], by a [Bound] or
       [Persistent] variable, an [Assign] or an [Implicit] substitution. *)
   val refers_to : t -> f:(Binder.t -> bool) @ local -> bool
+
+  (** Whether [body] of a value [let] of [ident] refers to [ident], as the
+      closures it makes may: [ident] is then bound before [body] is evaluated,
+      to the value it evaluates to. *)
+  val refers_to_itself : ident:Ident.t -> t -> bool
 end
 
 module Toplevel : sig

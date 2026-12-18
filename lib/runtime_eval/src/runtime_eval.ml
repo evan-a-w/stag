@@ -1611,6 +1611,13 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
   | Let { slot; body; in_ } | Let_mut { slot; body; in_ } ->
     eval_into_slot t frame body slot;
     eval_expr t frame in_ ~tail ~dst
+  | Empty_cell { content_layout; content_ty } ->
+    let blk =
+      Runtime_state.alloc_block t.state ~placement:Heap content_layout
+    in
+    Runtime_state.register_cell t.state blk content_ty;
+    Memory.store_addr dst blk;
+    Done
   | Let_mut_cell
       { slot; value_slot; content_layout; content_ty; placement; body; in_ } ->
     eval_into_slot t frame body value_slot;

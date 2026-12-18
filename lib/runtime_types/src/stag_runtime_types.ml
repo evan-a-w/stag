@@ -207,6 +207,9 @@ module Context = struct
            [t]'s calls, as its cache keeps copies. *)
     ; work : int ref
     ; deepest : int ref (* The longest path a step was checked at. *)
+    ; open_ : bool
+    (* Whether a generic variable no binding gives is a leaf of the [Repr.t]
+       ([repr_open]) rather than an error. *)
     }
 end
 
@@ -223,6 +226,7 @@ type t =
   ; mutable frames : Frames.t
   ; ptr_name : Canonical_name.t
   ; cache : Cache.t
+  ; open_cache : Cache.t
   ; layouts : Layout.t Or_error.t Shape.Table.t
   ; ids : int ref
   ; declared_ids : int ref
@@ -234,6 +238,7 @@ let create ?(ptr_name = default_ptr_name) resolver =
   ; frames = Frames.create ()
   ; ptr_name
   ; cache = Cache.create ()
+  ; open_cache = Cache.create ()
   ; layouts = Shape.Table.create ()
   ; ids = ref 0
   ; declared_ids = ref 0
@@ -318,22 +323,36 @@ let substitute_row context row =
     row
 ;;
 
+let is_open context (state : _ Type.var_state) =
+  context.Context.open_
+  &&
+  match state with
+  | Generic -> true
+  | Unbound _ | Link _ -> false
+;;
+
 let rec fields t context tys = map_result tys ~f:(shape t context)
 
-(* The present entries of [row], first of each label (which shadows later ones),
-   in row order. *)
-and entries t context row =
+(* The entries of [row] that may be present, first of each label (which shadows
+   later ones), in row order, each with the generic presence variable it is
+   present by, if it is not known to be, and the generic row variable its tail
+   is, if [row] is open ([repr_open]). *)
+and entries context row =
   let rec go seen_labels seen_vars acc row =
     match Type.canonical_row row with
-    | REmpty -> Ok (List.rev acc)
-    | RVar { id; _ } ->
+    | REmpty -> Ok (List.rev acc, None)
+    | RVar { id; state; _ } ->
       (match Map.find context.Context.bindings id with
        | Some (Binding.Row { row; _ }) ->
          if Set.mem seen_vars id
          then Error (Error.Recursive_row id)
          else go seen_labels (Set.add seen_vars id) acc row
        | Some (Binding.Ty _) -> Error (Error.Row_expected id)
-       | Some (Binding.Presence _) | None -> Error (Error.Unresolved_row id))
+       | Some (Binding.Presence _) -> Error (Error.Unresolved_row id)
+       | None ->
+         if is_open context state
+         then Ok (List.rev acc, Some id)
+         else Error (Error.Unresolved_row id))
     | RExtend (label, presence, _assigned, _mode, entry, rest) ->
       if Set.mem seen_labels label
       then go seen_labels seen_vars acc rest
@@ -342,43 +361,59 @@ and entries t context row =
         match presence_of context presence with
         | Error error -> Error error
         | Ok `Absent -> go seen_labels seen_vars acc rest
-        | Ok `Present -> go seen_labels seen_vars ((label, entry) :: acc) rest)
+        | Ok `Present ->
+          go seen_labels seen_vars ((label, None, entry) :: acc) rest
+        | Ok (`Var var) ->
+          go seen_labels seen_vars ((label, Some var, entry) :: acc) rest)
   in
   go String.Set.empty Int.Set.empty [] row
 
-and presence_of context p : ([ `Present | `Absent ], Error.t) Result.t =
+and presence_of context p
+  : ([ `Present | `Absent | `Var of Type.Id.t ], Error.t) Result.t
+  =
+  let unbound id (state : _ Type.var_state) =
+    if is_open context state
+    then Ok (`Var id)
+    else Error (Error.Unresolved_presence id)
+  in
   match Type.canonical_presence p with
   | Present -> Ok `Present
   | Absent -> Ok `Absent
-  | PVar { id; _ } ->
+  | PVar { id; state; _ } ->
     (match Map.find context.Context.bindings id with
      | Some (Binding.Presence p) ->
        (match Type.canonical_presence p with
         | Present -> Ok `Present
         | Absent -> Ok `Absent
-        | PVar { id; _ } -> Error (Error.Unresolved_presence id))
-     | Some (Binding.Ty _ | Binding.Row _) | None ->
+        | PVar { id; state; _ } -> unbound id state)
+     | None -> unbound id state
+     | Some (Binding.Ty _ | Binding.Row _) ->
        Error (Error.Unresolved_presence id))
 
 (* Labels are sorted, so the layout does not depend on the order of a row, and
-   matches the maps that hold structural records and variants. *)
+   matches the maps that hold structural records and variants. An open row's
+   tail is last. *)
 and sorted_entries t context row =
-  let%map.Result entries = entries t context row in
-  List.sort entries ~compare:(fun (label1, _) (label2, _) ->
-    String.compare label1 label2)
+  let%bind.Result entries, tail = entries context row in
+  let entries =
+    List.sort entries ~compare:(fun (label1, _, _) (label2, _, _) ->
+      String.compare label1 label2)
+  in
+  let%map.Result reprs =
+    map_result entries ~f:(fun (_, presence, ty) ->
+      let%map.Result repr = shape t context ty in
+      match presence with
+      | None -> repr
+      | Some presence -> Repr.Maybe { presence; repr })
+  in
+  reprs @ Option.to_list (Option.map tail ~f:(fun id -> Repr.Row id))
 
 and record t context row =
-  let%bind.Result entries = sorted_entries t context row in
-  let%map.Result fields =
-    map_result entries ~f:(fun (_, ty) -> shape t context ty)
-  in
+  let%map.Result fields = sorted_entries t context row in
   Repr.Record fields
 
 and variant t context row =
-  let%bind.Result entries = sorted_entries t context row in
-  let%map.Result cases =
-    map_result entries ~f:(fun (_, ty) -> shape t context ty)
-  in
+  let%map.Result cases = sorted_entries t context row in
   Repr.Structural_variant cases
 
 (* Whether [step] closes a cycle, or is deeper than [max_expansions]. *)
@@ -456,8 +491,9 @@ and declared t context ~name ~args =
      | Ok () ->
        (* A hit too deep for this path is expanded afresh, so the error is the
           one a fresh expansion gives (it may run out of work first). *)
+       let cache = if context.open_ then t.open_cache else t.cache in
        let cached =
-         match Cache.find t.cache ~name ~args with
+         match Cache.find cache ~name ~args with
          | Some { repr; work; depth; _ } ->
            (match reach context (List.length context.path + depth) with
             | Ok () -> Some (repr, work)
@@ -504,7 +540,7 @@ and declared t context ~name ~args =
           incr t.declared_ids;
           let repr = Repr.Declared { id = !(t.declared_ids); repr } in
           Cache.add
-            t.cache
+            cache
             ~name
             { args
             ; repr
@@ -574,7 +610,7 @@ and shape t context ty =
 
 and expand t context (ty : Type.ty) : (Repr.t, Error.t) Result.t =
   match Type.canonical_ty ty with
-  | TVar { id; _ } ->
+  | TVar { id; state; _ } ->
     (match Map.find context.Context.bindings id with
      | Some (Binding.Ty ty) ->
        if Set.mem context.resolving id
@@ -585,6 +621,7 @@ and expand t context (ty : Type.ty) : (Repr.t, Error.t) Result.t =
        then Error (Error.Recursive_ty id)
        else
          record t { context with resolving = Set.add context.resolving id } row
+     | None when is_open context state -> Ok (Repr.Var id)
      | Some (Binding.Presence _) | None -> Error (Error.Unresolved_ty id))
   | TCon (name, args) ->
     if Canonical_name.equal name t.ptr_name
@@ -714,13 +751,14 @@ and bind_frame ~ids (decl : Frame_decl.t) ~args =
          Map.set bindings ~key ~data:(Binding.Presence data))))
 ;;
 
-let context t =
+let context ?(open_ = false) t =
   { Context.bindings = Int.Map.empty
   ; resolving = Int.Set.empty
   ; path = []
   ; ids = t.ids
   ; work = ref 0
   ; deepest = ref 0
+  ; open_
   }
 ;;
 
@@ -732,6 +770,7 @@ let guard f =
 ;;
 
 let repr t ty = guard (fun () -> shape t (context t) ty)
+let repr_open t ty = guard (fun () -> shape t (context ~open_:true t) ty)
 let shape t ty = Result.map (repr t ty) ~f:(Repr.to_shape t.shapes)
 
 module Frame_parts = struct

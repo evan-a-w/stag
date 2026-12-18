@@ -10,9 +10,8 @@ module Held : sig
     type t =
       | Value
       | Cell
-      (** A [let mut] whose cell others share, so the frame holds a pointer to
-          the cell: one captured from outside the literal, or one of its body
-          that something nested in it refers to
+      (** A pointer to a shared cell. This includes captured [let mut]s and
+          recursive values whose initialisers suspend
           ([Suspension_plan.is_shared_cell]). *)
       | Static
       (** A polymorphic local, which each use instantiates anew: the frame holds

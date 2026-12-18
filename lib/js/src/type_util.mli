@@ -22,6 +22,9 @@ val js_bytes
   -> Type.ty
   -> (int64, Runtime_types.Error.t) Result.t
 
+(** The target type of a [Stag.Type.t['a]], or [None] if [ty] is not one. *)
+val type_value_target : Runtime_types.t -> Type.ty -> Type.ty option
+
 (** [js_bytes] of the target type of a [Stag.Type.t['a]], or [None] if [ty] is
     not one. *)
 val bytes_of_type_arg

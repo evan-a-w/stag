@@ -1196,6 +1196,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
                         } )
                   ]
               ; parent_subst = Mono_type.Subst.empty
+              ; parent_default_poly = false
               ; level = 0
               } )
         ; ( id3
@@ -1214,6 +1215,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
                         } )
                   ]
               ; parent_subst = Mono_type.Subst.empty
+              ; parent_default_poly = false
               ; level = 0
               } )
         ]
@@ -2319,6 +2321,7 @@ type node = { tag : int; next : option[ptr[node]] }
                     ; viewpoint = None
                     ; captures = []
                     ; parent_subst = Mono_type.Subst.empty
+                    ; parent_default_poly = false
                     ; level = 0
                     } )
               ; ( Typed.Ident.create ~name:"p" ~stamp:3 ()
@@ -2330,6 +2333,7 @@ type node = { tag : int; next : option[ptr[node]] }
                     ; viewpoint = None
                     ; captures = []
                     ; parent_subst = Mono_type.Subst.empty
+                    ; parent_default_poly = false
                     ; level = 0
                     } )
               ]

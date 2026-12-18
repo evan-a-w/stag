@@ -20,6 +20,12 @@ module Stmt = struct
   end
 
   type t =
+    | Declare of Typed.Ident.t
+    (** A recursive value whose initialiser suspends. *)
+    | Initialise of
+        { ident : Typed.Ident.t
+        ; value : Typed.Expr.t
+        }
     | Let of
         { ident : Typed.Ident.t
         ; value : Typed.Expr.t
@@ -33,19 +39,24 @@ module Stmt = struct
   [@@deriving sexp_of]
 
   let binds = function
-    | Let { ident; _ } | Let_mut { ident; _ } | Let_binding { ident; _ } ->
-      Some ident
-    | Drop _ -> None
+    | Declare ident
+    | Let { ident; _ }
+    | Let_mut { ident; _ }
+    | Let_binding { ident; _ } -> Some ident
+    | Drop _ | Initialise _ -> None
   ;;
 
   let exprs = function
-    | Let { value; _ } | Let_mut { value; _ } | Drop value -> [ value ]
-    | Let_binding _ -> []
+    | Initialise { value; _ }
+    | Let { value; _ }
+    | Let_mut { value; _ }
+    | Drop value -> [ value ]
+    | Declare _ | Let_binding _ -> []
   ;;
 
   let binding = function
     | Let_binding binding -> Some binding
-    | Let _ | Let_mut _ | Drop _ -> None
+    | Declare _ | Initialise _ | Let _ | Let_mut _ | Drop _ -> None
   ;;
 end
 
@@ -141,6 +152,7 @@ let bindings t =
   |> List.concat_map ~f:(fun (block : Block.t) ->
     List.filter_map block.stmts ~f:Stmt.binding)
 ;;
+
 let captures t = t.captures
 let suspensions t = t.suspensions
 
@@ -277,7 +289,7 @@ module Builder = struct
        Hashtbl.set t.definitions ~key:ident ~data:(Value value)
      | Let_binding binding ->
        Hashtbl.set t.definitions ~key:binding.ident ~data:(Binding binding)
-     | Let_mut _ | Drop _ -> ());
+     | Declare _ | Initialise _ | Let_mut _ | Drop _ -> ());
     t.current.stmts <- stmt :: t.current.stmts
   ;;
 
@@ -299,7 +311,6 @@ end
 let expr ~loc ty desc =
   { Typed.Expr.desc; ty; loc; made = Typed.Expr.Made.none }
 ;;
-
 
 let step_constructor name index : Typed.Constructor_ref.t =
   { type_name = Prelude_name.step; name; index; views = [] }
@@ -570,6 +581,16 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
            ~kind
            ~stable
            in_
+       | Let { ident; generalized = true; in_; _ } when ident.wildcard ->
+         (* A generalised value has no effects, and a wildcard no uses. *)
+         split b ctx ~kind ~stable in_
+       | Let { ident; args = []; body; in_; _ }
+         when suspends ctx body && Typed.Expr.refers_to_itself ~ident body ->
+         (* Closures built on either side of a suspension capture the same cell. *)
+         Builder.emit b (Declare ident);
+         let%bind value = split b ctx ~kind:Value ~stable:false body in
+         Builder.emit b (Initialise { ident; value });
+         split b ctx ~kind ~stable in_
        | Let { ident; args; body; in_; generalized; _ } ->
          let%bind stmt =
            match args with
@@ -1057,13 +1078,15 @@ let block_reaches (blocks : Block.t array) =
           reaches
           ~key:ident
           ~data:(definition_reaches ~ident ~args body)
-      | Let _ | Let_mut _ | Drop _ | Let_binding _ -> ()));
+      | Declare _ | Initialise _ | Let _ | Let_mut _ | Drop _ | Let_binding _ ->
+        ()));
   Hashtbl.find reaches
 ;;
 
 (* What is live on entry to each block, but for what entering it binds. *)
 let liveness (blocks : Block.t array) =
-  let uses = uses ~reaches:(block_reaches blocks) in
+  let reaches = block_reaches blocks in
+  let uses = uses ~reaches in
   let entry_binds =
     Array.map blocks ~f:(fun (block : Block.t) -> block.params)
   in
@@ -1080,10 +1103,21 @@ let liveness (blocks : Block.t array) =
   let uses_of =
     Array.map blocks ~f:(fun (block : Block.t) ->
       ( List.map block.stmts ~f:(fun stmt ->
-          ( Stmt.binds stmt
-          , Set.union_list
+          let used =
+            Set.union_list
               (module Typed.Ident)
-              (List.map (Stmt.exprs stmt) ~f:uses) ))
+              (List.map (Stmt.exprs stmt) ~f:uses)
+          in
+          let used =
+            match stmt with
+            | Initialise { ident; _ } -> Set.add used ident
+            | Let_binding { ident; args; body; _ } ->
+              definition_reaches ~ident ~args body
+              |> close_over_reaches ~reaches
+              |> Typed.Ident.Set.of_list
+            | _ -> used
+          in
+          Stmt.binds stmt, used)
       , Set.union_list
           (module Typed.Ident)
           (List.map (Terminator.exprs block.terminator) ~f:uses) ))
@@ -1109,12 +1143,10 @@ let liveness (blocks : Block.t array) =
           stmts
           ~init:(Set.union out term_uses)
           ~f:(fun (binds, uses) live ->
-            let live =
-              match binds with
-              | Some ident -> Set.remove live ident
-              | None -> live
-            in
-            Set.union live uses)
+            let live = Set.union live uses in
+            match binds with
+            | Some ident -> Set.remove live ident
+            | None -> live)
       in
       let live = Set.diff live entry_binds.(i) in
       if not (Set.equal live live_in.(i))
@@ -1145,19 +1177,20 @@ let binding_order (blocks : Block.t array) =
   order
 ;;
 
-(* The cells of the body's [let mut]s that something nested in it refers to,
-   which it keeps for itself: a closure, a coroutine literal or a quote. *)
 let shared_cells blocks =
+  let shared = Typed.Ident.Hash_set.create () in
   let cells =
     Array.fold
       blocks
       ~init:Typed.Ident.Set.empty
       ~f:(fun acc (block : Block.t) ->
         List.fold block.stmts ~init:acc ~f:(fun acc -> function
-          | Stmt.Let_mut { ident; _ } -> Set.add acc ident
-          | Let _ | Drop _ | Let_binding _ -> acc))
+          | Stmt.Declare ident ->
+            Hash_set.add shared ident;
+            acc
+          | Let_mut { ident; _ } -> Set.add acc ident
+          | Initialise _ | Let _ | Drop _ | Let_binding _ -> acc))
   in
-  let shared = Typed.Ident.Hash_set.create () in
   let nested (e : Typed.Expr.t) =
     Hash_set.iter (Typed.Expr.locals e) ~f:(fun ident ->
       if Set.mem cells ident then Hash_set.add shared ident)
@@ -1309,6 +1342,8 @@ let summary t =
     | Suspend { resume; _ } -> List [ Atom "Suspend"; block_name resume ]
   in
   let stmt : Stmt.t -> Sexp.t = function
+    | Declare ident -> List [ Atom "declare"; name ident ]
+    | Initialise { ident; _ } -> List [ Atom "initialise"; name ident ]
     | Let { ident; _ } -> List [ Atom "let"; name ident ]
     | Let_mut { ident; _ } -> List [ Atom "let_mut"; name ident ]
     | Drop _ -> Atom "drop"

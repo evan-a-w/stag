@@ -87,11 +87,21 @@ bytes) decides by what that backend actually spends:
   the largest suspension's; cells, polymorphic locals and implicit arguments'
   values by reference).
 
-JavaScript doesn't monomorphise, so a toplevel function whose code sizes a
-type of its type variables (itself, or through a function it calls at them)
-is emitted once per instance of its type variables. Its size is never a
-guess: where the type isn't known (a reference to such a function without its
-type), compiling to JavaScript fails.
+JavaScript doesn't monomorphise, so polymorphic code takes the sizes it reads
+at run time (`Stag_js.Layout_needs`). A size is computed from what it is made
+of (`Js_size.Size`): the sizes of the instances of type variables, of the
+entries of row variables, and whether presence variables are present. A
+binder, a toplevel or a generalised local `let` (function or value), takes
+those of the variables it generalises that its code reads, itself or through
+what it refers to, as leading arguments: its dictionary. Every reference to
+it, called, partially applied or as a value, passes them at its instance, so
+closures, coroutines and higher-order uses see the right ones. A generalised
+value taking a dictionary is evaluated once per instance, on first use; one
+bound to a wildcard is never evaluated, as it has no effect. A closure made at
+compile time and lifted into the program takes its dictionary likewise. A size
+is never a guess: a type that depends on no binder's variables (as `'a` in
+`Stag.Layout.size_of (type 'a : Stag.Type.t['a])` in a function of type
+`unit -> int`) fails to compile, located at the type.
 
 ## Recursive types
 
@@ -319,6 +329,13 @@ callback must be `@ static`: a
 Callbacks are not implemented yet.
 
 Tail calls are guaranteed in tail position (LLVM `tailcc` + `musttail`).
+
+## Values referring to themselves
+
+A local `let` value may refer to itself within the closures it makes, as in
+`let p = (1, fun () -> p)` or `let v : int -> int = fun n -> ... v ...`: every
+engine binds it before evaluating it, to the value it evaluates to. A use of
+it outside a closure is rejected statically.
 
 ## Toplevel initialization
 

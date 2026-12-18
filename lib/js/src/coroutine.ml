@@ -42,8 +42,8 @@ let local_cell_idents (plan : Suspension_plan.t) : Typed.Ident.Set.t =
   let let_muts = Typed.Ident.Hash_set.create () in
   List.iter (Suspension_plan.blocks plan) ~f:(fun block ->
     List.iter block.stmts ~f:(function
-      | Let_mut { ident; _ } -> Hash_set.add let_muts ident
-      | Let _ | Drop _ | Let_binding _ -> ()));
+      | Declare ident | Let_mut { ident; _ } -> Hash_set.add let_muts ident
+      | Initialise _ | Let _ | Drop _ | Let_binding _ -> ()));
   let cells = Typed.Ident.Hash_set.create () in
   Hash_set.iter let_muts ~f:(fun id ->
     if Suspension_plan.is_shared_cell plan id then Hash_set.add cells id);
@@ -114,10 +114,8 @@ let collect_local_idents (plan : Suspension_plan.t) : Typed.Ident.t list =
   in
   List.iter (Suspension_plan.blocks plan) ~f:(fun block ->
     List.iter block.params ~f:add;
-    List.iter block.stmts ~f:(function
-      | Let { ident; _ } | Let_mut { ident; _ } | Let_binding { ident; _ } ->
-        add ident
-      | Drop _ -> ());
+    List.iter block.stmts ~f:(fun stmt ->
+      Option.iter (Suspension_plan.Stmt.binds stmt) ~f:add);
     (match block.terminator with
      | Match { cases; _ } ->
        List.iter cases ~f:(fun (pat, _) ->
@@ -186,12 +184,25 @@ let compile_plan
       ~ident_map:(current_ident_map ())
       e
   in
-  let emit_binding binding =
-    hooks.emit_binding
-      ~cell_idents
-      ~mutable_scope_idents
-      ~ident_map:(current_ident_map ())
-      binding
+  (* A value referring to itself within its closures is bound to a constant they
+     read, rather than to the frame's variable, which they would read before it
+     is assigned. *)
+  let let_value ident ~body ~emit =
+    let%map pre, v =
+      if Typed.Expr.refers_to_itself ~ident body
+      then (
+        let self =
+          Mangle.Scope.fresh_ident scope (Typed.Ident.to_string ident)
+        in
+        let%map pre, v =
+          emit
+            ~mutable_scope_idents:(Set.remove mutable_scope_idents ident)
+            ~ident_map:(Map.set (current_ident_map ()) ~key:ident ~data:self)
+        in
+        pre @ [ Stmt.Const (self, v) ], Expr.Ident self)
+      else emit ~mutable_scope_idents ~ident_map:(current_ident_map ())
+    in
+    pre @ [ Stmt.Assign (Expr.Ident (bind_ident ident), v) ]
   in
   let emit_expr_drop e =
     hooks.emit_expr_drop
@@ -204,16 +215,43 @@ let compile_plan
     let%bind stmt_lists =
       List.map block.stmts ~f:(fun (stmt : Suspension_plan.Stmt.t) ->
         match stmt with
+        | Declare ident ->
+          Ok
+            [ Stmt.Assign
+                ( Expr.Ident (bind_ident ident)
+                , Expr.Call
+                    (Expr.Ident (Ident.of_string "$cell"), [ Expr.Undefined ])
+                )
+            ]
+        | Initialise { ident; value } ->
+          let%map pre, v = emit_expr value in
+          pre
+          @ [ Stmt.Assign (Expr.Field (Expr.Ident (bind_ident ident), "$v"), v)
+            ]
         | Drop e -> emit_expr_drop e
         | Let { ident; value } ->
           if ident.wildcard
           then emit_expr_drop value
-          else (
-            let%map pre, v = emit_expr value in
-            pre @ [ Stmt.Assign (Expr.Ident (bind_ident ident), v) ])
+          else
+            let_value
+              ident
+              ~body:value
+              ~emit:(fun ~mutable_scope_idents ~ident_map ->
+                hooks.emit_expr
+                  ~cell_idents
+                  ~mutable_scope_idents
+                  ~ident_map
+                  value)
         | Let_binding binding ->
-          let%map pre, v = emit_binding binding in
-          pre @ [ Stmt.Assign (Expr.Ident (bind_ident binding.ident), v) ]
+          let_value
+            binding.ident
+            ~body:binding.body
+            ~emit:(fun ~mutable_scope_idents ~ident_map ->
+              hooks.emit_binding
+                ~cell_idents
+                ~mutable_scope_idents
+                ~ident_map
+                binding)
         | Let_mut { ident; value } ->
           let%map pre, v = emit_expr value in
           let rhs =
