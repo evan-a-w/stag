@@ -38,8 +38,18 @@
  (deps %{bin:stag} (env_var STAG_GC_DEBUG)))
 
 (cram
- (applies_to runtime_codegen runtime_codegen_free)
+ (applies_to runtime_codegen runtime_codegen_free runtime_codegen_free_counts)
  (deps
   %{bin:stag}
   ../../jit/runner/stag_jit_runner.so
   (env_var STAG_GC_DEBUG)))
+
+(cram
+ (applies_to runtime_codegen_free runtime_codegen_free_counts)
+ (deps poly_run_local.stag))
+
+; Its counts depend on when collections happen.
+(cram
+ (applies_to runtime_codegen_free_counts)
+ (enabled_if
+  (= %{env:STAG_GC_DEBUG=} "")))

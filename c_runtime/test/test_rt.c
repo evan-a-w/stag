@@ -3008,16 +3008,7 @@ static void build_capture_var_tmpl(qbuf_t *buf, const char *name) {
   qbuf_u32(buf, 0U);
 }
 
-static void test_capture_root_pool_and_exn_abi(void) {
-  /* Verify stag_exn_frame_t unified 512-byte layout. */
-  CHECK(sizeof(stag_exn_frame_t) == 512U);
-  CHECK(offsetof(stag_exn_frame_t, env) == 0U);
-  CHECK(offsetof(stag_exn_frame_t, shadow_frame) == 472U);
-  CHECK(offsetof(stag_exn_frame_t, region_mark) == 480U);
-  CHECK(offsetof(stag_exn_frame_t, region_depth) == 488U);
-  CHECK(offsetof(stag_exn_frame_t, region_pos) == 496U);
-  CHECK(offsetof(stag_exn_frame_t, prev) == 504U);
-
+static void test_capture_root_pool(void) {
   qbuf_t tmpl;
   build_capture_var_tmpl(&tmpl, "x");
 
@@ -3807,7 +3798,7 @@ int main(int argc, char **argv) {
   test_quote_build_and_erase();
   test_quote_gc_stress_and_finalizers();
   test_quote_viewpoint_erase();
-  test_capture_root_pool_and_exn_abi();
+  test_capture_root_pool();
   test_mixed_layout_gc();
   printf("all c_runtime tests passed\n");
   return 0;

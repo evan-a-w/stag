@@ -220,3 +220,77 @@ let _ =
                            \n") (stderr ""))
     |}]
 ;;
+
+let%expect_test "a cached chunk too small for a frame is replaced, keeping the \
+                 chunks after it"
+  =
+  (* [deep] leaves a chain of cached 64 KiB chunks. [big]'s frame needs more
+     than the first: it is replaced by a bigger one linked to the rest, which
+     [deep] then reuses from [big] and leaves back to the new chunk. *)
+  run
+    {|
+external shadow_depth : unit -> C.size_t = "stag_shadow_depth"
+
+type s4 = string * string * string * string
+type s16 = s4 * s4 * s4 * s4
+type s64 = s16 * s16 * s16 * s16
+type s256 = s64 * s64 * s64 * s64
+type s1024 = s256 * s256 * s256 * s256
+type s4096 = s1024 * s1024 * s1024 * s1024
+
+let mk4 (x : string) : s4 = (x, x, x, x)
+let mk16 (x : string) : s16 = (mk4 x, mk4 x, mk4 x, mk4 x)
+let mk64 (x : string) : s64 = (mk16 x, mk16 x, mk16 x, mk16 x)
+let mk256 (x : string) : s256 = (mk64 x, mk64 x, mk64 x, mk64 x)
+let mk1024 (x : string) : s1024 = (mk256 x, mk256 x, mk256 x, mk256 x)
+let mk4096 (x : string) : s4096 = (mk1024 x, mk1024 x, mk1024 x, mk1024 x)
+
+let last (x : s4096) : string =
+  match x with
+  | (_, _, _, (_, _, _, (_, _, _, (_, _, _, (_, _, _, (_, _, _, a)))))) -> a
+
+let wrong (s : string) (expected : string) : int =
+  match String.equal s expected with
+  | true -> 0
+  | false -> 1
+
+let deep n =
+  match Int.equal n 0 with
+  | true -> 0
+  | false ->
+    let s = Int.to_string n in
+    let bad = deep (Int.sub n 1) in
+    Int.add bad (wrong s (Int.to_string n))
+
+let big (n : int) : int =
+  let x = mk4096 (Int.to_string n) in
+  let y = mk4096 (String.append "y" (Int.to_string n)) in
+  let z = mk4096 (String.append "z" (Int.to_string n)) in
+  let bad = deep 5000 in
+  Int.add bad
+    (Int.add (wrong (last x) (Int.to_string n))
+       (Int.add (wrong (last y) (String.append "y" (Int.to_string n)))
+          (wrong (last z) (String.append "z" (Int.to_string n)))))
+
+let _ =
+  let before = shadow_depth () in
+  print_int (deep 5000);
+  print_endline "";
+  print_int (big 7);
+  print_endline "";
+  print_int (deep 5000);
+  print_endline "";
+  print_int (big 8);
+  print_endline "";
+  print_int (Int.sub (shadow_depth ()) before);
+  print_endline ""
+|};
+  [%expect {|
+    ((exit_code 0) (stdout  "0\
+                           \n0\
+                           \n0\
+                           \n0\
+                           \n0\
+                           \n") (stderr ""))
+    |}]
+;;

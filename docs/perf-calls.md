@@ -66,8 +66,9 @@ runtime is called only when crossing a chunk boundary.
   only writer, with the default runtime itself) points it at the default
   runtime's stack, and before initialisation at an empty stack
   (`top = limit = NULL`), so a push takes the slow path, which fails. The
-  Stag runtime's own code is freestanding, which `Emit` compiles only if it
-  pushes no frames, so the slow paths can't recurse.
+  Stag runtime's own code is freestanding: `Emit` compiles it only if
+  `Core_ir.Verify.check_freestanding` passes, which rejects frames, so the
+  slow paths can't recurse.
 
   Push: `frame = top; if (limit - top < bytes) frame = stag_shadow_enter_chunk(bytes) else top += bytes;
   frame->prev = ss->frame; frame->desc = DESC; ss->frame = frame`.

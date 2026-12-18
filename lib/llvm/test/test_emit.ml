@@ -736,17 +736,12 @@ let lower_freestanding source =
   Exn.protect
     ~finally:(fun () -> Runtime_eval.destroy rt)
     ~f:(fun () ->
-      let open Or_error.Let_syntax in
-      let%bind prog =
-        Core_ir.Lower.of_lower
-          (Runtime_eval.lower rt)
-          ~state:(Runtime_eval.runtime_state rt)
-          ~freestanding:true
-          ~toplevels:(Driver.eval_order driver)
-          ()
-      in
-      let%map () = Core_ir.Verify.check_freestanding prog in
-      prog)
+      Core_ir.Lower.of_lower
+        (Runtime_eval.lower rt)
+        ~state:(Runtime_eval.runtime_state rt)
+        ~freestanding:true
+        ~toplevels:(Driver.eval_order driver)
+        ())
 ;;
 
 let%expect_test "freestanding module with [@@export], Unsafe.Raw_ptr, and \
@@ -1051,34 +1046,6 @@ external my_sym : int -> int = "my_sym"
     |}]
 ;;
 
-let%expect_test "freestanding code can't push shadow frames" =
-  (* Freestanding code implements the shadow stack (the Stag runtime), so a
-     function holding a GC pointer across a call can't be emitted as one, though
-     the same program is fine linked with a runtime. *)
-  let prog =
-    lower_source_exn
-      {|
-let keep (n : int) : int =
-  let s = Int.to_string n in
-  let t = Int.to_string (Int.add n 1) in
-  Int.add (String.length s) (String.length t)
-
-let _ = print_int (keep 9)
-|}
-  in
-  List.iter [ false; true ] ~f:(fun freestanding ->
-    match Llvm.Compile.emit_llvm_ir ~freestanding prog with
-    | Ok _ -> printf "freestanding=%b: OK\n" freestanding
-    | Error err ->
-      printf "freestanding=%b: %s\n" freestanding (Error.to_string_hum err));
-  [%expect
-    {|
-    freestanding=false: OK
-    freestanding=true: ("Stag_llvm.Emit: freestanding functions would push shadow frames"
-     (fns ((0 keep) (2 keep))))
-    |}]
-;;
-
 let%expect_test "export collisions with reserved runtime symbols in normal vs \
                  freestanding mode"
   =
@@ -1168,9 +1135,12 @@ let _ =
     |}]
 ;;
 
-let%expect_test "negative: freestanding rejections" =
+let%expect_test "negative: freestanding rejections (by lowering, or emitting)" =
   let check_fs_err label source =
-    match lower_freestanding source with
+    match
+      Or_error.bind (lower_freestanding source) ~f:(fun prog ->
+        Llvm.Compile.emit_llvm_ir ~freestanding:true prog)
+    with
     | Ok _ -> printf "%s: UNEXPECTED OK\n" label
     | Error err ->
       let first_line =

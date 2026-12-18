@@ -194,20 +194,6 @@ let needs_shadow_frame (fn : Core_ir.Fn.t) =
   Option.is_some fn.frame && fn_can_collect fn
 ;;
 
-(* Freestanding code (the Stag runtime) implements the shadow stack: pushing a
-   frame on it could recurse into it. *)
-let validate_no_shadow_frames (functions : Core_ir.Fn.t Core_ir.Fn_id.Map.t) =
-  match Map.data functions |> List.filter ~f:needs_shadow_frame with
-  | [] -> Ok ()
-  | fns ->
-    Or_error.error_s
-      [%message
-        "Stag_llvm.Emit: freestanding functions would push shadow frames"
-          ~fns:
-            (List.map fns ~f:(fun (fn : Core_ir.Fn.t) -> fn.id, fn.name)
-             : (Core_ir.Fn_id.t * string) list)]
-;;
-
 let emitted_reserved_symbols =
   [ "main"
   ; shadow_current_symbol
@@ -445,9 +431,9 @@ module Make (B : Ir_builder_intf.S) = struct
       validate_exports ~freestanding program.externs program.functions
     in
     let%bind.Or_error () =
-      if freestanding
-      then validate_no_shadow_frames program.functions
-      else Ok ()
+      (* Freestanding code (eg. the Stag runtime, which implements the shadow
+         stack) runs without a GC: no frames, allocation or exceptions. *)
+      if freestanding then Core_ir.Verify.check_freestanding program else Ok ()
     in
     let%bind.Or_error entry_fn_opt =
       if freestanding || Option.is_some jit
@@ -1203,7 +1189,7 @@ module Make (B : Ir_builder_intf.S) = struct
           B.build_alloca
             b
             (B.array_ty b ty_i8 Core_ir.Exn_slot.bytes)
-            ~align:16
+            ~align:Stag_runtime.Abi.exn_frame_align
             ~name:(sprintf "exn%d" i))
       in
       let frame, prologue_end =

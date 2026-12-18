@@ -597,41 +597,9 @@ what each emits doesn't grow:
 
 Code built inside a run capturing a run-local polymorphic local holds its run
 object alive while reachable (surviving churn), and releases it once swept so
-churning distinct run-local polymorphic captures stays bounded:
+churning distinct run-local polymorphic captures stays bounded
+(poly_run_local.stag):
 
-  $ cat > poly_run_local.stag <<'EOF'
-  > let sink = Ptr.make (Ptr.make 0)
-  > let garbage (n : int) =
-  >   match n with
-  >   | 0 -> ()
-  >   | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
-  > let build (n : int) =
-  >   match n with
-  >   | 0 -> .< 0 >.
-  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
-  > let kept =
-  >   Stag.Code.run
-  >     .< let x = 40 in
-  >        let id y = Int.add x y in
-  >        .< id 2 >. >.
-  > let churn_poly (i : int) (n : int) (acc : int) =
-  >   match n with
-  >   | 0 -> acc
-  >   | _ ->
-  >     let q =
-  >       Stag.Code.run
-  >         .< let _ = .~(build i) in
-  >            let id y = y in
-  >            .< id 1 >. >.
-  >     in
-  >     let r = Stag.Code.run q in
-  >     garbage 20000;
-  >     churn_poly (Int.add i 1) (Int.sub n 1) (Int.add acc r)
-  > let main =
-  >   let sum = churn_poly 1 30 0 in
-  >   print_int sum; print_string " ";
-  >   print_int (Stag.Code.run kept); print_endline ""
-  > EOF
   $ stag compile -runtime-codegen poly_run_local.stag -o poly_run_local
   $ STAG_JIT_DEBUG=1 ./poly_run_local 2> poly_run_local.log
   30 42
@@ -639,26 +607,24 @@ churning distinct run-local polymorphic captures stays bounded:
   $ STAG_JIT_DEBUG=1 ./poly_run_local_stag_rt 2> poly_run_local_stag_rt.log
   30 42
 
-How many are unloaded, and when, depends on when collections happen: with
-STAG_GC_DEBUG (a collection at every allocation) the counts are checked
-against bounds instead (without unloading, all 62 would be loaded at the end).
+How many are unloaded, and when, depends on when collections happen, so
+here, as with STAG_GC_DEBUG (a collection at every allocation), they are
+checked against bounds: without unloading, all 62 would be loaded at the end.
+runtime_codegen_free_counts.t checks the exact counts without STAG_GC_DEBUG.
 
   $ for log in poly_run_local.log poly_run_local_stag_rt.log; do
   >   grep -c 'compiling' $log
   >   unloaded=$(grep -c 'unloading' $log)
   >   max_loaded=$(sed -n 's/.*(\([0-9]*\) loaded)$/\1/p' $log | sort -n | tail -1)
-  >   if [ -z "$STAG_GC_DEBUG" ]; then
-  >     echo "$unloaded unloaded, at most $max_loaded loaded at once"
-  >   elif [ $unloaded -ge 31 ] && [ $max_loaded -le 31 ]; then
-  >     echo "43 unloaded, at most 21 loaded at once"
-  >   else
-  >     echo "$unloaded unloaded, at most $max_loaded loaded at once (bounds: >= 31, <= 31)"
-  >   fi
+  >   echo "most unloaded: $([ $unloaded -ge 31 ] && echo yes || echo no)"
+  >   echo "at most half loaded at once: $([ $max_loaded -le 31 ] && echo yes || echo no)"
   >   sed -n 's/.*(\([0-9]*\) items emitted).*/\1/p' $log | sort -n | tail -1
   > done
   62
-  43 unloaded, at most 21 loaded at once
+  most unloaded: yes
+  at most half loaded at once: yes
   4
   62
-  43 unloaded, at most 21 loaded at once
+  most unloaded: yes
+  at most half loaded at once: yes
   4
