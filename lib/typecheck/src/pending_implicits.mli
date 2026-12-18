@@ -26,6 +26,7 @@ val dequeue : t -> Item.t option
 val add_check : t -> (unit -> unit) -> unit
 
 val run_checks : t -> unit
+val is_pending : t -> bool
 
 (** Resume the caller once every check has run, immediately if already done. *)
 val after : t -> (unit -> unit) -> unit

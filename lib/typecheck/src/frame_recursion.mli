@@ -39,6 +39,15 @@ module Pending : sig
   val coroutine_id : t -> Coroutine_id.t
 end
 
+(** Expose only the abstract types needed by a call to an unfinished template.
+    This does not generalise the frame's variables. *)
+val expose_parameters
+  :  Fresh.t
+  -> Pending.t
+  -> rank:Type.Rank.t
+  -> implicit_params:Type.Implicit_sig.t list
+  -> unit
+
 (** Before a [let] of rank [rank] generalises: adds to the extensions of
     [pending] the variables they are to have that it generalises, and marks
     [Frames.mark_resumed_through_frame] those whose code has other variables it

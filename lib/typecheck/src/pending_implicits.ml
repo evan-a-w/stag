@@ -31,6 +31,7 @@ let rec target t =
 
 let add t item = Queue.enqueue (target t).items item
 let add_check t check = Queue.enqueue (target t).checks check
+let is_pending t = Option.is_some (target t).after
 
 let after t f =
   match (target t).after with

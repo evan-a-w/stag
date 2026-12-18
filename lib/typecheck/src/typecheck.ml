@@ -5613,6 +5613,16 @@ and instantiate_and_defer_implicit
           inst_ty
       in
       inst_ty, Some (pending_implicits, delayed)
+    | `Toplevel
+        ( { state = In_progress { body = Some _; pending_implicits; _ }; _ }
+        , _
+        , _
+        , _ )
+      when (not scope.in_generic_implicit_body)
+           && Pending_implicits.is_pending pending_implicits ->
+      (* The type is available but the template can still be waiting on an
+         ancestor. Its caller's subsequent obligations may use its frame. *)
+      inst_ty, Some (pending_implicits, Int.Table.create ())
     | _ -> inst_ty, None
   in
   let applications = Queue.create () in
@@ -5658,6 +5668,34 @@ and instantiate_and_defer_implicit
         | _ -> `Unchanged)
       ty
   in
+  (* Only an unfinished template can have an open extension shared between
+     calls. Its abstract types must be visible when a call substitutes them. *)
+  let expose_parameters ty implicit_params =
+    match callee with
+    | `Toplevel ({ state = In_progress _; _ }, _, _, _) ->
+      let literals = Coroutine_id.Hash_set.create () in
+      let (Ok () : (unit, Nothing.t) Result.t) =
+        Type.iter_frames_ty ty ~f:(fun frame ->
+          (match frame with
+           | Literal id -> Hash_set.add literals id
+           | Sealed _ -> ());
+          Ok ())
+      in
+      if not (Hash_set.is_empty literals)
+      then
+        Stack.iter scope.program.checking ~f:(fun scc ->
+          List.iter (Scc_frame.frame_checks scc) ~f:(fun pending ->
+            if Hash_set.mem
+                 literals
+                 (Frame_recursion.Pending.coroutine_id pending)
+            then
+              Frame_recursion.expose_parameters
+                t
+                pending
+                ~rank:Scc_frame.toplevel_rank
+                ~implicit_params))
+    | _ -> ()
+  in
   let rec peel ?on_rewritten_link ty acc =
     match Type.canonical_ty ty with
     | TImplicit { param; body } ->
@@ -5667,6 +5705,7 @@ and instantiate_and_defer_implicit
           , Option.value_or_thunk rhs ~default:(fun () ->
               Scope.fresh_ty t scope) ))
       in
+      expose_parameters body [ param ];
       let body = substitute ?on_rewritten_link body (param, targets) in
       peel ?on_rewritten_link body ((param, targets) :: acc)
     | _ ->
@@ -5740,6 +5779,16 @@ and instantiate_and_defer_implicit
             ~f:(fun (_, _, name, _, result) -> name.name, result)
       in
       let settle ~escaping_tys =
+        (* A delayed call can outlive its caller's Tarjan frame. Absorption
+           transfers all outstanding work to the active component member. *)
+        let scope =
+          match
+            Stack.find scope.program.checking ~f:(fun frame ->
+              Component.same frame.component scope.scc.component)
+          with
+          | None -> scope
+          | Some scc -> { scope with scc }
+        in
         let escaping_ids =
           lazy
             (Option.map escaping_tys ~f:(fun tys ->
@@ -6384,6 +6433,8 @@ and instantiate_and_defer_implicit
             scope.pending_implicits
             ~outer:pending_implicits;
           Pending_implicits.after owner (fun () ->
+            if not (Hashtbl.is_empty delayed)
+            then expose_parameters scheme (List.map params_and_targets ~f:fst);
             Hashtbl.iter delayed ~f:(fun (original, target) ->
               let ty =
                 List.fold params_and_targets ~init:original ~f:(fun ty param ->
