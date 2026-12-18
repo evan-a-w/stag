@@ -87,11 +87,17 @@ bytes) decides by what that backend actually spends:
   the largest suspension's; cells, polymorphic locals and implicit arguments'
   values by reference).
 
-JavaScript doesn't monomorphise, so a toplevel function whose code sizes a
-type of its type variables (itself, or through a function it calls at them)
-is emitted once per instance of its type variables. Its size is never a
-guess: where the type isn't known (a reference to such a function without its
-type), compiling to JavaScript fails.
+JavaScript doesn't monomorphise, so polymorphic code takes the sizes it reads
+at run time (`Stag_js.Layout_needs`). A binder, a toplevel or a generalised
+local `let` (function or value), takes as leading arguments the size of each
+type its code sizes that depends on a variable it generalises, itself or
+through what it refers to at such types. Every reference to it, called,
+partially applied or as a value, passes those sizes at its instance, so
+closures, coroutines and higher-order uses see the right ones. A generalised
+value taking sizes is evaluated once per instance, on first use. A size is
+never a guess: a type that depends on no binder's variables (as `'a` in
+`Stag.Layout.size_of (type 'a : Stag.Type.t['a])` in a function of type
+`unit -> int`) fails to compile, located at the type.
 
 ## Recursive types
 
