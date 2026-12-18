@@ -2603,6 +2603,9 @@ and coroutine_plan
     List.iter
       (Suspension_plan.exprs plan)
       ~f:(Scope.index_generic_lets (Env.scope env));
+    List.iter
+      (Suspension_plan.bindings plan)
+      ~f:(Scope.index_generic_binding (Env.scope env));
     Hashtbl.set t.coroutine_plans ~key:id ~data:((expr, plan) :: plans);
     plan
 
@@ -2876,7 +2879,11 @@ and run_blocks t (co : Value.coroutine) ~loc ~env ~block ~args =
             bind env ident value
           | Drop value ->
             let%map (_ : Value.t) = eval_in env value in
-            ())
+            ()
+          | Let_binding { ident; args; body; _ } ->
+            Eval_result.to_or_error
+              (bind_let t ~env ~level ~type_subst ~ident ~args ~body)
+            [@nontail])
     in
     match block.terminator with
     | Return value ->

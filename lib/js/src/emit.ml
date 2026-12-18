@@ -752,6 +752,8 @@ let reachability
          Treewalk.Env.iter env ~f:(fun ~ident:_ ~value -> scan_value value)
        | Coroutine co ->
          List.iter (Suspension_plan.exprs co.plan) ~f:scan_expr;
+         List.iter (Suspension_plan.bindings co.plan) ~f:(fun binding ->
+           scan_expr binding.body);
          Treewalk.Env.iter co.env ~f:(fun ~ident:_ ~value -> scan_value value);
          (match co.state with
           | Suspended { live; _ } ->
@@ -1914,29 +1916,8 @@ and emit_stmt env (ctx : Fn_ctx.t) ~(dest : Dest.t) (expr : Typed.Expr.t)
       let%map s_in = emit_stmt env inner_ctx ~dest in_ in
       bind_stmts @ s_in)
   | Let { ident; args = _ :: _ as args; body; in_; _ } ->
-    let js_id =
-      Mangle.Scope.fresh_ident ctx.scope (Typed.Ident.to_string ident)
-    in
+    let%bind js_id, fn_stmts = emit_local_function env ctx ~ident ~args ~body in
     let arity = List.length args in
-    let snap_stmts, body_ctx =
-      snapshot_mutable_scope ctx ~bound:(ident :: args) body
-    in
-    let body_ctx =
-      { body_ctx with
-        ident_map = Map.set body_ctx.ident_map ~key:ident ~data:js_id
-      ; known_local_fns =
-          Map.set body_ctx.known_local_fns ~key:ident ~data:(js_id, arity)
-      }
-    in
-    let%bind fn_stmt =
-      emit_named_function
-        env
-        body_ctx
-        ~name:js_id
-        ~self_binder:(Typed.Binder.Local ident)
-        ~args
-        ~body
-    in
     let in_ctx =
       { ctx with
         ident_map = Map.set ctx.ident_map ~key:ident ~data:js_id
@@ -1945,7 +1926,7 @@ and emit_stmt env (ctx : Fn_ctx.t) ~(dest : Dest.t) (expr : Typed.Expr.t)
       }
     in
     let%map s_in = emit_stmt env in_ctx ~dest in_ in
-    snap_stmts @ (fn_stmt :: s_in)
+    fn_stmts @ s_in
   | Let_mut { ident; body; in_; _ } ->
     let js_id =
       Mangle.Scope.fresh_ident ctx.scope (Typed.Ident.to_string ident)
@@ -2311,6 +2292,45 @@ and snapshot_mutable_scope
     ( List.rev snaps
     , { ctx with ident_map; mutable_scope_idents = Typed.Ident.Set.empty } ))
 
+(* [let ident args = body]: the JS name it is bound to, and the statements
+   binding it. *)
+and emit_local_function env ctx ~ident ~args ~body =
+  let js_id =
+    Mangle.Scope.fresh_ident ctx.scope (Typed.Ident.to_string ident)
+  in
+  let arity = List.length args in
+  let snap_stmts, body_ctx =
+    snapshot_mutable_scope ctx ~bound:(ident :: args) body
+  in
+  let body_ctx =
+    { body_ctx with
+      ident_map = Map.set body_ctx.ident_map ~key:ident ~data:js_id
+    ; known_local_fns =
+        Map.set body_ctx.known_local_fns ~key:ident ~data:(js_id, arity)
+    }
+  in
+  let%map fn_stmt =
+    emit_named_function
+      env
+      body_ctx
+      ~name:js_id
+      ~self_binder:(Typed.Binder.Local ident)
+      ~args
+      ~body
+  in
+  js_id, snap_stmts @ [ fn_stmt ]
+
+and emit_local_binding
+  env
+  ctx
+  ({ ident; args; body; _ } : Suspension_plan.Stmt.Binding.t)
+  =
+  match args with
+  | [] -> emit_expr env ctx body
+  | _ :: _ ->
+    let%map js_id, stmts = emit_local_function env ctx ~ident ~args ~body in
+    stmts, Expr.Ident js_id
+
 and emit_named_function
   env
   (outer_ctx : Fn_ctx.t)
@@ -2488,6 +2508,12 @@ and compile_coroutine_plan
             (mk_ctx ~cell_idents ~mutable_scope_idents ~ident_map)
             ~dest:Drop
             e)
+    ; emit_binding =
+        (fun ~cell_idents ~mutable_scope_idents ~ident_map binding ->
+          emit_local_binding
+            env
+            (mk_ctx ~cell_idents ~mutable_scope_idents ~ident_map)
+            binding)
     ; resolve_var_ref =
         (fun ~cell_idents ~ident_map vr ->
           resolve_var_ref

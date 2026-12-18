@@ -330,6 +330,7 @@ module Local_uses = struct
   let analyze
     ~(env : Binding.t Typed.Ident.Map.t)
     ?(sub_captures = [])
+    ?(bindings : Suspension_plan.Stmt.Binding.t list = [])
     ~params
     ~self
     (bodies : Typed.Expr.t list)
@@ -543,6 +544,17 @@ module Local_uses = struct
     List.iter
       bodies
       ~f:(scan ~bound:init_bound ~subst_ident:init_subst ~closure_depth:0);
+    List.iter bindings ~f:(fun { ident; args; body; _ } ->
+      let bound = Set.add init_bound ident in
+      match args with
+      | [] -> scan ~bound ~subst_ident:init_subst ~closure_depth:0 body
+      | _ :: _ ->
+        List.iter args ~f:(fun arg -> Hashtbl.set bind_depth ~key:arg ~data:1);
+        scan
+          ~bound:(List.fold args ~init:bound ~f:Set.add)
+          ~subst_ident:init_subst
+          ~closure_depth:1
+          body);
     if not (List.is_empty sub_captures)
     then collect_sub_leaves ~subst_ident:Typed.Ident.Map.empty sub_captures;
     { flags; captured_order = Queue.to_list captured_order; addressed_captures }
@@ -2197,7 +2209,8 @@ let plan_binders plan =
       ~f:(fun (block : Suspension_plan.Block.t) ->
         block.params
         @ List.filter_map block.stmts ~f:(function
-          | Let { ident; _ } | Let_mut { ident; _ } -> Some ident
+          | Let { ident; _ } | Let_mut { ident; _ } | Let_binding { ident; _ } ->
+            Some ident
           | Drop _ -> None)
         @ (match block.terminator with
            | Match { cases; _ } -> pattern_idents cases
@@ -5726,6 +5739,7 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
   let local_uses =
     Local_uses.analyze
       ~env:statics
+      ~bindings:(Suspension_plan.bindings plan)
       ~params:(plan_binders plan)
       ~self:None
       (Suspension_plan.exprs plan)
@@ -5993,28 +6007,22 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
         let%bind first = lower_expr t ctx env e ~tail:false in
         let%map second = stmts env rest ~value in
         Compiled.Expr.Seq { first; first_slot = alloc layout; second }
-      | Let { ident; value = bound } :: rest ->
-        let let_ : Typed.Expr.t =
-          match bound.desc with
-          | Let { ident = f; in_ = { desc = Var (Bound (Local g), _); _ }; _ }
-            when Typed.Ident.equal f ident && Typed.Ident.equal g ident -> bound
-          | _ ->
-            { bound with
-              desc =
-                Let
-                  { ident
-                  ; args = []
-                  ; annots = []
-                  ; result_annot = None
-                  ; mode = None
-                  ; generalized = false
-                  ; yielding = false
-                  ; body = bound
-                  ; in_ = bound
-                  }
-            }
-        in
-        lower_let ~held:true t ctx env let_ ~k:(fun env ->
+      | Let { ident; value = body } :: rest ->
+        lower_let
+          ~held:true
+          t
+          ctx
+          env
+          { Suspension_plan.Stmt.Binding.ident
+          ; args = []
+          ; generalized = false
+          ; body
+          ; loc = body.loc
+          ; made = body.made
+          }
+          ~k:(fun env -> stmts env rest ~value)
+      | Let_binding binding :: rest ->
+        lower_let ~held:true t ctx env binding ~k:(fun env ->
           stmts env rest ~value)
       | Let_mut { ident; value = body } :: rest ->
         let addressed () =
@@ -6257,15 +6265,21 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
 (* A [Let] binding: [k] lowers what is in its scope, given the bindings. *)
 (* With [held], of a coroutine's resume: a binding not polymorphic in its type
    is made once, as the frame may hold it, rather than at each use's modes. *)
-and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
+and lower_let
+  ?(held = false)
+  t
+  (ctx : Frame_ctx.t)
+  env
+  ({ ident; args; generalized; body; loc; made } : Suspension_plan.Stmt.Binding.t)
+  ~k
   =
-  match expr.desc with
-  | Let { ident; args = []; generalized; body; in_ = _; _ } ->
+  match args with
+  | [] ->
     let%bind info = Typed.Ident.info ident in
     let scheme = info.ty in
     let let_owner =
       if generalized
-      then extend_owner ctx ~ident ~loc:expr.loc ~owns:expr.made.owns
+      then extend_owner ctx ~ident ~loc:loc ~owns:made.owns
       else ctx.owner
     in
     let needs_specialization =
@@ -6331,13 +6345,13 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
         in
         let%map in_ = k env' in
         Compiled.Expr.Let { slot; body; in_ }))
-  | Let { ident; args = _ :: _ as args; generalized; body; in_ = _; _ } ->
+  | _ :: _ ->
     let params, body = merged_params args body in
     let%bind info = Typed.Ident.info ident in
     let scheme = info.ty in
     let let_owner =
       if generalized
-      then extend_owner ctx ~ident ~loc:expr.loc ~owns:expr.made.owns
+      then extend_owner ctx ~ident ~loc:loc ~owns:made.owns
       else ctx.owner
     in
     let needs_specialization =
@@ -6361,8 +6375,8 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
                { ident
                ; params
                ; body
-               ; partials = expr.made.partials
-               ; made = expr.made.made
+               ; partials = made.partials
+               ; made = made.made
                ; scheme
                ; owner = let_owner
                ; scope_id = ctx.scope_id
@@ -6384,7 +6398,7 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
       let has_captures = not (Array.is_empty captures) in
       let placement =
         if has_captures
-        then placement_of_made_in_ctx t ctx expr.made.made
+        then placement_of_made_in_ctx t ctx made.made
         else Compiled.Placement.Heap
       in
       let fn_ty =
@@ -6406,7 +6420,7 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
           ~name:(Typed.Ident.to_string ident)
           ~params
           ~body
-          ~partials:expr.made.partials
+          ~partials:made.partials
           ~subst:ctx.subst
           ~owner:let_owner
           ~level:ctx.level
@@ -6497,7 +6511,6 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
           in
           let%map in_ = k env' in
           Compiled.Expr.Let { slot; body = closure; in_ })))
-  | _ -> Or_error.error_s [%message "Lower: not a let" ~loc:(expr.loc : Loc.t)]
 
 (* A [let mut], held in a cell placed as [cell] says if it has one: [k] lowers
    what is in its scope. *)
@@ -6578,8 +6591,13 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let%bind first = lower_expr t ctx env first ~tail:false in
     let%map second = lower_expr t ctx env second ~tail in
     Compiled.Expr.Seq { first; first_slot; second }
-  | Let { in_; _ } ->
-    lower_let t ctx env expr ~k:(fun env -> lower_expr t ctx env in_ ~tail)
+  | Let { ident; args; generalized; body; in_; _ } ->
+    lower_let
+      t
+      ctx
+      env
+      { ident; args; generalized; body; loc = expr.loc; made = expr.made }
+      ~k:(fun env -> lower_expr t ctx env in_ ~tail)
   | Let_mut { ident; body; in_; _ } ->
     let needs_cell =
       if Local_uses.is_captured_in_closure ctx.local_uses ident

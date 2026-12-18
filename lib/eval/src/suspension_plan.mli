@@ -20,6 +20,21 @@ module Block_id : sig
 end
 
 module Stmt : sig
+  module Binding : sig
+    (** [let ident args = body], kept as a [let] binds it: a local function, or
+        a generalised value, each use of which instantiates it. [body] runs
+        where it is called (or instantiated), with [ident] and [args] bound. *)
+    type t =
+      { ident : Typed.Ident.t
+      ; args : Typed.Ident.t list
+      ; generalized : bool
+      ; body : Typed.Expr.t
+      ; loc : Loc.t
+      ; made : Typed.Expr.Made.t
+      }
+    [@@deriving sexp_of]
+  end
+
   type t =
     | Let of
         { ident : Typed.Ident.t
@@ -30,6 +45,7 @@ module Stmt : sig
         ; value : Typed.Expr.t
         } (** A cell of the frame, [value] its initial contents. *)
     | Drop of Typed.Expr.t (** Evaluated for its effects. *)
+    | Let_binding of Binding.t
   [@@deriving sexp_of]
 end
 
@@ -118,8 +134,12 @@ val start : t -> Block_id.t
 val block : t -> Block_id.t -> Block.t
 val blocks : t -> Block.t list
 
-(** Every expression of its blocks' statements and terminators. *)
+(** Every expression of its blocks' statements and terminators, evaluated where
+    the statement or terminator is (not [bindings]' bodies). *)
 val exprs : t -> Typed.Expr.t list
+
+(** Its blocks' [Let_binding]s. *)
+val bindings : t -> Stmt.Binding.t list
 
 (** What the literal captures from its context: its [instances], then what its
     body refers to, then its [reached]. *)

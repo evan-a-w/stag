@@ -676,7 +676,8 @@ and lift_value
                 ] ));
        let plan_mutated =
          List.fold
-           (Suspension_plan.exprs co.plan)
+           (Suspension_plan.exprs co.plan
+            @ List.map (Suspension_plan.bindings co.plan) ~f:(fun b -> b.body))
            ~init:Typed.Ident.Set.empty
            ~f:(fun acc e -> Set.union acc (collect_mutated_locals e))
        in

@@ -16,6 +16,12 @@ module Hooks = struct
         -> ident_map:Ident.t Typed.Ident.Map.t
         -> Typed.Expr.t
         -> Stmt.t list Or_error.t
+    ; emit_binding :
+        cell_idents:Typed.Ident.Set.t
+        -> mutable_scope_idents:Typed.Ident.Set.t
+        -> ident_map:Ident.t Typed.Ident.Map.t
+        -> Suspension_plan.Stmt.Binding.t
+        -> (Stmt.t list * Expr.t) Or_error.t
     ; resolve_var_ref :
         cell_idents:Typed.Ident.Set.t
         -> ident_map:Ident.t Typed.Ident.Map.t
@@ -37,7 +43,7 @@ let local_cell_idents (plan : Suspension_plan.t) : Typed.Ident.Set.t =
   List.iter (Suspension_plan.blocks plan) ~f:(fun block ->
     List.iter block.stmts ~f:(function
       | Let_mut { ident; _ } -> Hash_set.add let_muts ident
-      | Let _ | Drop _ -> ()));
+      | Let _ | Drop _ | Let_binding _ -> ()));
   let cells = Typed.Ident.Hash_set.create () in
   Hash_set.iter let_muts ~f:(fun id ->
     if Suspension_plan.is_shared_cell plan id then Hash_set.add cells id);
@@ -82,6 +88,18 @@ let local_cell_idents (plan : Suspension_plan.t) : Typed.Ident.Set.t =
     Typed.Expr.iter_children expr ~f:(fun _ sub -> walk sub)
   in
   List.iter (Suspension_plan.exprs plan) ~f:walk;
+  List.iter
+    (Suspension_plan.bindings plan)
+    ~f:(fun (binding : Suspension_plan.Stmt.Binding.t) ->
+      let rec walk_nested e =
+        Typed.Expr.iter_own_refs e ~f:(function
+          | Binder (Local id) -> mark_if_mut id
+          | Binder (Toplevel _) | Free _ -> ());
+        Typed.Expr.iter_children e ~f:(fun _ sub -> walk_nested sub)
+      in
+      match binding.args with
+      | [] -> walk binding.body
+      | _ :: _ -> walk_nested binding.body);
   Typed.Ident.Set.of_hash_set cells
 ;;
 
@@ -97,7 +115,8 @@ let collect_local_idents (plan : Suspension_plan.t) : Typed.Ident.t list =
   List.iter (Suspension_plan.blocks plan) ~f:(fun block ->
     List.iter block.params ~f:add;
     List.iter block.stmts ~f:(function
-      | Let { ident; _ } | Let_mut { ident; _ } -> add ident
+      | Let { ident; _ } | Let_mut { ident; _ } | Let_binding { ident; _ } ->
+        add ident
       | Drop _ -> ());
     (match block.terminator with
      | Match { cases; _ } ->
@@ -167,6 +186,13 @@ let compile_plan
       ~ident_map:(current_ident_map ())
       e
   in
+  let emit_binding binding =
+    hooks.emit_binding
+      ~cell_idents
+      ~mutable_scope_idents
+      ~ident_map:(current_ident_map ())
+      binding
+  in
   let emit_expr_drop e =
     hooks.emit_expr_drop
       ~cell_idents
@@ -185,6 +211,9 @@ let compile_plan
           else (
             let%map pre, v = emit_expr value in
             pre @ [ Stmt.Assign (Expr.Ident (bind_ident ident), v) ])
+        | Let_binding binding ->
+          let%map pre, v = emit_binding binding in
+          pre @ [ Stmt.Assign (Expr.Ident (bind_ident binding.ident), v) ]
         | Let_mut { ident; value } ->
           let%map pre, v = emit_expr value in
           let rhs =

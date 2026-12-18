@@ -27,7 +27,9 @@ let plans ?(binders = false) source =
              List.concat_map (Suspension_plan.blocks plan) ~f:(fun block ->
                block.params
                @ List.filter_map block.stmts ~f:(function
-                 | Let { ident; _ } | Let_mut { ident; _ } -> Some ident
+                 | Let { ident; _ }
+                 | Let_mut { ident; _ }
+                 | Let_binding { ident; _ } -> Some ident
                  | Drop _ -> None))
            in
            print_s

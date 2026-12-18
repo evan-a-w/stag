@@ -1339,15 +1339,10 @@ unsubstituted `#selfN.t[int]`.
 
 ### Gaps left by the review of `fix/incr-prereqs`
 
-- A coroutine's suspension plan keeps a function or a generalised value as a
-  `Let` of a self-referential `Let` (`[let f x = body in f]`) so that the
-  backends bind its instances, and binds a wildcard's value directly as it has
-  none. A plan statement for such a binding (its args and body), lowered by
-  each backend as it lowers a local function, would remove the special case.
-- `subtypes_specialisation` stops comparing any frame whose seal failed; only
-  the frame comparison should be muted, not the rest of the type.
-- Replaying a specialisation's implicit choices compares decisions exactly; it
-  should compare them modulo the parameters' self ids.
+- `Implicit_evidence.Decision.equal_modulo_self` renumbers self ids by first
+  occurrence, so decisions naming different parameters can compare equal.
+  Self-rooted paths in a decision should name the parameter they belong to
+  (its binder level and slot), so that plain equality is right.
 
 ## 4. Running generated code at run time
 

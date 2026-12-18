@@ -7,6 +7,18 @@ module Block_id = struct
 end
 
 module Stmt = struct
+  module Binding = struct
+    type t =
+      { ident : Typed.Ident.t
+      ; args : Typed.Ident.t list
+      ; generalized : bool
+      ; body : Typed.Expr.t
+      ; loc : Loc.t
+      ; made : Typed.Expr.Made.t
+      }
+    [@@deriving sexp_of]
+  end
+
   type t =
     | Let of
         { ident : Typed.Ident.t
@@ -17,15 +29,23 @@ module Stmt = struct
         ; value : Typed.Expr.t
         }
     | Drop of Typed.Expr.t
+    | Let_binding of Binding.t
   [@@deriving sexp_of]
 
   let binds = function
-    | Let { ident; _ } | Let_mut { ident; _ } -> Some ident
+    | Let { ident; _ } | Let_mut { ident; _ } | Let_binding { ident; _ } ->
+      Some ident
     | Drop _ -> None
   ;;
 
   let exprs = function
     | Let { value; _ } | Let_mut { value; _ } | Drop value -> [ value ]
+    | Let_binding _ -> []
+  ;;
+
+  let binding = function
+    | Let_binding binding -> Some binding
+    | Let _ | Let_mut _ | Drop _ -> None
   ;;
 end
 
@@ -115,6 +135,12 @@ let block_exprs (block : Block.t) =
 ;;
 
 let exprs t = Array.to_list t.blocks |> List.concat_map ~f:block_exprs
+
+let bindings t =
+  Array.to_list t.blocks
+  |> List.concat_map ~f:(fun (block : Block.t) ->
+    List.filter_map block.stmts ~f:Stmt.binding)
+;;
 let captures t = t.captures
 let suspensions t = t.suspensions
 
@@ -131,6 +157,60 @@ let suspension t ~resume =
 ;;
 
 (* The blocks as they are built: [current] is where what is evaluated next goes. *)
+let var (ident : Typed.Ident.t) ~loc : Typed.Expr.t =
+  match Typed.Ident.find_info ident with
+  | Some info ->
+    { desc = Var (Bound (Local ident), [])
+    ; ty = info.ty
+    ; loc
+    ; made = { Typed.Expr.Made.none with at = info.mode }
+    }
+  | None ->
+    raise_s
+      [%message
+        "Suspension_plan: a local without an info" (ident : Typed.Ident.t)]
+;;
+
+let definition_reaches ~ident ~args body =
+  Captures.run_time_free_locals
+    ~bound:(Typed.Ident.Set.of_list (ident :: args))
+    ~in_scope:(fun _ -> true)
+    body
+;;
+
+module Definition = struct
+  type t =
+    | Value of Typed.Expr.t
+    | Binding of Stmt.Binding.t
+
+  (* [binding] as an expression of its value, [let ident args = body in ident],
+     to make it anew where it is used. *)
+  let binding_value
+    ({ ident; args; generalized; body; loc; made } : Stmt.Binding.t)
+    : Typed.Expr.t
+    =
+    { desc =
+        Let
+          { ident
+          ; args
+          ; annots = []
+          ; result_annot = None
+          ; mode = None
+          ; generalized
+          ; yielding = false
+          ; body
+          ; in_ = var ident ~loc
+          }
+    ; ty =
+        (match Typed.Ident.find_info ident with
+         | Some info -> info.ty
+         | None -> Type.error)
+    ; loc
+    ; made = { made with at = None }
+    }
+  ;;
+end
+
 module Builder = struct
   module Open = struct
     type t =
@@ -148,8 +228,8 @@ module Builder = struct
     ; stamps : Stamp_counter.t
     ; level : int
     ; instances : Typed.Ident.Hash_set.t
-    ; definitions : Typed.Expr.t Typed.Ident.Table.t
-        (* The values of the immutable locals the coroutine binds. *)
+    ; definitions : Definition.t Typed.Ident.Table.t
+        (* What makes each immutable local the coroutine binds. *)
     ; outside : Typed.Ident.Set.t (* The locals it captures from outside. *)
     }
 
@@ -193,7 +273,10 @@ module Builder = struct
   let emit t (stmt : Stmt.t) =
     check_open t.current;
     (match stmt with
-     | Let { ident; value } -> Hashtbl.set t.definitions ~key:ident ~data:value
+     | Let { ident; value } ->
+       Hashtbl.set t.definitions ~key:ident ~data:(Value value)
+     | Let_binding binding ->
+       Hashtbl.set t.definitions ~key:binding.ident ~data:(Binding binding)
      | Let_mut _ | Drop _ -> ());
     t.current.stmts <- stmt :: t.current.stmts
   ;;
@@ -217,19 +300,6 @@ let expr ~loc ty desc =
   { Typed.Expr.desc; ty; loc; made = Typed.Expr.Made.none }
 ;;
 
-let var (ident : Typed.Ident.t) ~loc : Typed.Expr.t =
-  match Typed.Ident.find_info ident with
-  | Some info ->
-    { desc = Var (Bound (Local ident), [])
-    ; ty = info.ty
-    ; loc
-    ; made = { Typed.Expr.Made.none with at = info.mode }
-    }
-  | None ->
-    raise_s
-      [%message
-        "Suspension_plan: a local without an info" (ident : Typed.Ident.t)]
-;;
 
 let step_constructor name index : Typed.Constructor_ref.t =
   { type_name = Prelude_name.step; name; index; views = [] }
@@ -500,30 +570,20 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
            ~kind
            ~stable
            in_
-       | Let ({ ident; args; body; in_; _ } as let_) ->
-         let%bind value =
+       | Let { ident; args; body; in_; generalized; _ } ->
+         let%bind stmt =
            match args with
            | []
-             when ident.wildcard
-                  || not (let_.generalized && not (suspends ctx body)) ->
-             split b ctx ~kind:Value ~stable:false body
+             when ident.wildcard || not (generalized && not (suspends ctx body))
+             ->
+             let%map value = split b ctx ~kind:Value ~stable:false body in
+             Stmt.Let { ident; value }
            | _ ->
-             (* A function, [let rec f x = body in f], or a generalised value,
-                kept a [Let] for its instances (a wildcard has none, and is
-                never referred to). *)
-             let ty =
-               match Typed.Ident.find_info ident with
-               | Some info -> info.ty
-               | None -> Type.error
-             in
              Some
-               { e with
-                 desc = Let { let_ with in_ = var ident ~loc:e.loc }
-               ; ty
-               ; made = { e.made with at = None }
-               }
+               (Stmt.Let_binding
+                  { ident; args; generalized; body; loc = e.loc; made = e.made })
          in
-         Builder.emit b (Let { ident; value });
+         Builder.emit b stmt;
          split b ctx ~kind ~stable in_
        | Let_mut { ident; body; in_; _ } ->
          let%bind value = split b ctx ~kind:Value ~stable:false body in
@@ -774,14 +834,19 @@ and yield_from
               &&
               match Hashtbl.find b.definitions ident with
               | None -> false
-              | Some value ->
+              | Some definition ->
                 let seen = Set.add seen ident in
-                List.for_all
-                  (Captures.run_time_free_locals
-                     ~bound:Typed.Ident.Set.empty
-                     ~in_scope:(fun _ -> true)
-                     value)
-                  ~f:(of_outside ~seen))
+                let refers_to =
+                  match definition with
+                  | Value value ->
+                    Captures.run_time_free_locals
+                      ~bound:Typed.Ident.Set.empty
+                      ~in_scope:(fun _ -> true)
+                      value
+                  | Binding { ident; args; body; _ } ->
+                    definition_reaches ~ident ~args body
+                in
+                List.for_all refers_to ~f:(of_outside ~seen))
         in
         if of_outside ident ~seen:Typed.Ident.Set.empty
         then (
@@ -792,7 +857,12 @@ and yield_from
              share: made anew at each resume from what the frame holds if it can
              be, else held as any other value. *)
           match Hashtbl.find b.definitions ident with
-          | Some value ->
+          | Some definition ->
+            let value =
+              match definition with
+              | Value value -> value
+              | Binding binding -> Definition.binding_value binding
+            in
             let remade = remake resume ~ident ~value in
             if effect_free ctx remade then remade else resume
           | None -> resume)
@@ -935,13 +1005,6 @@ let is_polymorphic ident =
   | None -> false
 ;;
 
-let definition_reaches ~ident ~args body =
-  Captures.run_time_free_locals
-    ~bound:(Typed.Ident.Set.of_list (ident :: args))
-    ~in_scope:(fun _ -> true)
-    body
-;;
-
 (* [idents], and what the polymorphic locals among them reach, at any depth. *)
 let close_over_reaches idents ~reaches =
   let seen = Typed.Ident.Hash_set.create () in
@@ -989,7 +1052,12 @@ let block_reaches (blocks : Block.t array) =
                ~bound:Typed.Ident.Set.empty
                ~in_scope:(fun _ -> true)
                value)
-      | Let _ | Let_mut _ | Drop _ -> ()));
+      | Let_binding { ident; args; body; _ } when is_polymorphic ident ->
+        Hashtbl.set
+          reaches
+          ~key:ident
+          ~data:(definition_reaches ~ident ~args body)
+      | Let _ | Let_mut _ | Drop _ | Let_binding _ -> ()));
   Hashtbl.find reaches
 ;;
 
@@ -1087,14 +1155,14 @@ let shared_cells blocks =
       ~f:(fun acc (block : Block.t) ->
         List.fold block.stmts ~init:acc ~f:(fun acc -> function
           | Stmt.Let_mut { ident; _ } -> Set.add acc ident
-          | Let _ | Drop _ -> acc))
+          | Let _ | Drop _ | Let_binding _ -> acc))
   in
   let shared = Typed.Ident.Hash_set.create () in
+  let nested (e : Typed.Expr.t) =
+    Hash_set.iter (Typed.Expr.locals e) ~f:(fun ident ->
+      if Set.mem cells ident then Hash_set.add shared ident)
+  in
   let rec walk (e : Typed.Expr.t) =
-    let nested (e : Typed.Expr.t) =
-      Hash_set.iter (Typed.Expr.locals e) ~f:(fun ident ->
-        if Set.mem cells ident then Hash_set.add shared ident)
-    in
     match e.desc with
     | Fun _ | Coroutine _ | Quote _ -> nested e
     | Let { args = _ :: _; body; in_; _ } ->
@@ -1102,7 +1170,13 @@ let shared_cells blocks =
       walk in_
     | _ -> Typed.Expr.iter_children e ~f:(fun _ child -> walk child)
   in
-  Array.iter blocks ~f:(fun block -> List.iter (block_exprs block) ~f:walk);
+  Array.iter blocks ~f:(fun (block : Block.t) ->
+    List.iter (block_exprs block) ~f:walk;
+    List.iter block.stmts ~f:(fun stmt ->
+      Option.iter (Stmt.binding stmt) ~f:(fun binding ->
+        match binding.args with
+        | [] -> walk binding.body
+        | _ :: _ -> nested binding.body)));
   Typed.Ident.Set.of_hash_set shared
 ;;
 
@@ -1238,6 +1312,7 @@ let summary t =
     | Let { ident; _ } -> List [ Atom "let"; name ident ]
     | Let_mut { ident; _ } -> List [ Atom "let_mut"; name ident ]
     | Drop _ -> Atom "drop"
+    | Let_binding { ident; _ } -> List [ Atom "let_binding"; name ident ]
   in
   let blocks =
     Array.to_list t.blocks
