@@ -53,8 +53,8 @@ let%expect_test "the prelude's signature" =
     end
     module type Hash = sig
       type t
-      val equal : t @ local -> @(local) t @ local -> bool
-      val hash : t @ local -> int
+      val equal : t @ local read_only -> @(local writable) t @ local read_only -> bool
+      val hash : t @ local read_only -> int
     end
     module type Show = sig
       type t
@@ -62,6 +62,7 @@ let%expect_test "the prelude's signature" =
     end
     val equal : {E : Eq} -> E.t @ local read_only -> E.t @ local read_only -> bool
     val compare : {O : Ord} -> O.t @ local read_only -> O.t @ local read_only -> int
+    val hash : {H : Hash} -> H.t @ local read_only -> int
     val show : {S : Show} -> S.t @ local read_only -> string
     exception Division_by_zero
     exception Invalid_argument of string
