@@ -78,7 +78,6 @@ let () =
           ())
     |> Or_error.ok_exn
   in
-  Or_error.ok_exn (Core_ir.Verify.check_freestanding program);
   Or_error.ok_exn
     (Llvm.Compile.compile_to_object
        ~opt_level:Llvm.Opt_level.O2

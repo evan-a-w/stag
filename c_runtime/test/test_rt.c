@@ -32,6 +32,13 @@ static void check_invariants_ok(const char *where) {
  * 1. Header Encoding & Decoding
  * ========================================================================= */
 
+/* Collections only when asked for: for tests of what a collection does at a
+ * given point, whatever the default (collecting at every allocation with
+ * STAG_GC_DEBUG). */
+static void manual_gc(stag_rt_t *rt) {
+  stag_rt_set_gc_config(rt, 100U, SIZE_MAX);
+}
+
 static void test_headers(void) {
   /* Ptr_only */
   uint64_t hp = stag_header_ptr_only(10ULL, STAG_COLOR_UNMARKED);
@@ -274,6 +281,7 @@ static void *g_test_global_roots[2] = {NULL, NULL};
 
 static void test_gc_and_invariants(void) {
   stag_rt_init(0, NULL);
+  manual_gc(stag_rt_default());
   g_test_global_roots[0] = NULL;
   g_test_global_roots[1] = NULL;
   stag_register_global_roots(g_test_global_roots, 2U);
@@ -1305,8 +1313,11 @@ static void test_extra_roots(void) {
   void *box = stag_rt_gc_alloc(rt, stag_header_inline_bitmap(4U, UINT64_C(0xC), STAG_COLOR_UNMARKED));
   ((uint64_t *)box)[0] = 0x1234ULL;
   ((void **)box)[3] = leaf;
+  tbl.slots[0] = box;
 
   void *direct = stag_rt_string_alloc(rt, "direct-extra", 12U);
+  tbl.slots[1] = direct;
+  tbl.count = 2U;
   void *garbage = stag_rt_string_alloc(rt, "unreachable", 11U);
 
   /* Root box ONLY via an interior pointer (+24) in extra roots, plus direct & niche. */
@@ -2997,16 +3008,7 @@ static void build_capture_var_tmpl(qbuf_t *buf, const char *name) {
   qbuf_u32(buf, 0U);
 }
 
-static void test_capture_root_pool_and_exn_abi(void) {
-  /* Verify stag_exn_frame_t unified 512-byte layout. */
-  CHECK(sizeof(stag_exn_frame_t) == 512U);
-  CHECK(offsetof(stag_exn_frame_t, env) == 0U);
-  CHECK(offsetof(stag_exn_frame_t, shadow_depth) == 472U);
-  CHECK(offsetof(stag_exn_frame_t, region_mark) == 480U);
-  CHECK(offsetof(stag_exn_frame_t, region_depth) == 488U);
-  CHECK(offsetof(stag_exn_frame_t, region_pos) == 496U);
-  CHECK(offsetof(stag_exn_frame_t, prev) == 504U);
-
+static void test_capture_root_pool(void) {
   qbuf_t tmpl;
   build_capture_var_tmpl(&tmpl, "x");
 
@@ -3461,6 +3463,26 @@ int main(int argc, char **argv) {
   if (argc >= 3 && strcmp(argv[1], "--mode") == 0) {
     const char *mode = argv[2];
 
+    /* A frame with a corrupt descriptor (as compiled code could push, as it
+     * doesn't check them) is caught when the GC scans it. */
+    if (strcmp(mode, "bad-compiled-frame") == 0) {
+      stag_rt_init(0, NULL);
+      void *data = stag_shadow_push_frame(
+          stag_header_ptr_only(1U, STAG_COLOR_UNMARKED));
+      struct stag_shadow_frame *frame =
+          (struct stag_shadow_frame *)(void *)((char *)data -
+                                               STAG_SHADOW_FRAME_HEADER_BYTES);
+      frame->desc = UINT64_C(0xFC); /* kind 63 */
+      stag_gc_collect();
+      return 0;
+    }
+    /* Compiled code's allocation entry point checks headers only in a
+     * -DSTAG_RT_DEBUG runtime. */
+    if (strcmp(mode, "bad-compiled-alloc") == 0) {
+      stag_rt_init(0, NULL);
+      (void)stag_gc_alloc(UINT64_C(0xFC));
+      return 0;
+    }
     if (strcmp(mode, "argv") == 0) {
       /* Shift past --mode argv so argv[1..] are the user's test args. */
       stag_rt_init(argc - 2, argv + 2);
@@ -3592,11 +3614,14 @@ int main(int argc, char **argv) {
     }
 
     if (strcmp(mode, "uncaught-nonstring") == 0) {
+      void **roots = stag_shadow_push(1U);
       void *exn = stag_gc_alloc(stag_header_inline_bitmap(2U, UINT64_C(0x2), STAG_COLOR_UNMARKED));
+      roots[0] = exn;
       int64_t id = STAG_EXN_FAILURE;
       memcpy(exn, &id, sizeof(id));
       void *non_str = stag_gc_alloc(stag_header_ptr_only(2ULL, STAG_COLOR_UNMARKED));
       ((void **)exn)[1] = non_str;
+      stag_shadow_pop(1U);
       stag_raise(exn);
     }
 
@@ -3773,7 +3798,7 @@ int main(int argc, char **argv) {
   test_quote_build_and_erase();
   test_quote_gc_stress_and_finalizers();
   test_quote_viewpoint_erase();
-  test_capture_root_pool_and_exn_abi();
+  test_capture_root_pool();
   test_mixed_layout_gc();
   printf("all c_runtime tests passed\n");
   return 0;

@@ -166,6 +166,10 @@ module Op : sig
 
   val iter_uses : t -> f:(Vreg.t -> unit) -> unit
 
+  (** Whether the GC can run during it (itself, or code it calls): the GC
+      pointers live across it must be in the shadow frame. *)
+  val can_collect : t -> bool
+
   (** The program items it names (runtime functions aren't items). *)
   val iter_names : t -> f:(Name.t -> unit) -> unit
 end

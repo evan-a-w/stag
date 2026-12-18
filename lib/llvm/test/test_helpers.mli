@@ -60,3 +60,6 @@ val diff_source
   -> ?js:bool
   -> string
   -> unit
+
+(** The function definitions of LLVM IR text, by symbol. *)
+val ir_definitions : string -> string String.Map.t

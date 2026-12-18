@@ -390,3 +390,34 @@ let diff_source
                 (res : Run_result.t)]));
   print_string tw_out
 ;;
+
+let ir_definitions ir =
+  let defs = ref String.Map.empty in
+  let current = ref None in
+  List.iter (String.split_lines ir) ~f:(fun line ->
+    (match !current with
+     | None ->
+       if String.is_prefix line ~prefix:"define "
+       then (
+         let symbol =
+           String.lsplit2_exn line ~on:'@'
+           |> snd
+           |> String.lsplit2_exn ~on:'('
+           |> fst
+         in
+         current := Some (symbol, Queue.create ()))
+     | Some _ -> ());
+    match !current with
+    | None -> ()
+    | Some (symbol, lines) ->
+      Queue.enqueue lines line;
+      if String.equal line "}"
+      then (
+        defs
+        := Map.add_exn
+             !defs
+             ~key:symbol
+             ~data:(String.concat ~sep:"\n" (Queue.to_list lines));
+        current := None));
+  !defs
+;;

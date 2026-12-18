@@ -289,47 +289,9 @@ typedef void (*stag_root_visit_fn)(void *userdata,
 #define STAG_EXN_FAILURE          ((int64_t)2)
 #define STAG_EXN_SYS_ERROR        ((int64_t)3)
 
-/* Exception frame ABI shared with stag_runtime/exn.stag and lib/llvm/src/emit.ml:
- * 512 bytes total, with jmp_buf at offset 0 and metadata at offsets 472..512. */
-#define STAG_EXN_FRAME_BYTES            ((size_t)512U)
-#define STAG_EXN_FRAME_OFF_SHADOW_DEPTH ((size_t)472U)
-#define STAG_EXN_FRAME_OFF_REGION_MARK  ((size_t)480U)
-#define STAG_EXN_FRAME_OFF_REGION_DEPTH ((size_t)488U)
-#define STAG_EXN_FRAME_OFF_REGION_POS   ((size_t)496U)
-#define STAG_EXN_FRAME_OFF_PREV         ((size_t)504U)
-
-typedef struct stag_exn_frame {
-  jmp_buf env;
-  uint8_t env_pad[STAG_EXN_FRAME_OFF_SHADOW_DEPTH - sizeof(jmp_buf)];
-  size_t shadow_depth;
-  stag_region_mark_t region_mark;
-  size_t region_depth;
-  uint64_t region_pos;
-  struct stag_exn_frame *prev;
-} stag_exn_frame_t;
-
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(jmp_buf) < STAG_EXN_FRAME_OFF_SHADOW_DEPTH,
-               "jmp_buf must fit before Stag exn frame metadata at offset 472");
-_Static_assert(sizeof(stag_exn_frame_t) == STAG_EXN_FRAME_BYTES,
-               "stag_exn_frame_t must be 512 bytes");
-_Static_assert(offsetof(stag_exn_frame_t, env) == 0U,
-               "stag_exn_frame_t.env at offset 0");
-_Static_assert(offsetof(stag_exn_frame_t, shadow_depth) ==
-                   STAG_EXN_FRAME_OFF_SHADOW_DEPTH,
-               "stag_exn_frame_t.shadow_depth at offset 472");
-_Static_assert(offsetof(stag_exn_frame_t, region_mark) ==
-                   STAG_EXN_FRAME_OFF_REGION_MARK,
-               "stag_exn_frame_t.region_mark at offset 480");
-_Static_assert(offsetof(stag_exn_frame_t, region_depth) ==
-                   STAG_EXN_FRAME_OFF_REGION_DEPTH,
-               "stag_exn_frame_t.region_depth at offset 488");
-_Static_assert(offsetof(stag_exn_frame_t, region_pos) ==
-                   STAG_EXN_FRAME_OFF_REGION_POS,
-               "stag_exn_frame_t.region_pos at offset 496");
-_Static_assert(offsetof(stag_exn_frame_t, prev) == STAG_EXN_FRAME_OFF_PREV,
-               "stag_exn_frame_t.prev at offset 504");
-#endif
+/* An exception handler's frame (struct stag_exn_frame in stag_abi.h): a
+ * jmp_buf, then what to restore when it catches. */
+typedef struct stag_exn_frame stag_exn_frame_t;
 
 /* =========================================================================
  * Explicit-Instance Runtime API
@@ -420,6 +382,10 @@ void *stag_rt_shadow_push_frame(stag_rt_t *rt, uint64_t frame_desc);
 void **stag_rt_shadow_push(stag_rt_t *rt, size_t n_slots);
 void stag_rt_shadow_pop(stag_rt_t *rt, size_t n_slots);
 void stag_rt_shadow_pop_frame(stag_rt_t *rt);
+bool stag_rt_shadow_is_empty(const stag_rt_t *rt);
+/* The innermost frame (NULL if none), to unwind to with exceptions. */
+void *stag_rt_shadow_top_frame(const stag_rt_t *rt);
+/* These walk the frames: for tests and debugging. */
 size_t stag_rt_shadow_depth(const stag_rt_t *rt);
 size_t stag_rt_shadow_slot_count(const stag_rt_t *rt);
 size_t stag_rt_shadow_top_slots(const stag_rt_t *rt);
@@ -543,6 +509,13 @@ void stag_shadow_pop_frame(void);
 void **stag_shadow_push(size_t n_slots);
 void stag_shadow_pop(size_t n_slots);
 size_t stag_shadow_depth(void);
+/* The shadow stack compiled code pushes frames on, inline (see
+ * docs/perf-calls.md). The slow paths move to the next chunk with [bytes]
+ * allocated at its start, and back to the previous chunk when its first frame
+ * is popped. */
+extern struct stag_shadow_stack_abi *stag_shadow_current;
+void *stag_shadow_enter_chunk(uint64_t bytes);
+void stag_shadow_leave_chunk(void);
 void stag_register_global_roots_desc(void *base, uint64_t desc);
 void stag_unregister_global_roots_desc(void *base);
 void stag_register_global_roots(void **ptrs, size_t count);

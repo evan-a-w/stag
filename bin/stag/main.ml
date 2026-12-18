@@ -679,14 +679,9 @@ let compile_command =
              write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
              exit_flushing 1
          in
-         if freestanding
+         (* Emitting checks freestanding programs itself. *)
+         if not freestanding
          then (
-           match Core_ir.Verify.check_freestanding program with
-           | Ok () -> ()
-           | Error err ->
-             write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
-             exit_flushing 1)
-         else (
            match Core_ir.Verify.check_program program with
            | Ok () -> ()
            | Error err ->

@@ -1,0 +1,31 @@
+let sink = Ptr.make (Ptr.make 0)
+let garbage (n : int) =
+  match n with
+  | 0 -> ()
+  | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
+let build (n : int) =
+  match n with
+  | 0 -> .< 0 >.
+  | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+let kept =
+  Stag.Code.run
+    .< let x = 40 in
+       let id y = Int.add x y in
+       .< id 2 >. >.
+let churn_poly (i : int) (n : int) (acc : int) =
+  match n with
+  | 0 -> acc
+  | _ ->
+    let q =
+      Stag.Code.run
+        .< let _ = .~(build i) in
+           let id y = y in
+           .< id 1 >. >.
+    in
+    let r = Stag.Code.run q in
+    garbage 20000;
+    churn_poly (Int.add i 1) (Int.sub n 1) (Int.add acc r)
+let main =
+  let sum = churn_poly 1 30 0 in
+  print_int sum; print_string " ";
+  print_int (Stag.Code.run kept); print_endline ""

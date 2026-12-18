@@ -12,22 +12,6 @@
 #include <string.h>
 #include <sys/stat.h>
 
-_Static_assert(sizeof(jmp_buf) < STAG_EXN_FRAME_OFF_SHADOW_DEPTH,
-               "jmp_buf must fit before Stag exn frame metadata at offset 472");
-_Static_assert(sizeof(stag_exn_frame_t) == STAG_EXN_FRAME_BYTES,
-               "stag_exn_frame_t must be 512 bytes");
-_Static_assert(offsetof(stag_exn_frame_t, env) == 0U &&
-                   offsetof(stag_exn_frame_t, shadow_depth) ==
-                       STAG_EXN_FRAME_OFF_SHADOW_DEPTH &&
-                   offsetof(stag_exn_frame_t, region_mark) ==
-                       STAG_EXN_FRAME_OFF_REGION_MARK &&
-                   offsetof(stag_exn_frame_t, region_depth) ==
-                       STAG_EXN_FRAME_OFF_REGION_DEPTH &&
-                   offsetof(stag_exn_frame_t, region_pos) ==
-                       STAG_EXN_FRAME_OFF_REGION_POS &&
-                   offsetof(stag_exn_frame_t, prev) ==
-                       STAG_EXN_FRAME_OFF_PREV,
-               "stag_exn_frame_t field offsets must match stag_runtime/exn.stag");
 _Static_assert(sizeof(stag_gc_stats_t) == 48,
                "stag_gc_stats_t layout must match Gc.fill_stats");
 _Static_assert(offsetof(stag_gc_stats_t, collections) == 0 &&
@@ -39,6 +23,17 @@ _Static_assert(offsetof(stag_gc_stats_t, collections) == 0 &&
                "stag_gc_stats_t field offsets must match Gc.fill_stats");
 
 extern void stag_gc_fill_stats(stag_gc_stats_t *out);
+
+/* The shadow stack state compiled code pushes on (see stack.stag). Before
+   initialisation, top = limit = NULL sends a push to the slow path, which
+   fails. */
+static struct stag_shadow_stack_abi stag_os_shadow_stack_state;
+
+struct stag_shadow_stack_abi *stag_shadow_current = &stag_os_shadow_stack_state;
+
+void *stag_os_shadow_stack(void) {
+  return &stag_os_shadow_stack_state;
+}
 
 void *stag_os_stdin(void) {
   return (void *)stdin;

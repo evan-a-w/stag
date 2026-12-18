@@ -17,8 +17,6 @@ module Gc_config : sig
     ; min_words : int
     }
   [@@deriving sexp_of]
-
-  val default : t
 end
 
 module Gc_stats : sig
@@ -58,6 +56,9 @@ end
 
 type t
 
+(** Without [gc_config], the runtime's default: collecting at every allocation
+    when the environment variable [STAG_GC_DEBUG] is set (see
+    docs/perf-calls.md). *)
 val create : ?gc_config:Gc_config.t -> unit -> t
 
 (** Frees the C runtime and clears the OCaml handle table. Idempotent. *)
@@ -169,6 +170,10 @@ val shadow_push_frame : t -> desc:Header.t -> Memory.Addr.t [@@zero_alloc]
 val shadow_push : t -> slots:int -> Memory.Addr.t [@@zero_alloc]
 val shadow_pop : t -> slots:int -> unit [@@zero_alloc]
 val shadow_pop_frame : t -> unit [@@zero_alloc]
+
+(** The functions below walk the frames, in time linear in the stack's depth:
+    they are for tests and debugging. *)
+
 val shadow_depth : t -> int [@@zero_alloc]
 val shadow_slot_count : t -> int [@@zero_alloc]
 val shadow_get : t -> int -> Memory.Addr.t [@@zero_alloc]

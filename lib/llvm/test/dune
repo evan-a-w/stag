@@ -8,7 +8,8 @@
    (glob_files ../../../stdlib/core/*.stag)
    (glob_files ../../../bench/programs/*.stag)
    (glob_files ../../../c_runtime/stag_*.h)
-   ../../jit/runner/stag_jit_runner.so))
+   ../../jit/runner/stag_jit_runner.so
+   (env_var STAG_GC_DEBUG)))
  (libraries
   core
   stag_common_test_support
@@ -36,7 +37,7 @@
 
 (cram
  (applies_to compile)
- (deps %{bin:stag}))
+ (deps %{bin:stag} (env_var STAG_GC_DEBUG)))
 
 (cram
  (applies_to
@@ -44,5 +45,19 @@
   runtime_codegen_1
   runtime_codegen_2
   runtime_codegen_free
-  runtime_codegen_free_1)
- (deps %{bin:stag} ../../jit/runner/stag_jit_runner.so))
+  runtime_codegen_free_1
+  runtime_codegen_free_counts)
+ (deps
+  %{bin:stag}
+  ../../jit/runner/stag_jit_runner.so
+  (env_var STAG_GC_DEBUG)))
+
+(cram
+ (applies_to runtime_codegen_free_1 runtime_codegen_free_counts)
+ (deps poly_run_local.stag))
+
+; Its counts depend on when collections happen.
+(cram
+ (applies_to runtime_codegen_free_counts)
+ (enabled_if
+  (= %{env:STAG_GC_DEBUG=} "")))

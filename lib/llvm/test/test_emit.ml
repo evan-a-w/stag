@@ -736,17 +736,12 @@ let lower_freestanding source =
   Exn.protect
     ~finally:(fun () -> Runtime_eval.destroy rt)
     ~f:(fun () ->
-      let open Or_error.Let_syntax in
-      let%bind prog =
-        Core_ir.Lower.of_lower
-          (Runtime_eval.lower rt)
-          ~state:(Runtime_eval.runtime_state rt)
-          ~freestanding:true
-          ~toplevels:(Driver.eval_order driver)
-          ()
-      in
-      let%map () = Core_ir.Verify.check_freestanding prog in
-      prog)
+      Core_ir.Lower.of_lower
+        (Runtime_eval.lower rt)
+        ~state:(Runtime_eval.runtime_state rt)
+        ~freestanding:true
+        ~toplevels:(Driver.eval_order driver)
+        ())
 ;;
 
 let%expect_test "freestanding module with [@@export], Unsafe.Raw_ptr, and \
@@ -1140,9 +1135,12 @@ let _ =
     |}]
 ;;
 
-let%expect_test "negative: freestanding rejections" =
+let%expect_test "negative: freestanding rejections (by lowering, or emitting)" =
   let check_fs_err label source =
-    match lower_freestanding source with
+    match
+      Or_error.bind (lower_freestanding source) ~f:(fun prog ->
+        Llvm.Compile.emit_llvm_ir ~freestanding:true prog)
+    with
     | Ok _ -> printf "%s: UNEXPECTED OK\n" label
     | Error err ->
       let first_line =
@@ -1248,5 +1246,164 @@ let _ =
     (res
      ((exit_code 0) (stdout "12507500 heap_delta=0 stack_delta_gt0=1 inv_ok=1\n")
       (stderr "")))
+    |}]
+;;
+
+let%expect_test "shadow frames: pushed inline, only pointer words zeroed; none \
+                 where the GC can't run"
+  =
+  let open Core_ir in
+  let module Bitmap = Stag_runtime.Bitmap in
+  let make_fn ~id ~name ~collects =
+    let b = Builder.create ~id:(Fn_id.of_int id) ~name ~ret:None in
+    let off =
+      Builder.alloc_frame_region
+        b
+        ~bytes:48
+        ~ptr_bitmap:
+          (Bitmap.union
+             (Bitmap.of_word_range
+                ~first_word:1
+                ~last_word:2
+                ~exclude:Bitmap.empty)
+             (Bitmap.single 4))
+    in
+    let entry, _ = Builder.new_block b () in
+    Builder.switch_to b entry;
+    let v =
+      if collects
+      then (
+        let header = Builder.const_i64 b 0x100L in
+        Builder.emit_val b (Ptr Gc) (Gc_alloc { header }))
+      else Builder.null_ptr b Gc
+    in
+    Builder.store_frame_ptr b (off + 8) v;
+    (* A frame without roots still clears its pointers into exited regions. *)
+    if not collects then Builder.emit_void b Clear_all_dead_region_ptrs;
+    Builder.terminate b (Return None);
+    Builder.finalize b ~entry
+  in
+  let collects = make_fn ~id:0 ~name:"collects" ~collects:true in
+  let leaf = make_fn ~id:1 ~name:"leaf" ~collects:false in
+  let program =
+    Program.of_arrays
+      ~statics:[||]
+      ~globals:[||]
+      ~exn_names:[||]
+      ~externs:[||]
+      ~functions:[| collects; leaf |]
+      ~init_fns:[]
+      ~entry_fn:(Some collects.id)
+  in
+  print_s [%sexp (collects.frame : Fn.Frame_desc.t option)];
+  let ir =
+    Llvm.Compile.emit_llvm_ir ~gc_debug:false program |> Or_error.ok_exn
+  in
+  let print_fn fn =
+    print_endline (Map.find_exn (ir_definitions ir) (Llvm.Emit.fn_symbol fn))
+  in
+  print_fn collects;
+  print_fn leaf;
+  print_endline "With Gc_debug, the other words are filled with junk:";
+  let ir =
+    Llvm.Compile.emit_llvm_ir ~gc_debug:true program |> Or_error.ok_exn
+  in
+  print_endline (Map.find_exn (ir_definitions ir) (Llvm.Emit.fn_symbol leaf));
+  [%expect
+    {|
+    (((bytes 48) (ptr_bitmap (1 2 4))))
+    define internal tailcc void @stag_fn_0_collects() {
+    prologue_0:
+      %ss_0 = load ptr, ptr @stag_shadow_current
+      %ss_top_p_1 = getelementptr i8, ptr %ss_0, i64 0
+      %ss_top_2 = load ptr, ptr %ss_top_p_1
+      %ss_limit_p_3 = getelementptr i8, ptr %ss_0, i64 8
+      %ss_limit_4 = load ptr, ptr %ss_limit_p_3
+      %top_i_5 = ptrtoint ptr %ss_top_2 to i64
+      %limit_i_6 = ptrtoint ptr %ss_limit_4 to i64
+      %ss_avail_7 = sub i64 %limit_i_6, %top_i_5
+      %ss_fits_8 = icmp uge i64 %ss_avail_7, 64
+      br i1 %ss_fits_8, label %push_fast_1, label %push_slow_2
+    push_fast_1:
+      %ss_new_top_9 = getelementptr i8, ptr %ss_top_2, i64 64
+      store ptr %ss_new_top_9, ptr %ss_top_p_1
+      br label %pushed_3
+    push_slow_2:
+      %chunk_frame_10 = call ptr @stag_shadow_enter_chunk(i64 64)
+      br label %pushed_3
+    pushed_3:
+      %frame_11 = phi ptr [ %ss_top_2, %push_fast_1 ], [ %chunk_frame_10, %push_slow_2 ]
+      %ss_frame_p_12 = getelementptr i8, ptr %ss_0, i64 16
+      %prev_13 = load ptr, ptr %ss_frame_p_12
+      %prev_p_14 = getelementptr i8, ptr %frame_11, i64 0
+      store ptr %prev_13, ptr %prev_p_14
+      %desc_p_15 = getelementptr i8, ptr %frame_11, i64 8
+      store i64 362000, ptr %desc_p_15
+      store ptr %frame_11, ptr %ss_frame_p_12
+      %frame_base_16 = getelementptr i8, ptr %frame_11, i64 16
+      %words_17 = getelementptr i8, ptr %frame_base_16, i64 8
+      call void @llvm.memset.p0.i64(ptr %words_17, i8 0, i64 16, i1 false)
+      %words_18 = getelementptr i8, ptr %frame_base_16, i64 32
+      call void @llvm.memset.p0.i64(ptr %words_18, i8 0, i64 8, i1 false)
+      br label %bb0_4
+    bb0_4:
+      %gca_19 = call ptr @stag_gc_alloc(i64 256)
+      %v1_20 = addrspacecast ptr %gca_19 to ptr addrspace(1)
+      %sp_21 = getelementptr i8, ptr %frame_base_16, i64 8
+      store ptr addrspace(1) %v1_20, ptr %sp_21
+      %ss_22 = load ptr, ptr @stag_shadow_current
+      %prev_p_23 = getelementptr i8, ptr %frame_11, i64 0
+      %prev_24 = load ptr, ptr %prev_p_23
+      %ss_frame_p_25 = getelementptr i8, ptr %ss_22, i64 16
+      store ptr %prev_24, ptr %ss_frame_p_25
+      %ss_chunk_start_p_26 = getelementptr i8, ptr %ss_22, i64 24
+      %ss_chunk_start_27 = load ptr, ptr %ss_chunk_start_p_26
+      %first_in_chunk_28 = icmp eq ptr %frame_11, %ss_chunk_start_27
+      br i1 %first_in_chunk_28, label %pop_slow_6, label %pop_fast_5
+    pop_fast_5:
+      %ss_top_p_29 = getelementptr i8, ptr %ss_22, i64 0
+      store ptr %frame_11, ptr %ss_top_p_29
+      br label %popped_7
+    pop_slow_6:
+      call void @stag_shadow_leave_chunk()
+      br label %popped_7
+    popped_7:
+      ret void
+    }
+    define internal tailcc void @stag_fn_1_leaf() {
+    prologue_0:
+      %frame_base_0 = alloca [48 x i8], align 8
+      %words_1 = getelementptr i8, ptr %frame_base_0, i64 8
+      call void @llvm.memset.p0.i64(ptr %words_1, i8 0, i64 16, i1 false)
+      %words_2 = getelementptr i8, ptr %frame_base_0, i64 32
+      call void @llvm.memset.p0.i64(ptr %words_2, i8 0, i64 8, i1 false)
+      br label %bb0_1
+    bb0_1:
+      %sp_3 = getelementptr i8, ptr %frame_base_0, i64 8
+      store ptr addrspace(1) null, ptr %sp_3
+      call void @stag_clear_dead_region_ptrs_frame(ptr %frame_base_0, i64 362000)
+      ret void
+    }
+    With Gc_debug, the other words are filled with junk:
+    define internal tailcc void @stag_fn_1_leaf() {
+    prologue_0:
+      %frame_base_0 = alloca [48 x i8], align 8
+      %words_1 = getelementptr i8, ptr %frame_base_0, i64 0
+      call void @llvm.memset.p0.i64(ptr %words_1, i8 -91, i64 8, i1 false)
+      %words_2 = getelementptr i8, ptr %frame_base_0, i64 8
+      call void @llvm.memset.p0.i64(ptr %words_2, i8 0, i64 16, i1 false)
+      %words_3 = getelementptr i8, ptr %frame_base_0, i64 24
+      call void @llvm.memset.p0.i64(ptr %words_3, i8 -91, i64 8, i1 false)
+      %words_4 = getelementptr i8, ptr %frame_base_0, i64 32
+      call void @llvm.memset.p0.i64(ptr %words_4, i8 0, i64 8, i1 false)
+      %words_5 = getelementptr i8, ptr %frame_base_0, i64 40
+      call void @llvm.memset.p0.i64(ptr %words_5, i8 -91, i64 8, i1 false)
+      br label %bb0_1
+    bb0_1:
+      %sp_6 = getelementptr i8, ptr %frame_base_0, i64 8
+      store ptr addrspace(1) null, ptr %sp_6
+      call void @stag_clear_dead_region_ptrs_frame(ptr %frame_base_0, i64 362000)
+      ret void
+    }
     |}]
 ;;

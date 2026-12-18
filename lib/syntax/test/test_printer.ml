@@ -796,6 +796,7 @@ let%expect_test "the project's sources round trip and are formatted" =
     (../../../stdlib/core/union_find.stag (formatted true) (long_lines 0))
     (../../../stdlib/core/vec.stag (formatted true) (long_lines 0))
     (../../../stdlib/core/worklist.stag (formatted true) (long_lines 0))
+    (../../../bench/calls/calls.stag (formatted true) (long_lines 0))
     (../../../bench/programs/fib.stag (formatted true) (long_lines 0))
     (../../../bench/programs/loops.stag (formatted true) (long_lines 0))
     (../../../bench/programs/matching.stag (formatted true) (long_lines 0))

@@ -27,6 +27,8 @@ let stag_rt_init (argc : C.int) (argv : C.ptr) : unit =
    | true -> rt_shutdown_impl ()
    | false -> ());
   Header.ensure_empty_atoms ();
+  let _ = .~(Cstr.put_cstr_lit .< State.g_fatal_buf >. .< 0 >. Abi.gc_debug_env_var) in
+  State.g_debug <- Bool.not (Unsafe.Raw_ptr.is_null (Os.c_getenv State.g_fatal_buf));
   Heap.init ();
   Stack.init ();
   Gc.init ();
@@ -165,6 +167,12 @@ let stag_shadow_pop (n_slots : C.size_t) : unit = Stack.shadow_pop n_slots
 
 let stag_shadow_depth (_ : unit) : C.size_t = Stack.shadow_depth ()
 [@@export "stag_shadow_depth"]
+
+let stag_shadow_enter_chunk (bytes : C.uint64) : C.ptr = Stack.shadow_enter_chunk bytes
+[@@export "stag_shadow_enter_chunk"]
+
+let stag_shadow_leave_chunk (_ : unit) : unit = Stack.shadow_leave_chunk ()
+[@@export "stag_shadow_leave_chunk"]
 
 (* =========================================================================
  * Exceptions & Fatal Runtime Errors

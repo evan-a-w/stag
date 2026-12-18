@@ -1,3 +1,3 @@
 include Int_id.Make ()
 
-let bytes = 512
+let bytes = Stag_runtime.Abi.exn_frame_bytes

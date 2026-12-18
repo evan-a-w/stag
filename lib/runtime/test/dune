@@ -2,7 +2,9 @@
  (name test_runtime)
  (preprocess
   (pps ppx_jane))
- (inline_tests)
+ (inline_tests
+  (deps
+   (env_var STAG_GC_DEBUG)))
  (libraries
   core
   expect_test_helpers_core

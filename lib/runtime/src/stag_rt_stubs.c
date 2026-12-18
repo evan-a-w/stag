@@ -751,6 +751,14 @@ CAMLprim value stag_rt_ocaml_shadow_depth(value v_rt) {
   return Val_long((intnat)stag_rt_shadow_depth(w->rt));
 }
 
+CAMLprim value stag_rt_ocaml_shadow_is_empty(value v_rt) {
+  stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
+  if (w == NULL || w->rt == NULL) {
+    return Val_true;
+  }
+  return Val_bool(stag_rt_shadow_is_empty(w->rt));
+}
+
 CAMLprim value stag_rt_ocaml_shadow_slot_count(value v_rt) {
   stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
   if (w == NULL || w->rt == NULL) {

@@ -512,6 +512,10 @@ void *stag_heap_alloc_rt(stag_rt_t *rt, uint64_t header) {
   if (err != NULL) {
     stag_rt_fatal("stag_heap_alloc: %s", err);
   }
+  return stag_heap_alloc_trusted_rt(rt, header);
+}
+
+void *stag_heap_alloc_trusted_rt(stag_rt_t *rt, uint64_t header) {
   uint8_t kind = stag_header_kind(header);
   uint64_t words = stag_fixed_header_size_words(header);
   if (words == 0) {
@@ -634,6 +638,9 @@ stag_sweep_stats_t stag_heap_sweep_rt(stag_rt_t *rt) {
           }
           stats.freed_blocks++;
           stats.freed_words += words;
+          if (rt->debug.junk_freed) {
+            memset(block, (int)STAG_GC_DEBUG_JUNK_BYTE, (size_t)class_words * 8U);
+          }
           stag_header_store(block, stag_header_free(class_words));
         } else if (color == STAG_COLOR_MARKED) {
           kept++;
@@ -675,6 +682,9 @@ stag_sweep_stats_t stag_heap_sweep_rt(stag_rt_t *rt) {
         }
         stats.freed_blocks++;
         stats.freed_words += words;
+        if (rt->debug.junk_freed) {
+          memset(block, (int)STAG_GC_DEBUG_JUNK_BYTE, (size_t)words * 8U);
+        }
         *link = r->next;
         release_region_backing(heap, r);
         freed_any_region = true;
