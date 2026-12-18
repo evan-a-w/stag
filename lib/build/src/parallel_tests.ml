@@ -105,6 +105,7 @@ let compiled ~jobs program ~time_limit ~toplevel_output tests =
   else (
     let outcomes = Array.of_list_map shards ~f:(fun _ -> None) in
     Worker_pool.run
+      ~on_terminate:Runner_process.kill_all
       ~jobs
       (module Compiled_message)
       (List.mapi shards ~f:(fun index shard -> index, shard))

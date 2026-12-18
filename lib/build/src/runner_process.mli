@@ -5,10 +5,10 @@ open! Import
     see [c_runtime/stag_harness.c]. *)
 type t
 
-(** Runs [prog] (searched for in [PATH] if [use_path]) with [args], in a
-    process group of its own, with [env] added to the environment, its stdout
-    and stderr written to those files, and its stdin a pipe written by [write]
-    if [stdin_pipe], else empty. *)
+(** Runs [prog] (searched for in [PATH] if [use_path]) with [args], in a process
+    group of its own, with [env] added to the environment, its stdout and stderr
+    written to those files, and its stdin a pipe written by [write] if
+    [stdin_pipe], else empty. *)
 val spawn
   :  prog:string
   -> use_path:bool
@@ -31,6 +31,11 @@ val write : t -> string -> bool
 
 (** Kills its process group, unless it has been waited for. *)
 val kill : t -> unit
+
+(** Kills every runner spawned and not yet waited for, and their process groups.
+    Safe to call from a signal handler: [spawn] blocks [SIGTERM] until the
+    runner it starts is known here. *)
+val kill_all : unit -> unit
 
 (** Waits for it to exit, closing the pipes, unless it has been already. *)
 val wait : t -> Core_unix.Exit_or_signal.t

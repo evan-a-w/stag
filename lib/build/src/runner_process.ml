@@ -34,6 +34,20 @@ let install_fds child_fds =
   |> List.iter ~f:(fun (src, dst) -> Core_unix.dup2 ~src ~dst ())
 ;;
 
+(* The runners spawned and not yet waited for, by pid, which is also their
+   process group's. *)
+let live = Pid.Hash_set.create ()
+
+let kill_process_and_group pid =
+  List.iter
+    [ `Pid pid; `Group pid ]
+    ~f:(fun target ->
+      try Signal_unix.send_i Signal.kill target with
+      | Core_unix.Unix_error _ -> ())
+;;
+
+let kill_all () = Hash_set.iter live ~f:kill_process_and_group
+
 let spawn ~prog ~use_path ~args ~env ~stdin_pipe ~stdout ~stderr =
   let replies_r, replies_w = Core_unix.pipe ~close_on_exec:true () in
   let stdin_r, stdin_w =
@@ -52,12 +66,16 @@ let spawn ~prog ~use_path ~args ~env ~stdin_pipe ~stdout ~stderr =
     ; replies_w, Core_unix.File_descr.of_int host_fd
     ]
   in
+  (* Blocked until the runner is in [live], so that [kill_all] from a signal
+     handler can't miss it. *)
+  let blocked = Signal_unix.sigprocmask `Block [ Signal.term ] in
   let pid =
     match Core_unix.fork () with
     | `In_the_child ->
       (try
          let self = Core_unix.getpid () in
          Core_unix.setpgid ~of_:self ~to_:self;
+         ignore (Signal_unix.sigprocmask `Set blocked : Signal.t list);
          Signal.Expert.set Signal.pipe Default;
          install_fds child_fds;
          never_returns
@@ -75,6 +93,8 @@ let spawn ~prog ~use_path ~args ~env ~stdin_pipe ~stdout ~stderr =
       (* Also here, so that it is in its group before we may kill the group. *)
       (try Core_unix.setpgid ~of_:pid ~to_:pid with
        | Core_unix.Unix_error _ -> ());
+      Hash_set.add live pid;
+      ignore (Signal_unix.sigprocmask `Set blocked : Signal.t list);
       pid
   in
   List.iter child_fds ~f:(fun (fd, _) -> Core_unix.close fd);
@@ -167,6 +187,7 @@ let wait t =
     close_stdin t;
     Core_unix.close t.replies;
     let status = Core_unix.waitpid t.pid in
+    Hash_set.remove live t.pid;
     t.status <- Some status;
     status
 ;;

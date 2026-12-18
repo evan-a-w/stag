@@ -164,3 +164,93 @@ let%expect_test "children are killed if [on_message] raises" =
     ("the child is gone" true)
     |}]
 ;;
+
+(* Whether [pid] is gone within 10s: once killed, a process is only gone when
+   its parent, or init, waits for it. *)
+let gone pid =
+  let deadline = Time_ns.add (Time_ns.now ()) (Time_ns.Span.of_int_sec 10) in
+  let rec loop () =
+    if not (Signal_unix.can_send_to pid)
+    then true
+    else if Time_ns.( > ) (Time_ns.now ()) deadline
+    then false
+    else (
+      ignore (Core_unix.nanosleep 0.01 : float);
+      loop ())
+  in
+  loop ()
+;;
+
+let%expect_test "runners a child started are killed with it" =
+  let pids = ref [] in
+  let dir = Filename_unix.temp_dir "test_worker_pool" "" in
+  let result =
+    Result.try_with (fun () ->
+      Worker_pool.run
+        ~on_terminate:Stag_build.Runner_process.kill_all
+        ~jobs:2
+        (module String)
+        [ "a"; "b" ]
+        ~work:(fun task ~send ->
+          let runner =
+            Stag_build.Runner_process.spawn
+              ~prog:"sh"
+              ~use_path:true
+              ~args:[ "-c"; "sleep 600 & echo $$ $! >&3; wait" ]
+              ~env:[]
+              ~stdin_pipe:false
+              ~stdout:(dir ^/ task ^ ".out")
+              ~stderr:(dir ^/ task ^ ".err")
+          in
+          Stag_build.Runner_process.protect runner ~f:(fun () ->
+            match Stag_build.Runner_process.read_line runner ~deadline:None with
+            | `Line pids ->
+              send pids;
+              ignore
+                (Stag_build.Runner_process.wait runner
+                 : Core_unix.Exit_or_signal.t)
+            | `Eof | `Timeout -> failwith "no pids"))
+        ~on_message:(fun _ message ->
+          pids
+          := List.map (String.split message ~on:' ') ~f:Pid.of_string @ !pids;
+          if List.length !pids = 4 then failwith "on_message raised")
+        ~on_exit:(fun _ ~status:_ ~output:_ -> []))
+  in
+  print_s [%sexp (result : (unit, exn) Result.t)];
+  print_s
+    [%sexp
+      "the runners and their children are gone"
+      , ((List.length !pids, List.for_all !pids ~f:gone) : int * bool)];
+  [%expect
+    {|
+    (Error (Failure "on_message raised"))
+    ("the runners and their children are gone" (4 true))
+    |}]
+;;
+
+let%expect_test "a child that ignores SIGTERM is killed after the grace period" =
+  let pid = ref None in
+  let result =
+    Result.try_with (fun () ->
+      Worker_pool.run
+        ~grace:(Time_ns.Span.of_int_ms 100)
+        ~jobs:1
+        (module String)
+        [ "ignores" ]
+        ~work:(fun _ ~send ->
+          Signal.Expert.set Signal.term Ignore;
+          send (Pid.to_string (Core_unix.getpid ()));
+          Core_unix.sleep 600)
+        ~on_message:(fun _ message ->
+          pid := Some (Pid.of_string message);
+          failwith "on_message raised")
+        ~on_exit:(fun _ ~status:_ ~output:_ -> []))
+  in
+  print_s [%sexp (result : (unit, exn) Result.t)];
+  print_s [%sexp "the child is gone", (gone (Option.value_exn !pid) : bool)];
+  [%expect
+    {|
+    (Error (Failure "on_message raised"))
+    ("the child is gone" true)
+    |}]
+;;

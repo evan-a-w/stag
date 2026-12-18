@@ -47,7 +47,7 @@ module Child = struct
         take_messages t ~f))
   ;;
 
-  let kill t =
+  let finish_killed t =
     (try Signal_unix.send_i Signal.kill (`Pid t.pid) with
      | Core_unix.Unix_error _ -> ());
     (try Core_unix.close t.replies with
@@ -58,7 +58,51 @@ module Child = struct
   ;;
 end
 
-let in_child messages ~work task ~replies ~output =
+(* Asks [children] to stop, with [SIGTERM], kills those that haven't closed
+   their end of the pipe within [grace], and waits for them all. *)
+let stop_all children ~grace =
+  List.iter children ~f:(fun (child : _ Child.t) ->
+    try Signal_unix.send_i Signal.term (`Pid child.pid) with
+    | Core_unix.Unix_error _ -> ());
+  let deadline = Time_ns.add (Time_ns.now ()) grace in
+  let chunk = Bytes.create 65536 in
+  let rec drain (open_ : _ Child.t list) =
+    let timeout = Time_ns.diff deadline (Time_ns.now ()) in
+    if (not (List.is_empty open_)) && Time_ns.Span.is_positive timeout
+    then (
+      let ready =
+        Core_unix.select
+          ~restart:true
+          ~read:(List.map open_ ~f:(fun child -> child.replies))
+          ~write:[]
+          ~except:[]
+          ~timeout:(`After timeout)
+          ()
+      in
+      drain
+        (List.filter open_ ~f:(fun child ->
+           (not
+              (List.mem
+                 ready.read
+                 child.replies
+                 ~equal:Core_unix.File_descr.equal))
+           ||
+           match Core_unix.read ~restart:true child.replies ~buf:chunk with
+           | 0 -> false
+           | _ -> true
+           | exception Core_unix.Unix_error _ -> false)))
+  in
+  drain children;
+  List.iter children ~f:Child.finish_killed
+;;
+
+let in_child messages ~work ~on_terminate task ~replies ~output =
+  (* Not portable, but this process has one domain (see the interface). *)
+  Signal.Expert.handle
+    Signal.term
+    (Basement.Stdlib_shim.Obj.magic_portable (fun (_ : Signal.t) ->
+       on_terminate ();
+       Core_unix.exit_immediately 3));
   let code =
     try
       let output = Core_unix.openfile output ~mode:[ O_WRONLY; O_TRUNC ] in
@@ -82,6 +126,8 @@ let in_child messages ~work task ~replies ~output =
 
 let run
   (type message)
+  ?(on_terminate = ignore)
+  ?(grace = Time_ns.Span.of_int_sec 2)
   ~jobs
   (module M : Binable.S with type t = message)
   tasks
@@ -101,7 +147,14 @@ let run
       Core_unix.close replies;
       List.iter !running ~f:(fun (child : _ Child.t) ->
         Core_unix.close child.replies);
-      never_returns (in_child (module M) ~work task ~replies:replies_w ~output)
+      never_returns
+        (in_child
+           (module M)
+           ~work
+           ~on_terminate
+           task
+           ~replies:replies_w
+           ~output)
     | `In_the_parent pid ->
       Core_unix.close replies_w;
       running
@@ -155,6 +208,6 @@ let run
       loop ()
   in
   Exn.protect ~f:loop ~finally:(fun () ->
-    List.iter !running ~f:Child.kill;
+    stop_all !running ~grace;
     running := [])
 ;;

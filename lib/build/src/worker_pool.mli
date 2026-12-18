@@ -11,9 +11,14 @@ open! Import
     gives the tasks to run next, eg. to resume after it crashed. A child whose
     [work] raises prints the exception, and exits with code 2. Tasks start in
     order, but [on_message] and [on_exit] of different tasks are called in no
-    particular order. If one of them raises, the running children are killed. *)
+    particular order. If one of them raises, the running children are sent
+    [SIGTERM], on which they call [on_terminate] (eg. to kill processes of their
+    own) and exit, and those still running after [grace] (2s by default) are
+    killed. *)
 val run
-  :  jobs:int
+  :  ?on_terminate:(unit -> unit)
+  -> ?grace:Time_ns.Span.t
+  -> jobs:int
   -> (module Binable.S with type t = 'message)
   -> 'task list
   -> work:('task -> send:('message -> unit) -> unit)
