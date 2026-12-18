@@ -57,23 +57,14 @@ let[@inline] out_of_time t =
 ;;
 
 let[@cold] [@zero_alloc assume error] exceeded t ~loc =
-  let message =
+  let limit : Runtime_error.Limit.t =
     if out_of_fuel t
-    then
-      sprintf
-        "Out of fuel: evaluation took more than %d steps"
-        (Option.value_exn t.limits.fuel)
+    then Fuel (Option.value_exn t.limits.fuel)
     else if too_deep t
-    then
-      sprintf
-        "Stack depth exceeded: evaluation nested more than %d steps deep"
-        (Option.value_exn t.limits.max_depth)
-    else
-      sprintf
-        "Time limit exceeded: evaluation took more than %s"
-        (Time_ns.Span.to_string_hum (Option.value_exn t.limits.time_limit))
+    then Depth (Option.value_exn t.limits.max_depth)
+    else Time (Option.value_exn t.limits.time_limit)
   in
-  Error (Runtime_error.to_error (Runtime_error.create ~loc message))
+  Error (Runtime_error.to_error { loc; kind = Exceeded limit })
 ;;
 
 let[@zero_alloc] tail_step t ~loc =

@@ -218,12 +218,11 @@ let of_driver_error : Driver.Error.t -> t = function
   | Typecheck error -> of_typecheck_error error
 ;;
 
-let of_runtime_error error =
-  let { Located.txt; loc } = Runtime_error.located_message error in
-  create ~loc txt
+let of_report (report : Runtime_error.Report.t) =
+  create ~loc:report.loc (Runtime_error.Report.message report)
 ;;
 
-let of_test_error ({ txt; loc } : string Located.t) = create ~loc txt
+let of_runtime_error error = of_report (Runtime_error.report_of_error error)
 
 let indented output =
   if String.is_empty output
@@ -242,7 +241,7 @@ let of_test_result
   let in_test = sprintf "Expect test %S" name.txt in
   let error =
     Option.map error ~f:(fun error ->
-      let diagnostic = of_test_error error in
+      let diagnostic = of_report error in
       let output =
         if String.is_empty output_before_error
         then ""

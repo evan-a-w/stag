@@ -1,13 +1,13 @@
 /* The runtime side of [stag test -compiled] and [stag bench -compiled], shared
    by both runtimes: it only uses stdio, POSIX and the runtime's exported
-   [stag_fprint_uncaught_exn] and [stag_alloc_counters].
+   [stag_fprint_exn], [stag_fprint_uncaught_exn] and
+   [stag_alloc_counters].
 
    The host passes, in the environment:
    - STAG_HOST_FD: the file descriptor markers and replies are written to
      (stderr if unset);
-   - STAG_TEST_START: the index of the first test to run (0 if unset);
-   - STAG_TEST_STOP: the index of the test before which to stop (none if
-     unset);
+   - STAG_COMMAND_FD: the file descriptor commands are read from (stdin if
+     unset), so that the program's own stdin stays its own;
    - STAG_BENCH_FAKE_TICK_NS: unless 0, makes the bench clock fake, moving by
      this many nanoseconds at each read. */
 
@@ -42,6 +42,25 @@ static FILE *host(void) {
   return g_host;
 }
 
+static FILE *g_commands = NULL;
+
+static FILE *commands(void) {
+  if (g_commands == NULL) {
+    const char *fd = getenv("STAG_COMMAND_FD");
+    if (fd != NULL && *fd != '\0') {
+      g_commands = fdopen(atoi(fd), "r");
+      if (g_commands == NULL) {
+        fprintf(stderr, "Fatal error: STAG_COMMAND_FD=%s: %s\n", fd,
+                strerror(errno));
+        exit(2);
+      }
+    } else {
+      g_commands = stdin;
+    }
+  }
+  return g_commands;
+}
+
 static int64_t env_int(const char *name) {
   const char *value = getenv(name);
   return (value == NULL) ? 0 : (int64_t)strtoll(value, NULL, 10);
@@ -60,16 +79,7 @@ static void flush_all(void) {
 
 /* Called first, so that output up to a crash, which kills the runner, is
    flushed by then, unless the crash interrupts a line. */
-int64_t stag_test_start_index(void) {
-  setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
-  return env_int("STAG_TEST_START");
-}
-
-int64_t stag_test_stop_index(void) {
-  const char *value = getenv("STAG_TEST_STOP");
-  return (value == NULL || *value == '\0') ? INT64_MAX
-                                           : (int64_t)strtoll(value, NULL, 10);
-}
+void stag_test_init(void) { setvbuf(stdout, NULL, _IOLBF, BUFSIZ); }
 
 static void marker_prefix(const char *text) {
   flush_all();
@@ -86,7 +96,8 @@ void stag_test_marker(const char *text) {
 void stag_test_marker_exn(const char *text, void *exn) {
   marker_prefix(text);
   fputc(' ', host());
-  stag_fprint_uncaught_exn(host(), exn);
+  stag_fprint_exn(host(), exn);
+  fputc('\n', host());
   fflush(host());
 }
 
@@ -94,12 +105,12 @@ void stag_test_marker_exn(const char *text, void *exn) {
  * Bench server
  * ========================================================================= */
 
-/* Commands, one per line on stdin:
+/* Commands, one per line:
    - [session K]: ends the current session, if any, and starts session [K]
      (a bench, with its argument evaluated), replying [ready] or [exn ...];
    - [run N]: in a session, runs [N] iterations, replying
      [ok NS HEAP_WORDS STACK_WORDS COLLECTIONS] or [exn ...];
-   - the end of stdin ends the server. */
+   - the end of the commands ends the server. */
 
 static int64_t g_start_ns = 0;
 static int64_t g_start_counters[3];
@@ -131,14 +142,31 @@ static void reply(const char *text) {
   fflush(host());
 }
 
-/* The next command in [g_line], or [false] at the end of stdin. */
+/* The next command in [g_line], or [false] at the end of the commands. */
 static bool next_line(void) {
   if (g_pending) {
     g_pending = 0;
     return true;
   }
   flush_all();
-  return fgets(g_line, (int)sizeof(g_line), stdin) != NULL;
+  return fgets(g_line, (int)sizeof(g_line), commands()) != NULL;
+}
+
+/* Test commands, one per line, after the runner's [ready]:
+   - [test I]: runs test [I], between markers [start I] and [end I] (or
+     [exn I ...] if it raises);
+   - the end of the commands ends the runner, after [done]. */
+int64_t stag_test_next_index(void) {
+  for (;;) {
+    if (!next_line()) {
+      return -1;
+    }
+    long long index = 0;
+    if (sscanf(g_line, "test %lld", &index) == 1 && index >= 0) {
+      return (int64_t)index;
+    }
+    reply("error malformed command\n");
+  }
 }
 
 int64_t stag_bench_next_session(void) {

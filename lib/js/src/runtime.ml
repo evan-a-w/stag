@@ -826,21 +826,54 @@ function $engineFailure(e) {
   return e instanceof Error ? e.name + ": " + e.message : String(e);
 }
 
+/* The next [test I] command's index, read from STAG_COMMAND_FD (stdin if
+   unset), or -1 at the end of the commands. */
+function $nextTestIndex() {
+  const fd = Number($process.env.STAG_COMMAND_FD || "0");
+  const one = Buffer.allocUnsafe(1);
+  for (;;) {
+    const bytes = [];
+    for (;;) {
+      let n;
+      try {
+        n = $fs.readSync(fd, one, 0, 1, null);
+      } catch (err) {
+        if (err && (err.code === "EAGAIN" || err.code === "EINTR")) continue;
+        if (err && err.code === "EOF") {
+          n = 0;
+        } else {
+          throw err;
+        }
+      }
+      if (n === 0) {
+        if (bytes.length === 0) return -1;
+        break;
+      }
+      if (one[0] === 0x0a) break;
+      bytes.push(one[0]);
+    }
+    const match = /^test (\d+)$/.exec(Buffer.from(bytes).toString("latin1"));
+    if (match !== null) return Number(match[1]);
+    $writeFd(Number($process.env.STAG_HOST_FD || "2"), "error malformed command\n");
+  }
+}
+
 function $runTests(main, tests) {
-  const start = Number($process.env.STAG_TEST_START || "0");
-  const stop = Math.min(
-    tests.length,
-    Number($process.env.STAG_TEST_STOP || String(tests.length))
-  );
   $runMain(main);
   $testMarker("ready");
-  for (let i = start; i < stop; i++) {
+  for (;;) {
+    const i = $nextTestIndex();
+    if (i < 0) break;
+    if (i >= tests.length) {
+      $testMarker("unknown");
+      continue;
+    }
     $testMarker("start " + i);
     try {
       $run(tests[i]());
     } catch (e) {
       if (e instanceof $Exn) {
-        $testMarker("exn " + i + " " + $formatUncaughtExn(e).slice(0, -1));
+        $testMarker("exn " + i + " " + $formatExnBrief(e));
         continue;
       }
       /* The engine failed (as a native runner crashes): said without its

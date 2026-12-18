@@ -3319,6 +3319,7 @@ let%expect_test "native parity: global init cycles, assign-during-init, and \
            | Raised _ -> "Raised"
            | Reached_error -> "Reached_error"
            | Exited code -> sprintf "Exited(%d)" code
+           | Exceeded _ -> "Exceeded"
            | Abstract_type { name; _ } ->
              sprintf "Abstract_type(%s)" (Canonical_name.to_string name)
          in

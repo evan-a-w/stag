@@ -2924,7 +2924,12 @@ and force_global t gid : unit Or_error.t =
                       g.name
                       (Runtime_error.Raised.to_string_for_message exn)))
             | Some
-                { kind = Message _ | Reached_error | Exited _ | Abstract_type _
+                { kind =
+                    ( Message _
+                    | Reached_error
+                    | Exited _
+                    | Abstract_type _
+                    | Exceeded _ )
                 ; loc = _
                 }
             | None -> error

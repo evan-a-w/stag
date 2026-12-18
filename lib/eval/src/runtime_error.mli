@@ -24,6 +24,15 @@ module Raised : sig
   val to_string_for_message : t -> string
 end
 
+(** A limit on evaluation, as configured. *)
+module Limit : sig
+  type t =
+    | Fuel of int
+    | Depth of int
+    | Time of Time_ns.Span.t
+  [@@deriving bin_io, compare, equal, sexp_of]
+end
+
 module Kind : sig
   type t =
     | Message of string
@@ -40,6 +49,7 @@ module Kind : sig
         }
     (** Lowering or evaluating a type without a concrete definition, eg. from a
         stubbed interface. *)
+    | Exceeded of Limit.t
   [@@deriving sexp_of]
 end
 
@@ -54,8 +64,41 @@ type t =
 val create : loc:Loc.t -> string -> t
 val raise_exn : loc:Loc.t -> Raised.t -> t
 
-(** Built when shown, so raising a big value is cheap. For [Raised exn],
-    [Uncaught exception E args]. *)
+(** What an error stopping a test was, without the interpreter's values, so that
+    it can be sent to another process, and compared with what a compiled program
+    reports. *)
+module Report : sig
+  module Kind : sig
+    type t =
+      | Message of string
+      | Uncaught of string
+      (** An exception, as the program prints it: [E args]. A compiled program
+          only reports it so. *)
+      | Reached_error
+      | Exited of int
+      | Abstract_type of Sexp.t (** [Kind.Abstract_type]'s detail. *)
+      | Exceeded of Limit.t
+      | Crashed of string
+      (** The process running the test stopped, eg. killed by a signal, with
+          what it said. *)
+    [@@deriving bin_io, compare, equal, sexp_of]
+
+    val message : t -> string
+  end
+
+  type t =
+    { loc : Loc.t
+    ; kind : Kind.t
+    }
+  [@@deriving bin_io, compare, equal, sexp_of]
+
+  val message : t -> string
+end
+
+(** Built when shown, so raising a big value is cheap. *)
+val report : t -> Report.t
+
+(** [Report.message (report t)]: for [Raised exn], [Uncaught exception E args]. *)
 val message : t -> string
 
 (** Sexps as [(message @ loc)]. *)
@@ -64,9 +107,9 @@ val to_error : t -> Error.t
 (** The [t] an error was made from by [to_error], if any. *)
 val of_error : Error.t -> t option
 
-(** The [message] of the [t] an error was made from, at its [loc], or else the
-    error as text, at [Loc.none]. *)
-val located_message : Error.t -> string Located.t
+(** The [report] of the [t] an error was made from, or else the error as a
+    [Message], at [Loc.none]. *)
+val report_of_error : Error.t -> Report.t
 
 (** The exception an error raises, if it is one. *)
 val raised : Error.t -> Raised.t option

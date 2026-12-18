@@ -4387,59 +4387,61 @@ let call_init_fns b init_fns =
     Builder.emit_void b (Direct_call { callee = fid; args = [] }))
 ;;
 
-(* Runs the tests from the index [Test_start_index] up to [Test_stop_index],
-   each between markers, reporting an exception it raises, see
-   [c_runtime/stag_harness.c]. *)
+(* Runs the tests the host asks for, each between markers, reporting an
+   exception it raises, see [c_runtime/stag_harness.c]. *)
 let lower_test_main (prog : Prog_ctx.t) ~entry_fn ~init_fns ~test_fns =
   let b = Builder.create ~id:entry_fn ~name:"stag_main" ~ret:None in
   let entry_bb, _ = Builder.new_block b () in
   Builder.switch_to b entry_bb;
-  let start =
-    Builder.emit_val b I64 (Runtime_call { fn = Test_start_index; args = [] })
-  in
-  let stop =
-    Builder.emit_val b I64 (Runtime_call { fn = Test_stop_index; args = [] })
-  in
+  runtime_call b Test_init [];
   call_init_fns b init_fns;
   runtime_call b Test_marker [ cstr_arg prog b "ready" ];
   let exn_slot = Builder.alloc_exn_slot b in
-  List.iteri test_fns ~f:(fun i fid ->
-    let next_bb, _ = Builder.new_block b () in
-    let before_stop_bb, _ = Builder.new_block b () in
-    let run_bb, _ = Builder.new_block b () in
-    Builder.terminate
-      b
-      (Branch
-         { cond = Builder.icmp b Sle start (Builder.const_int b i)
-         ; then_ = before_stop_bb
-         ; then_args = []
-         ; else_ = next_bb
-         ; else_args = []
-         });
-    Builder.switch_to b before_stop_bb;
-    Builder.terminate
-      b
-      (Branch
-         { cond = Builder.icmp b Slt (Builder.const_int b i) stop
-         ; then_ = run_bb
-         ; then_args = []
-         ; else_ = next_bb
-         ; else_args = []
-         });
-    Builder.switch_to b run_bb;
-    runtime_call b Test_marker [ cstr_arg prog b (sprintf "start %d" i) ];
-    with_exn_frame b exn_slot ~on_raise:(fun () ->
-      let exn = take_pending_exn b in
-      runtime_call
-        b
-        Test_marker_exn
-        [ cstr_arg prog b (sprintf "exn %d" i); exn ];
-      Builder.terminate b (Jump { target = next_bb; args = [] }));
-    Builder.emit_void b (Direct_call { callee = fid; args = [] });
-    Builder.emit_void b (Exn_pop exn_slot);
-    runtime_call b Test_marker [ cstr_arg prog b (sprintf "end %d" i) ];
-    Builder.terminate b (Jump { target = next_bb; args = [] });
-    Builder.switch_to b next_bb);
+  let loop_bb, _ = Builder.new_block b () in
+  let dispatch_bb, _ = Builder.new_block b () in
+  let unknown_bb, _ = Builder.new_block b () in
+  let exit_bb, _ = Builder.new_block b () in
+  Builder.terminate b (Jump { target = loop_bb; args = [] });
+  Builder.switch_to b loop_bb;
+  let index =
+    Builder.emit_val b I64 (Runtime_call { fn = Test_next_index; args = [] })
+  in
+  Builder.terminate
+    b
+    (Branch
+       { cond = Builder.icmp b Slt index (Builder.const_int b 0)
+       ; then_ = exit_bb
+       ; then_args = []
+       ; else_ = dispatch_bb
+       ; else_args = []
+       });
+  let cases =
+    List.mapi test_fns ~f:(fun i fid ->
+      let run_bb, _ = Builder.new_block b () in
+      Builder.switch_to b run_bb;
+      runtime_call b Test_marker [ cstr_arg prog b (sprintf "start %d" i) ];
+      with_exn_frame b exn_slot ~on_raise:(fun () ->
+        let exn = take_pending_exn b in
+        runtime_call
+          b
+          Test_marker_exn
+          [ cstr_arg prog b (sprintf "exn %d" i); exn ];
+        Builder.terminate b (Jump { target = loop_bb; args = [] }));
+      Builder.emit_void b (Direct_call { callee = fid; args = [] });
+      Builder.emit_void b (Exn_pop exn_slot);
+      runtime_call b Test_marker [ cstr_arg prog b (sprintf "end %d" i) ];
+      Builder.terminate b (Jump { target = loop_bb; args = [] });
+      Int64.of_int i, run_bb, [])
+  in
+  Builder.switch_to b dispatch_bb;
+  Builder.terminate
+    b
+    (Switch
+       { scrutinee = index; cases; default = unknown_bb; default_args = [] });
+  Builder.switch_to b unknown_bb;
+  runtime_call b Test_marker [ cstr_arg prog b "unknown" ];
+  Builder.terminate b (Jump { target = loop_bb; args = [] });
+  Builder.switch_to b exit_bb;
   runtime_call b Test_marker [ cstr_arg prog b "done" ];
   Builder.terminate b (Return None);
   Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb)

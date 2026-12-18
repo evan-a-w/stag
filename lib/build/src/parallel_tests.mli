@@ -1,15 +1,14 @@
 open! Import
 
 (** Runs expect tests in parallel, in up to [jobs] processes at once (see
-    [Worker_pool]), with the same results, in the same order, as running them in
-    one, as long as each file's tests don't depend on what the tests of other
-    files did: each file's tests run, in order, in a copy of the program of
-    their own, after its toplevel. With [jobs = 1], or only one file, they run
-    as [Expect_test_runner.run] and [Compiled_test_runner.run] run them. *)
+    [Worker_pool]), with the same results, in the same order, for every [jobs]:
+    each file's tests run, in order, in a copy of the program of their own,
+    after its toplevel, so tests can't see what the tests of other files did. *)
 
 (** [Expect_test_runner.run ~limits] of [tests], which are those of [driver],
-    evaluated. A test crashing its process, which would crash this one, ends
-    with an error saying so, and a new process runs the tests after it. *)
+    evaluated. A test crashing its process (eg. by overflowing the stack) ends
+    with an error saying so, after the output it printed until then, and a new
+    process runs the tests after it. *)
 val interpreted
   :  jobs:int
   -> limits:Limits.t
@@ -17,8 +16,9 @@ val interpreted
   -> Typed.Expect_test.t list
   -> Expect_test_runner.Test_result.t list
 
-(** As [Compiled_test_runner.run], its toplevel's output given to
-    [toplevel_output] by the process running the first file's tests. *)
+(** As [Compiled_test_runner.run], each file's tests in runners of their own,
+    its toplevel's output given to [toplevel_output] by the process running the
+    first file's tests. *)
 val compiled
   :  jobs:int
   -> Compiled_test_runner.Program.t

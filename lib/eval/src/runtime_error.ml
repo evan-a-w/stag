@@ -26,6 +26,27 @@ module Raised = struct
   ;;
 end
 
+module Limit = struct
+  type t =
+    | Fuel of int
+    | Depth of int
+    | Time of Time_ns.Span.t
+  [@@deriving bin_io, compare, equal, sexp_of]
+
+  let exceeded_message = function
+    | Fuel fuel ->
+      sprintf "Out of fuel: evaluation took more than %d steps" fuel
+    | Depth depth ->
+      sprintf
+        "Stack depth exceeded: evaluation nested more than %d steps deep"
+        depth
+    | Time span ->
+      sprintf
+        "Time limit exceeded: evaluation took more than %s"
+        (Time_ns.Span.to_string_hum span)
+  ;;
+end
+
 module Kind = struct
   type t =
     | Message of string
@@ -36,6 +57,7 @@ module Kind = struct
         { name : Canonical_name.t
         ; detail : Sexp.t
         }
+    | Exceeded of Limit.t
   [@@deriving sexp_of]
 end
 
@@ -48,14 +70,51 @@ type t =
 let create ~loc message = { loc; kind = Message message }
 let raise_exn ~loc exn = { loc; kind = Raised exn }
 
-let message t =
-  match t.kind with
-  | Message message -> message
-  | Raised exn -> "Uncaught exception " ^ Raised.to_string_for_message exn
-  | Reached_error -> "Reached code that did not check"
-  | Exited code -> sprintf "Exited with code %d" code
-  | Abstract_type { name = _; detail } -> Sexp.to_string_hum detail
+module Report = struct
+  module Kind = struct
+    type t =
+      | Message of string
+      | Uncaught of string
+      | Reached_error
+      | Exited of int
+      | Abstract_type of Sexp.t
+      | Exceeded of Limit.t
+      | Crashed of string
+    [@@deriving bin_io, compare, equal, sexp_of]
+
+    let message = function
+      | Message message | Crashed message -> message
+      | Uncaught exn -> "Uncaught exception " ^ exn
+      | Reached_error -> "Reached code that did not check"
+      | Exited code -> sprintf "Exited with code %d" code
+      | Abstract_type detail -> Sexp.to_string_hum detail
+      | Exceeded limit -> Limit.exceeded_message limit
+    ;;
+  end
+
+  type t =
+    { loc : Loc.t
+    ; kind : Kind.t
+    }
+  [@@deriving bin_io, compare, equal, sexp_of]
+
+  let message t = Kind.message t.kind
+end
+
+let report { loc; kind } : Report.t =
+  { loc
+  ; kind =
+      (match kind with
+       | Message message -> Message message
+       | Raised exn -> Uncaught (Raised.to_string_for_message exn)
+       | Reached_error -> Reached_error
+       | Exited code -> Exited code
+       | Abstract_type { name = _; detail } -> Abstract_type detail
+       | Exceeded limit -> Exceeded limit)
+  }
 ;;
+
+let message t = Report.message (report t)
 
 exception Runtime_error of t
 
@@ -76,17 +135,20 @@ let of_error error =
   | _ -> None
 ;;
 
-let located_message error : string Located.t =
+let report_of_error error : Report.t =
   match of_error error with
-  | Some t -> { txt = message t; loc = t.loc }
-  | None -> { txt = Error.to_string_hum error; loc = Loc.none }
+  | Some t -> report t
+  | None -> { loc = Loc.none; kind = Message (Error.to_string_hum error) }
 ;;
 
 let raised error =
   match of_error error with
   | Some { kind = Raised exn; loc = _ } -> Some exn
   | Some
-      { kind = Message _ | Reached_error | Exited _ | Abstract_type _; loc = _ }
+      { kind =
+          Message _ | Reached_error | Exited _ | Abstract_type _ | Exceeded _
+      ; loc = _
+      }
   | None -> None
 ;;
 
@@ -94,6 +156,9 @@ let exit_code error =
   match of_error error with
   | Some { kind = Exited code; loc = _ } -> Some code
   | Some
-      { kind = Message _ | Raised _ | Reached_error | Abstract_type _; loc = _ }
+      { kind =
+          Message _ | Raised _ | Reached_error | Abstract_type _ | Exceeded _
+      ; loc = _
+      }
   | None -> None
 ;;

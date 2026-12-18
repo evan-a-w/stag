@@ -41,12 +41,3 @@ let watched_change client file =
             ] )
       ])
 ;;
-
-let open_shard ~shard ~shards =
-  Client.with_server ~files:checkout (fun client ->
-    List.iteri stdlib_files ~f:(fun i file ->
-      if i % shards = shard
-      then (
-        Client.did_open client file;
-        printf "opened %s\n" file)))
-;;

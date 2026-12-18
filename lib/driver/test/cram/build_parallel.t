@@ -214,4 +214,4 @@ A toplevel that fails fails the run once, as with -j 1.
   $ stag-build test -j 0 2>&1 | head -3
   Error parsing command line:
   
-    (Failure "-j must be at least 1")
+    (Failure "-j must be from 1 to 256")

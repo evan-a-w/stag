@@ -23,7 +23,7 @@ module Test_result = struct
     { name : string Located.t
     ; mismatches : Mismatch.t list
     ; different_outputs : Different_outputs.t list [@sexp.list]
-    ; error : string Located.t option
+    ; error : Runtime_error.Report.t option
     ; output_before_error : string [@sexp_drop_if String.is_empty]
     ; generated : bool [@sexp.bool]
     }
@@ -87,13 +87,13 @@ module Recorder = struct
   type t =
     { buffer : Buffer.t
     ; in_order : Reached.t Queue.t
-    ; by_loc : Reached.t String.Table.t
+    ; by_loc : Reached.t Loc.Table.t
     }
 
   let create () =
     { buffer = Buffer.create 64
     ; in_order = Queue.create ()
-    ; by_loc = String.Table.create ()
+    ; by_loc = Loc.Table.create ()
     }
   ;;
 
@@ -108,7 +108,7 @@ module Recorder = struct
   let expect t ({ txt; loc } : string Located.t) =
     let output = take_output t in
     let reached =
-      Hashtbl.find_or_add t.by_loc (Loc.to_string loc) ~default:(fun () ->
+      Hashtbl.find_or_add t.by_loc loc ~default:(fun () ->
         let reached = { Reached.loc; expected = txt; outputs = [] } in
         Queue.enqueue t.in_order reached;
         reached)
@@ -154,23 +154,30 @@ module Recorder = struct
     { Test_result.name = test.name
     ; mismatches = Queue.to_list mismatches
     ; different_outputs = Queue.to_list different_outputs
-    ; error = Result.error result |> Option.map ~f:Runtime_error.located_message
+    ; error = Result.error result
     ; output_before_error
     ; generated = test.generated
     }
   ;;
 end
 
-let run_test ~limits driver (test : Typed.Expect_test.t) =
+let evaluate ?(limits = Limits.unlimited) driver test ~output ~expect =
   let interpreter = Driver.interpreter driver in
-  let recorder = Recorder.create () in
   Interpreter.set_limits interpreter limits;
+  Interpreter.with_output interpreter output ~f:(fun () ->
+    Interpreter.run_expect_test interpreter test ~on_expect:expect)
+  |> Result.map_error ~f:Runtime_error.report_of_error
+;;
+
+let run_test ~limits driver (test : Typed.Expect_test.t) =
+  let recorder = Recorder.create () in
   let result =
-    Interpreter.with_output interpreter (Recorder.output recorder) ~f:(fun () ->
-      Interpreter.run_expect_test
-        interpreter
-        test
-        ~on_expect:(Recorder.expect recorder))
+    evaluate
+      ~limits
+      driver
+      test
+      ~output:(Recorder.output recorder)
+      ~expect:(Recorder.expect recorder)
   in
   Recorder.finish recorder test result
 ;;

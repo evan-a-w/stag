@@ -521,6 +521,8 @@ void stag_alloc_counters(int64_t *out);
 
 /* Prints [Uncaught exception ...] and a newline to the [FILE *] [out]. */
 void stag_fprint_uncaught_exn(void *out, void *exn_block);
+/* The exception, as [E "payload"], without a newline. */
+void stag_fprint_exn(void *out, void *exn_block);
 void *stag_heap_block_start(const void *addr);
 bool stag_heap_owns(const void *addr);
 

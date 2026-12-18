@@ -185,38 +185,47 @@ let run_js ~jobs ~js_externals ~limits ~toplevel_output ~tests driver =
         tests)
 ;;
 
-(* What [-differential] compares of a test's result. *)
-let comparable
-  ({ mismatches; different_outputs; error; output_before_error; _ } :
-    Expect_test_runner.Test_result.t)
-  =
-  let line (loc : Loc.t) = sprintf "line %d" loc.start.#line in
-  let error = Option.map error ~f:(fun { Located.txt; loc = _ } -> txt) in
-  [%sexp
-    { mismatches =
-        (List.map mismatches ~f:(fun { loc; actual; _ } -> line loc, actual)
-         : (string * string) list)
-    ; different_outputs =
-        (List.map different_outputs ~f:(fun { loc; outputs } ->
-           line loc, outputs)
-         : (string * string list) list)
-    ; error : string option
+(* What [-differential] compares of a test's result: where an error is is left
+   out, as a compiled program only reports where its test is. *)
+module Comparable_result = struct
+  type t =
+    { mismatches : (int * string) list
+    ; different_outputs : (int * string list) list
+    ; error : Runtime_error.Report.Kind.t option
     ; output_before_error : string
-    }]
-;;
+    }
+  [@@deriving equal, sexp_of]
+
+  let of_result
+    ({ mismatches; different_outputs; error; output_before_error; _ } :
+      Expect_test_runner.Test_result.t)
+    =
+    let line (loc : Loc.t) = loc.start.#line in
+    { mismatches =
+        List.map mismatches ~f:(fun { loc; actual; _ } -> line loc, actual)
+    ; different_outputs =
+        List.map different_outputs ~f:(fun { loc; outputs } ->
+          line loc, outputs)
+    ; error =
+        Option.map error ~f:(fun ({ kind; loc = _ } : Runtime_error.Report.t) ->
+          kind)
+    ; output_before_error
+    }
+  ;;
+end
 
 let difference ~interpreted ~compiled (test : Typed.Expect_test.t) =
-  let interpreted = comparable interpreted
-  and compiled = comparable compiled in
+  let interpreted = Comparable_result.of_result interpreted
+  and compiled = Comparable_result.of_result compiled in
   Option.some_if
-    (not (Sexp.equal interpreted compiled))
+    (not (Comparable_result.equal interpreted compiled))
     (Diagnostic.create
        ~loc:test.name.loc
        (sprintf
           "Expect test %S differs compiled:\nInterpreted:\n%s\nCompiled:\n%s"
           test.name.txt
-          (Sexp.to_string_hum interpreted)
-          (Sexp.to_string_hum compiled)))
+          (Sexp.to_string_hum (Comparable_result.sexp_of_t interpreted))
+          (Sexp.to_string_hum (Comparable_result.sexp_of_t compiled))))
 ;;
 
 let run

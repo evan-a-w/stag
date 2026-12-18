@@ -354,8 +354,7 @@ interpreter.
                       ^^^^^^^^
   Error: Expect test "counts" differs compiled:
   Interpreted:
-  ((mismatches ()) (different_outputs ())
-   (error ("Out of fuel: evaluation took more than 1000 steps"))
+  ((mismatches ()) (different_outputs ()) (error ((Exceeded (Fuel 1000))))
    (output_before_error ""))
   Compiled:
   ((mismatches ()) (different_outputs ()) (error ()) (output_before_error ""))

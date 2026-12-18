@@ -32,10 +32,9 @@ module Test_result : sig
     { name : string Located.t
     ; mismatches : Mismatch.t list
     ; different_outputs : Different_outputs.t list
-    ; error : string Located.t option
-    (** A runtime error's message, where it was raised
-        ([Runtime_error.located_message]). It stops the test, so later
-        [[%expect]]s and trailing output are not checked. *)
+    ; error : Runtime_error.Report.t option
+    (** What stopped the test, so later [[%expect]]s and trailing output are not
+        checked. *)
     ; output_before_error : string
     (** Normalized, printed after the last [[%expect]] reached before [error]. *)
     ; generated : bool
@@ -66,6 +65,17 @@ val run_one
   -> Typed.Expect_test.t
   -> Test_result.t
 
+(** Evaluates one of the tests [run] runs, as it does, giving its output to
+    [output] and each [[%expect]] it reaches to [expect], for [Recorder]s
+    elsewhere. What stopped it, if anything did. *)
+val evaluate
+  :  ?limits:Limits.t
+  -> Driver.t
+  -> Typed.Expect_test.t
+  -> output:(string -> unit)
+  -> expect:(string Located.t -> unit)
+  -> (unit, Runtime_error.Report.t) result
+
 (** The tests [run] runs, in order. *)
 val tests : ?files:String.Set.t -> Driver.t -> Typed.Expect_test.t list
 
@@ -78,11 +88,11 @@ module Recorder : sig
   val output : t -> string -> unit
   val expect : t -> string Located.t -> unit
 
-  (** The result of [test], given whether it raised. *)
+  (** The result of [test], given what stopped it, if anything did. *)
   val finish
     :  t
     -> Typed.Expect_test.t
-    -> (unit, Error.t) result
+    -> (unit, Runtime_error.Report.t) result
     -> Test_result.t
 end
 

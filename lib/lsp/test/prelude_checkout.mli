@@ -25,9 +25,3 @@ val at
 
 (** Tells the server [file] changed on disk. *)
 val watched_change : Client.t -> string -> unit
-
-(** Opens, in a server of [checkout], each of [stdlib_files] whose index is
-    [shard] modulo [shards], printing it, and what the server sends: nothing
-    unless it has errors. The prelude's sources are split so that their checks
-    run in parallel, in test files of their own. *)
-val open_shard : shard:int -> shards:int -> unit

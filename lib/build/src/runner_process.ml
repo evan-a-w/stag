@@ -1,11 +1,20 @@
 open! Import
 
 let host_fd = 3
+let command_fd = 4
+
+module Group_owner = struct
+  type t =
+    { adopt : Pid.t -> unit
+    ; release : Pid.t -> unit
+    }
+end
 
 type t =
   { pid : Pid.t
+  ; group_owner : Group_owner.t option
   ; replies : Core_unix.File_descr.t
-  ; mutable stdin : Core_unix.File_descr.t option
+  ; mutable commands : Core_unix.File_descr.t option
   ; buffer : Buffer.t
   ; chunk : Bytes.t
   ; mutable eof : bool
@@ -34,29 +43,11 @@ let install_fds child_fds =
   |> List.iter ~f:(fun (src, dst) -> Core_unix.dup2 ~src ~dst ())
 ;;
 
-(* The runners spawned and not yet waited for, by pid, which is also their
-   process group's. *)
-let live = Pid.Hash_set.create ()
-
-let kill_process_and_group pid =
-  List.iter
-    [ `Pid pid; `Group pid ]
-    ~f:(fun target ->
-      try Signal_unix.send_i Signal.kill target with
-      | Core_unix.Unix_error _ -> ())
-;;
-
-let kill_all () = Hash_set.iter live ~f:kill_process_and_group
-
-let spawn ~prog ~use_path ~args ~env ~stdin_pipe ~stdout ~stderr =
+let spawn ?group_owner ~prog ~use_path ~args ~env ~stdout ~stderr () =
   let replies_r, replies_w = Core_unix.pipe ~close_on_exec:true () in
-  let stdin_r, stdin_w =
-    if stdin_pipe
-    then (
-      let r, w = Core_unix.pipe ~close_on_exec:true () in
-      r, Some w)
-    else Core_unix.openfile "/dev/null" ~mode:[ O_RDONLY; O_CLOEXEC ], None
-  in
+  let commands_r, commands_w = Core_unix.pipe ~close_on_exec:true () in
+  let go_r, go_w = Core_unix.pipe ~close_on_exec:true () in
+  let stdin_r = Core_unix.openfile "/dev/null" ~mode:[ O_RDONLY; O_CLOEXEC ] in
   let stdout_fd = open_out stdout in
   let stderr_fd = open_out stderr in
   let child_fds =
@@ -64,18 +55,20 @@ let spawn ~prog ~use_path ~args ~env ~stdin_pipe ~stdout ~stderr =
     ; stdout_fd, Core_unix.stdout
     ; stderr_fd, Core_unix.stderr
     ; replies_w, Core_unix.File_descr.of_int host_fd
+    ; commands_r, Core_unix.File_descr.of_int command_fd
     ]
   in
-  (* Blocked until the runner is in [live], so that [kill_all] from a signal
-     handler can't miss it. *)
-  let blocked = Signal_unix.sigprocmask `Block [ Signal.term ] in
   let pid =
     match Core_unix.fork () with
     | `In_the_child ->
       (try
          let self = Core_unix.getpid () in
          Core_unix.setpgid ~of_:self ~to_:self;
-         ignore (Signal_unix.sigprocmask `Set blocked : Signal.t list);
+         Core_unix.close go_w;
+         (* Runs nothing before the group owner knows of its group: if we are
+            gone before saying go, so is the program. *)
+         if Core_unix.read go_r ~buf:(Bytes.create 1) <> 1
+         then Core_unix.exit_immediately 127;
          Signal.Expert.set Signal.pipe Default;
          install_fds child_fds;
          never_returns
@@ -83,7 +76,11 @@ let spawn ~prog ~use_path ~args ~env ~stdin_pipe ~stdout ~stderr =
               ~prog
               ~argv:(prog :: args)
               ~use_path
-              ~env:(`Extend (("STAG_HOST_FD", Int.to_string host_fd) :: env))
+              ~env:
+                (`Extend
+                  (("STAG_HOST_FD", Int.to_string host_fd)
+                   :: ("STAG_COMMAND_FD", Int.to_string command_fd)
+                   :: env))
               ())
        with
        | exn ->
@@ -93,14 +90,18 @@ let spawn ~prog ~use_path ~args ~env ~stdin_pipe ~stdout ~stderr =
       (* Also here, so that it is in its group before we may kill the group. *)
       (try Core_unix.setpgid ~of_:pid ~to_:pid with
        | Core_unix.Unix_error _ -> ());
-      Hash_set.add live pid;
-      ignore (Signal_unix.sigprocmask `Set blocked : Signal.t list);
+      Option.iter group_owner ~f:(fun (owner : Group_owner.t) ->
+        owner.adopt pid);
+      ignore (Core_unix.write_substring go_w ~buf:"g" : int);
       pid
   in
-  List.iter child_fds ~f:(fun (fd, _) -> Core_unix.close fd);
+  List.iter
+    ([ go_r, (); go_w, () ] @ List.map child_fds ~f:(fun (fd, _) -> fd, ()))
+    ~f:(fun (fd, ()) -> Core_unix.close fd);
   { pid
+  ; group_owner
   ; replies = replies_r
-  ; stdin = stdin_w
+  ; commands = Some commands_w
   ; buffer = Buffer.create 64
   ; chunk = Bytes.create 4096
   ; eof = false
@@ -157,7 +158,7 @@ let rec read_line t ~deadline =
    which is only ignored for the write so as not to change it for the rest of
    the host. *)
 let write t string =
-  match t.stdin with
+  match t.commands with
   | None -> false
   | Some fd ->
     let previous = Signal.Expert.signal Signal.pipe Ignore in
@@ -175,25 +176,27 @@ let kill t =
   if Option.is_none t.status then Signal_unix.send_i Signal.kill (`Group t.pid)
 ;;
 
-let close_stdin t =
-  Option.iter t.stdin ~f:Core_unix.close;
-  t.stdin <- None
+let close_commands t =
+  Option.iter t.commands ~f:Core_unix.close;
+  t.commands <- None
 ;;
 
 let wait t =
   match t.status with
   | Some status -> status
   | None ->
-    close_stdin t;
+    close_commands t;
     Core_unix.close t.replies;
     let status = Core_unix.waitpid t.pid in
-    Hash_set.remove live t.pid;
+    (* Its group may outlive it, but can't be told from a new one with its pid
+       once it is waited for. *)
+    Option.iter t.group_owner ~f:(fun owner -> owner.release t.pid);
     t.status <- Some status;
     status
 ;;
 
 let stop t ~grace =
-  close_stdin t;
+  close_commands t;
   let deadline = Time_ns.add (Time_ns.now ()) grace in
   let rec drain () =
     match read_line t ~deadline:(Some deadline) with
@@ -211,11 +214,17 @@ let protect t ~f =
     ignore (wait t : Core_unix.Exit_or_signal.t))
 ;;
 
-let stop_message ~(status : Core_unix.Exit_or_signal.t) ~stderr =
+let stopped ~(status : Core_unix.Exit_or_signal.t) ~stderr
+  : Runtime_error.Report.Kind.t
+  =
   match String.strip stderr, status with
-  | "", Ok () -> "Exited with code 0"
-  | "", Error (`Exit_non_zero code) -> sprintf "Exited with code %d" code
+  | "", Ok () -> Exited 0
+  | "", Error (`Exit_non_zero code) -> Exited code
   | "", Error (`Signal signal) ->
-    sprintf "Crashed: killed by %s" (Signal.to_string signal)
-  | stderr, _ -> stderr
+    Crashed (sprintf "Crashed: killed by %s" (Signal.to_string signal))
+  | stderr, _ -> Crashed stderr
+;;
+
+let stop_message ~status ~stderr =
+  Runtime_error.Report.Kind.message (stopped ~status ~stderr)
 ;;

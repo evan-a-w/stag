@@ -25,6 +25,7 @@
   interfaces_build
   test_compiled
   build_parallel
+  interpreted_crash
   test_js
   bench_compiled
   sealed_refs
@@ -57,4 +58,5 @@
   interface_round_trip_3)
  (deps
   interface_round_trip.sh
+  ../../../common/test_support/bin/corpus_shard.exe
   (source_tree ../../../../tests)))

@@ -5,18 +5,28 @@ open! Import
     see [c_runtime/stag_harness.c]. *)
 type t
 
+(** Who to tell of a runner's process group, eg. [Worker_pool.Worker]: told
+    before the runner runs anything, and once it is waited for. *)
+module Group_owner : sig
+  type t =
+    { adopt : Pid.t -> unit
+    ; release : Pid.t -> unit
+    }
+end
+
 (** Runs [prog] (searched for in [PATH] if [use_path]) with [args], in a process
     group of its own, with [env] added to the environment, its stdout and stderr
-    written to those files, and its stdin a pipe written by [write] if
-    [stdin_pipe], else empty. *)
+    written to those files, its stdin empty, and commands written by [write]
+    readable from the descriptor named by [STAG_COMMAND_FD]. *)
 val spawn
-  :  prog:string
+  :  ?group_owner:Group_owner.t
+  -> prog:string
   -> use_path:bool
   -> args:string list
   -> env:(string * string) list
-  -> stdin_pipe:bool
   -> stdout:string
   -> stderr:string
+  -> unit
   -> t
 
 (** The next line of its replies, without its newline. [`Eof] once it closed
@@ -26,27 +36,27 @@ val read_line
   -> deadline:Time_ns.t option
   -> [ `Line of string | `Eof | `Timeout ]
 
-(** Writes to its stdin. False if it closed it, eg. by exiting. *)
+(** Writes a command. False if it closed them, eg. by exiting. *)
 val write : t -> string -> bool
 
 (** Kills its process group, unless it has been waited for. *)
 val kill : t -> unit
 
-(** Kills every runner spawned and not yet waited for, and their process groups.
-    Safe to call from a signal handler: [spawn] blocks [SIGTERM] until the
-    runner it starts is known here. *)
-val kill_all : unit -> unit
-
 (** Waits for it to exit, closing the pipes, unless it has been already. *)
 val wait : t -> Core_unix.Exit_or_signal.t
 
-(** Closes its stdin and waits for it to exit, killing it if it hasn't within
+(** Closes its commands and waits for it to exit, killing it if it hasn't within
     [grace]. *)
 val stop : t -> grace:Time_ns.Span.t -> Core_unix.Exit_or_signal.t
 
 (** Runs [f], then kills it and waits for it, however [f] returns. *)
 val protect : t -> f:(unit -> 'a) -> 'a
 
-(** Why it stopped, from how it exited and what it wrote to stderr since, as the
-    interpreter would say it. *)
+(** Why it stopped, from how it exited and what it wrote to stderr since. *)
+val stopped
+  :  status:Core_unix.Exit_or_signal.t
+  -> stderr:string
+  -> Runtime_error.Report.Kind.t
+
+(** [Runtime_error.Report.Kind.message (stopped ~status ~stderr)]. *)
 val stop_message : status:Core_unix.Exit_or_signal.t -> stderr:string -> string

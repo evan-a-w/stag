@@ -208,7 +208,6 @@ let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
          (match Unsafe.Raw_ptr.is_null p with
           | true -> false
           | false ->
-            .~(Cstr.fwrite_lit .< err >. "Uncaught exception ");
             Cstr.fputs_cstr err p;
             true))
   in
@@ -226,7 +225,6 @@ let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
            (match Unsafe.Raw_ptr.is_null p with
             | true -> false
             | false ->
-              .~(Cstr.fwrite_lit .< err >. "Uncaught exception ");
               Cstr.fputs_cstr err p;
               true))
     in
@@ -234,24 +232,25 @@ let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
     | true -> ()
     | false ->
       (match id with
-       | 0 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Division_by_zero")
-       | 1 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Invalid_argument")
-       | 2 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Failure")
-       | 3 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Sys_error")
+       | 0 -> .~(Cstr.fwrite_lit .< err >. "Division_by_zero")
+       | 1 -> .~(Cstr.fwrite_lit .< err >. "Invalid_argument")
+       | 2 -> .~(Cstr.fwrite_lit .< err >. "Failure")
+       | 3 -> .~(Cstr.fwrite_lit .< err >. "Sys_error")
        | _ ->
-         .~(Cstr.fwrite_lit .< err >. "Uncaught exception <exn#");
+         .~(Cstr.fwrite_lit .< err >. "<exn#");
          Cstr.fprint_i64 err id;
          let _ = Os.c_fputc 62 err in
          ())
 
-let fprint_uncaught (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
+(* The exception, as [E "payload"], without a newline. *)
+let fprint_exn (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
   let invalid =
     match Unsafe.Raw_ptr.is_null exn_block with
     | true -> true
     | false -> Header.is_non_pointer exn_block
   in
   (match invalid with
-   | true -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception <invalid>\n")
+   | true -> .~(Cstr.fwrite_lit .< err >. "<invalid>")
    | false ->
      let id = exn_id exn_block in
      fprint_exn_name err id;
@@ -287,9 +286,13 @@ let fprint_uncaught (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : un
                | false -> ()
                | true ->
                  let _ = Os.c_fputc 32 err in
-                 Cstr.fprint_escaped_bytes err payload (Header.bytes_len ph)))));
-     let _ = Os.c_fputc 10 err in
-     ())
+                 Cstr.fprint_escaped_bytes err payload (Header.bytes_len ph))))))
+
+let fprint_uncaught (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
+  .~(Cstr.fwrite_lit .< err >. "Uncaught exception ");
+  fprint_exn err exn_block;
+  let _ = Os.c_fputc 10 err in
+  ()
 
 let raise_exn (exn_block : Unsafe.Raw_ptr.t) : unit =
   State.require_init ();

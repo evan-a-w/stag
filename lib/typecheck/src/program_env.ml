@@ -797,7 +797,12 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
                 (Error_sink.Reported.assume Reached_error))
          | ( None
            , ( Some
-                 { kind = Message _ | Raised _ | Exited _ | Abstract_type _
+                 { kind =
+                     ( Message _
+                     | Raised _
+                     | Exited _
+                     | Abstract_type _
+                     | Exceeded _ )
                  ; loc = _
                  }
              | None ) ) -> Error (error runtime_error))

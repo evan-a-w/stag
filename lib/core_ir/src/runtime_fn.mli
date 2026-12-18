@@ -55,8 +55,8 @@ type t =
   | Code_erase_run
   | Jit_run
   | Data_stack_contains
-  | Test_start_index
-  | Test_stop_index
+  | Test_init
+  | Test_next_index
   | Test_marker
   | Test_marker_exn
   | Bench_next_session

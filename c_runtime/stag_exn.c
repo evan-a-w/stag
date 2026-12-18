@@ -299,17 +299,18 @@ static void fprint_escaped_bytes(FILE *out, const char *data, size_t len) {
   fputc('"', out);
 }
 
-static void stag_rt_fprint_uncaught_exn(stag_rt_t *rt, FILE *out, void *exn_block) {
+/* The exception, as [E "payload"], without a newline. */
+static void stag_rt_fprint_exn(stag_rt_t *rt, FILE *out, void *exn_block) {
   if (exn_block == NULL || stag_is_non_pointer(exn_block)) {
-    fprintf(out, "Uncaught exception <invalid>\n");
+    fputs("<invalid>", out);
     return;
   }
   int64_t id = stag_exn_id(exn_block);
   const char *name = lookup_exn_name(rt, id);
   if (name != NULL) {
-    fprintf(out, "Uncaught exception %s", name);
+    fputs(name, out);
   } else {
-    fprintf(out, "Uncaught exception <exn#%" PRId64 ">", id);
+    fprintf(out, "<exn#%" PRId64 ">", id);
   }
   uint64_t h = stag_header_load(exn_block);
   if (stag_header_kind(h) == STAG_KIND_INLINE_BITMAP &&
@@ -327,7 +328,17 @@ static void stag_rt_fprint_uncaught_exn(stag_rt_t *rt, FILE *out, void *exn_bloc
                            stag_string_len(payload));
     }
   }
+}
+
+static void stag_rt_fprint_uncaught_exn(stag_rt_t *rt, FILE *out, void *exn_block) {
+  fputs("Uncaught exception ", out);
+  stag_rt_fprint_exn(rt, out, exn_block);
   fputc('\n', out);
+}
+
+void stag_fprint_exn(void *out, void *exn_block) {
+  stag_rt_fprint_exn(stag_rt_require_default("stag_fprint_exn"), (FILE *)out,
+                     exn_block);
 }
 
 void stag_fprint_uncaught_exn(void *out, void *exn_block) {

@@ -1622,7 +1622,12 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
                    (Typed.Toplevel_ident.to_string ident)
                    (Runtime_error.Raised.to_string_for_message exn)))
          | Some
-             { kind = Message _ | Reached_error | Exited _ | Abstract_type _
+             { kind =
+                 ( Message _
+                 | Reached_error
+                 | Exited _
+                 | Abstract_type _
+                 | Exceeded _ )
              ; loc = _
              }
          | None -> error
