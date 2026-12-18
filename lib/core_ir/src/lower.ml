@@ -2331,6 +2331,12 @@ let lower_expr
       | Let { slot; body; in_ } | Let_mut { slot; body; in_ } ->
         let%bind () = lower_into_slot body slot in
         lower_expr ctx in_ ~tail ~dst_layout ~dst
+      | Empty_cell { content_layout; content_ty = _ } ->
+        let blk =
+          Fn_ctx.alloc_layout_block ctx ~placement:Heap content_layout
+        in
+        Builder.store b ~ptr:dst ~offset:0 ~value:blk (Ptr Gc);
+        Ok ()
       | Let_mut_cell
           { slot
           ; value_slot
@@ -2891,6 +2897,7 @@ let lower_expr
                   ; viewpoint
                   ; captures = sub_caps
                   ; parent_subst
+                  ; parent_default_poly
                   } ->
                 flatten_poly
                   ~ident:cap.ident
@@ -2903,6 +2910,7 @@ let lower_expr
                   ~owner
                   ~viewpoint
                   ~parent_subst
+                  ~parent_default_poly
                   ~sub_caps
               | Generic_value
                   { body = val_body
@@ -2912,6 +2920,7 @@ let lower_expr
                   ; viewpoint
                   ; captures = sub_caps
                   ; parent_subst
+                  ; parent_default_poly
                   } ->
                 flatten_poly
                   ~ident:cap.ident
@@ -2922,6 +2931,7 @@ let lower_expr
                   ~owner
                   ~viewpoint
                   ~parent_subst
+                  ~parent_default_poly
                   ~sub_caps
             and flatten_poly
               ~ident
@@ -2932,6 +2942,7 @@ let lower_expr
               ~owner
               ~viewpoint
               ~parent_subst
+              ~parent_default_poly
               ~sub_caps
               =
               let sub_list = Array.to_list sub_caps in
@@ -2952,6 +2963,7 @@ let lower_expr
                   ; owner
                   ; viewpoint
                   ; parent_subst
+                  ; parent_default_poly
                   ; sub_idents
                   }
               in
@@ -4124,7 +4136,8 @@ let collect_reachable_new
     | External_val _
     | Type_val _
     | Expect _
-    | Error _ -> ()
+    | Error _
+    | Empty_cell _ -> ()
     | Self_closure -> Option.iter current_fn ~f:mark_closure
     | Global { id; _ } ->
       mark_global id;

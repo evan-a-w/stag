@@ -199,6 +199,7 @@ module Quote_capture = struct
         ; viewpoint : Module_path.t option
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         }
     | Generic_value of
         { body : Typed.Expr.t
@@ -208,6 +209,7 @@ module Quote_capture = struct
         ; viewpoint : Module_path.t option
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         }
     | Persistent_value of
         { persistent_ident : Typed.Ident.t
@@ -246,6 +248,7 @@ module Quote_capture = struct
           ; viewpoint : Module_path.t option
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
+          ; parent_default_poly : bool
           }
       | Generic_value of
           { body : Typed.Expr.t
@@ -255,6 +258,7 @@ module Quote_capture = struct
           ; viewpoint : Module_path.t option
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
+          ; parent_default_poly : bool
           }
       | Persistent_value of
           { persistent_ident : Typed.Ident.t
@@ -589,6 +593,10 @@ module Expr = struct
         ; body : t
         ; in_ : t
         }
+    | Empty_cell of
+        { content_layout : Layout.t
+        ; content_ty : Type.ty
+        }
     | Let_mut_cell of
         { slot : Slot.t
         ; value_slot : Slot.t
@@ -810,6 +818,7 @@ module Expr_children = struct
     | Type_val _
     | Expect _
     | Error _
+    | Empty_cell _
     | Fresh_exn _ -> ()
     | Call_direct { args; _ }
     | Prim_op { args; _ }

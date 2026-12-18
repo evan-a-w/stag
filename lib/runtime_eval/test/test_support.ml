@@ -854,6 +854,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; owner = None
          ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
+         ; parent_default_poly = false
          ; level = 1
          });
   Lower.add_persistent
@@ -879,6 +880,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; owner = None
          ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
+         ; parent_default_poly = false
          ; level = 1
          });
   (* Poly_value evaluated at most once per concrete instantiation *)
@@ -899,6 +901,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; owner = None
          ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
+         ; parent_default_poly = false
          ; level = 0
          });
   let f_int_ty =
@@ -1318,6 +1321,7 @@ let caller (u : unit) =
          ; owner = None
          ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
+         ; parent_default_poly = false
          ; level = 0
          });
   let expr =

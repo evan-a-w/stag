@@ -432,12 +432,21 @@ let create_fallback
                     | Some held ->
                       derive
                         Tuple
-                        (List.mapi held ~f:(fun i ty ->
+                        (List.mapi held ~f:(fun i (_, ty) ->
                            None, sprintf "what the frame holds (%d)" (i + 1), ty))
                         ~build:(fun ops ->
+                          let ops =
+                            Int.Map.of_alist_exn
+                              (List.map2_exn held ops ~f:(fun (index, ty) op ->
+                                 index, (ty, op)))
+                          in
                           Coroutine_frame
                             { layout = Frame_decl.stored_layout info
-                            ; held = List.zip_exn held ops
+                            ; held =
+                                List.mapi info.held ~f:(fun index _ ->
+                                  Option.value
+                                    (Map.find ops index)
+                                    ~default:(Type.unit, None))
                             }))))
            | _ -> `Refused "the coroutine's frame is not known here"
          in

@@ -44,6 +44,7 @@ module State = struct
         ; init_mode : Mode.Var.t
         ; held : Binding.t option
         ; mutable body : Typed.Expr.t option
+        ; pending_implicits : (Pending_implicits.t[@sexp.opaque])
         ; mutable partials : Typed.Allocation.Id.t list
         ; mutable recursive : bool
         ; sites : (Allocation_sites.t[@sexp.opaque])

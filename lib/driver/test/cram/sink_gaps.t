@@ -2,6 +2,178 @@ Gaps found using the sink library: implicit instances across seals and
 libraries.
 
 
+A local implicit argument shadows the static module of the same name.
+The functor sees its own lexical bindings, and its parameter's type is
+the argument's type.
+
+  $ cat > local_functor.stag <<'X'
+  > type counted = { id : int }
+  > implicit module Counted : Copy with type t = counted = struct
+  >   type t = counted
+  >   let free (_ : t @ local) = ()
+  >   let copy (x : t) = { id = Int.add x.id 10 }
+  > end
+  > module C = struct end
+  > module type S = sig type t val copy : t -> t val free : t @ local -> unit end
+  > let factor = 7
+  > module Wrap (X : S) = struct
+  >   let twice (x : X.t) =
+  >     let y = X.copy x in X.free y; let z = X.copy x in X.free z; factor
+  > end
+  > let run {C : Copy} (x : C.t) =
+  >   let factor = 11 in
+  >   let module W = Wrap(C) in Int.add factor (W.twice x)
+  > let inside {C : Copy} (x : C.t) =
+  >   fun (_ : unit) => (yield 0; let module W = Wrap(C) in W.twice x)
+  > let outside {C : Copy} (x : C.t) =
+  >   let module W = Wrap(C) in let r = W.twice x in fun (_ : unit) => (yield 0; r)
+  > let finish (co : (unit =[int]=> int)['k]) =
+  >   let mut co = co in
+  >   let _ = resume (&co) () in
+  >   match resume (&co) () with
+  >   | Return v -> print_endline (Int.to_string v)
+  >   | Yield _ -> ()
+  > let _ =
+  >   print_endline (Int.to_string (run { id = 1 }));
+  >   finish (inside { id = 1 });
+  >   finish (outside { id = 1 })
+  > X
+  $ stag run local_functor.stag
+  18
+  7
+  7
+  $ stag compile local_functor.stag -o local_functor.exe && ./local_functor.exe
+  18
+  7
+  7
+  $ stag compile --target=js local_functor.stag -o local_functor.mjs && node local_functor.mjs
+  18
+  7
+  7
+
+A projected functor result uses the local argument. Nested calls in the
+argument finish before the enclosing application begins.
+
+  $ cat > projected.stag <<'X'
+  > module type S = sig val x : int end
+  > module A = struct let x = 11 end
+  > module F (X : S) = struct
+  >   let x = Int.add X.x 1
+  >   module Y = struct let x = X.x end
+  > end
+  > let _ =
+  >   let module A = struct let x = 23 end in
+  >   let module B = F(A).Y in
+  >   let module C = F(F(A)) in
+  >   print_endline (Int.to_string B.x);
+  >   print_endline (Int.to_string C.x)
+  > X
+  $ stag run projected.stag
+  23
+  25
+
+A recursive call can copy its result once the generic frame is inferred.
+
+  $ cat > recursive.stag <<'X'
+  > type counted = { id : int }
+  > implicit module Counted : Copy with type t = counted = struct
+  >   type t = counted
+  >   let free (_ : t @ local) = ()
+  >   let copy (x : t) = { id = Int.add x.id 10 }
+  > end
+  > let f {C : Copy with type t = counted} (x : counted) (n : int) =
+  >   let co = fun (_ : unit) => (yield 0; let y = C.copy x in C.free y; x.id) in
+  >   (match n with 0 -> () | _ -> g ());
+  >   co
+  > let g (_ : unit) =
+  >   let mut co = f {Counted} { id = 1 } 0 in
+  >   let _ = resume (&co) () in
+  >   let mut co2 = copy co in
+  >   let a = match resume (&co) () with Return v -> v | Yield v -> v in
+  >   let b = match resume (&co2) () with Return v -> v | Yield v -> v in
+  >   free co2;
+  >   print_endline (Int.to_string (Int.add a b))
+  > let _ = g ()
+  > X
+  $ stag run recursive.stag
+  12
+  $ stag compile recursive.stag -o recursive.exe && ./recursive.exe
+  12
+  $ stag compile --target=js recursive.stag -o recursive.mjs && node recursive.mjs
+  12
+
+A sealed and an unsealed call share the generic choice regardless of which
+call first creates the specialisation.
+
+  $ cat > choices.inc <<'X'
+  > module type Show = sig type t val show : t -> string end
+  > implicit module Any_show ['a] : Show with type t = 'a = struct
+  >   type t = 'a
+  >   let show (_ : t) = "any"
+  > end
+  > implicit module Int_show : Show with type t = int = struct
+  >   type t = int
+  >   let show (_ : t) = "int"
+  > end
+  > let render {C : Copy} (x : C.t) : string =
+  >   let show {S : Show with type t = 'b} (y : 'b) = S.show y in
+  >   show x
+  > module M : sig
+  >   type t
+  >   implicit module CT : Copy with type t = t
+  >   val mk : int -> t
+  >   val inner : unit -> string
+  > end = struct
+  >   type t = int
+  >   implicit module CT : Copy with type t = int = struct
+  >     type t = int
+  >     let free (_ : t @ local) = ()
+  >     let copy (x : t) = x
+  >   end
+  >   let mk (x : int) = x
+  >   let inner (_ : unit) = render {CT} (mk 1)
+  > end
+  > X
+  $ cp choices.inc inner_first.stag
+  $ cp choices.inc outer_first.stag
+  $ echo 'let _ = print_endline (M.inner ()); print_endline (render {M.CT} (M.mk 2))' >> inner_first.stag
+  $ echo 'let _ = print_endline (render {M.CT} (M.mk 2)); print_endline (M.inner ())' >> outer_first.stag
+  $ stag run inner_first.stag
+  any
+  any
+  $ stag run outer_first.stag
+  any
+  any
+
+A chain of specialisations inherits the caller's view of a sealed type.
+
+  $ cat > chain.stag <<'X'
+  > let f0 {C : Copy} (x : C.t) : C.t = C.copy x
+  > X
+  $ i=1
+  $ while [ "$i" -le 20 ]; do
+  >   echo "let f$i {C : Copy} (x : C.t) : C.t = f$((i-1)) {C} x" >> chain.stag
+  >   i=$((i+1))
+  > done
+  $ cat >> chain.stag <<'X'
+  > module M : sig
+  >   type t
+  >   implicit module CT : Copy with type t = t
+  >   val inner : unit -> int
+  > end = struct
+  >   type t = int
+  >   implicit module CT : Copy with type t = int = struct
+  >     type t = int
+  >     let free (_ : t @ local) = ()
+  >     let copy (x : t) = x
+  >   end
+  >   let inner (_ : unit) = f20 {CT} 1
+  > end
+  > let _ = print_endline (Int.to_string (M.inner ()))
+  > X
+  $ stag run chain.stag
+  1
+
 A sealed abstract type in an implicit argument's constraint, the library known by its interface (gap G):
 
   $ mkdir -p g/p g/t

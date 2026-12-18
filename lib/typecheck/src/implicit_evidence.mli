@@ -39,6 +39,9 @@ module Slot : sig
     | Parameter of int
     | Row_field of int * string
     | Conditional_binding
+    | Frame_members
+    (** Not an implicit argument: the [Frame_members.t] of the coroutine literal
+        at the site. *)
   [@@deriving compare, equal, hash, sexp_of]
 end
 
@@ -49,8 +52,4 @@ module Decision : sig
     | Selected of proof
     | Introduce of Canonical_name.t
   [@@deriving equal, sexp_of]
-
-  (** Equal up to a consistent renaming of [Self] ids (as fresh ones from two
-      checks of the same code differ). *)
-  val equal_modulo_self : t -> t -> bool
 end

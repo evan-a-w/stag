@@ -235,12 +235,29 @@ the checker doesn't enforce (docs/uniqueness.md is the planned design). Treewalk
 backends run the same table.
 
 A literal in a function with implicit parameters holds, first, the values of
-the implicit arguments (each `val` of the parameter's signature without type
-variables of its own: `Instance_param`), by reference (`Instance` storage), in
-every check of the function: the generic one, a static specialisation (where
-each is bound by a `let` around the literal) and an inline one with a local
-instance (where the frame holds the instance's own local). Its layout so
-doesn't depend on the argument. A call's specialisation gives out frames of
+the implicit arguments its body reaches (of each `val` of the parameter's
+signature without type variables of its own, `Instance_param`: those it names,
+as `C.copy`, and all of those of a parameter or module of it chosen as an
+implicit argument in it), by reference (`Instance` storage), alike in every
+check of the function: the generic one, a static specialisation (where each is
+bound by a `let` around the literal) and an inline one with a local instance
+(where the frame holds the instance's own local). The generic check decides
+which (`Frame_members.decide`) once its body's implicit arguments are chosen,
+in a pending check. A local alias can change the path of a chosen module,
+so this check also recognises its values by binder identity. The generic
+check expands calls to local implicit functions within the coroutine to
+include the outer locals those functions capture.
+Each checked literal has its own write-once
+`Held_instances` decision, even when a copy shares the literal's id.
+Until that decision, walks see every candidate slot so the frame extension
+retains all the variables it might need. Engines use
+`Typed.Expr.bind_held_instances` to bind just the chosen values.
+The generic check records the decision with its implicit choices
+(`Program_env.record_frame_members`), and each specialisation replays it
+(`Implicit_specialize.frame_members_at`), so the layout doesn't depend on the
+argument. A `Copy` or `Free` of a frame leaves out what it holds by reference
+(`Coroutine_frame_info.held_at`), so choosing one doesn't depend on the
+decision either. A call's specialisation gives out frames of
 its own literal where the function's type has the generic check's literal (or
 a sealed frame standing for it): `subtypes_specialisation` checks the two are
 laid out alike (`Frame_decl.same_shape`) and hold the same types once each
@@ -251,7 +268,14 @@ and records both as resumed through the frame, not by type
 holds by value are arguments of its frame (`Frames.instance_types`, appended
 to the extension; `Frame_decl.abstract_self_types` makes them the
 declaration's variables), so each specialisation substitutes its argument's
-types for them, and the frame is laid out by them. A local instance's `val` with type variables
+types for them, and the frame is laid out by them. Each distinct application
+of an abstract constructor gets its own variable. For example, `K.t[int]`
+and `K.t[string]` can have different layouts. The call interprets the
+applications once it has resolved the implicit argument. For a local
+implicit function, the checker adds these types to the frame extension
+before generalising the function so that each call substitutes its own
+arguments. Only the remaining tail of the extension is shared.
+A local instance's `val` with type variables
 of its own is instantiated at each use, so a coroutine holds what it refers
 to apart (`Frame_decl.held_apart`): a specialisation to such an instance is
 laid out otherwise, an error (`Specialised_coroutine_layout`) naming the

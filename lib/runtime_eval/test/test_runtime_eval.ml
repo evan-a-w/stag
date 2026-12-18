@@ -367,7 +367,9 @@ let res =
   resume (&c) ()
 |}
   in
-  let limits = { Limits.unlimited with fuel = Some 10_000; time_limit = None } in
+  let limits =
+    { Limits.unlimited with fuel = Some 10_000; time_limit = None }
+  in
   let driver =
     check_with ~interpreter:Runtime_eval.interpreter ~limits source
   in
@@ -378,7 +380,7 @@ let res =
     |> format_eval_error
   in
   print_endline err;
-  [%expect {| |}]
+  [%expect {| Out of fuel: evaluation took more than 10000 steps |}]
 ;;
 
 let%expect_test "closures, partials, mutable locals/cells/globals, and nested \

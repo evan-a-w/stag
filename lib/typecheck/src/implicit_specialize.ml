@@ -12,7 +12,11 @@ let rec materialize_static_module
   match resolved with
   | Static path ->
     Program_env.import_module program path;
-    (match Module_scope.find_module_at_path viewpoint path with
+    (match
+       Module_scope.find_module_at_path
+         (Module_scope.resolver_of viewpoint path)
+         path
+     with
      | Some m -> Ok (Module_scope.path m, m)
      | None ->
        Error
@@ -69,6 +73,7 @@ and local_module_of_static
   : Local_module.t
   =
   Program_env.import_module program mod_path;
+  let viewpoint = Module_scope.resolver_of viewpoint mod_path in
   match Module_scope.find_module_at_path viewpoint mod_path with
   | None -> Local_module.empty ~path:mod_path ()
   | Some mod_scope ->
@@ -93,6 +98,17 @@ and specialize_toplevel_static
   (resolved_args : Implicit_resolve.Resolved.t list)
   : (Toplevel_binding.t, Typecheck_error.t) Result.t
   =
+  (* A specialisation replays its generic check's choices, which a failed check
+     may not have made: one of a failed toplevel is not made, as the call of it
+     fails with it. *)
+  let%bind.Result () =
+    match template.state with
+    | Done { component; _ } ->
+      (match Component.failed component with
+       | Some reported -> Error (Typecheck_error.already_reported reported)
+       | None -> Ok ())
+    | Unchecked | In_progress _ -> Ok ()
+  in
   let%bind.Result arg_path_and_scopes =
     List.map resolved_args ~f:(fun r ->
       materialize_static_module program ~viewpoint ~loc r)
@@ -160,7 +176,8 @@ and specialize_toplevel_static
         else
           Some
             ( template.implicit_params
-            , List.map arg_paths ~f:(fun p -> p, viewpoint) )
+            , List.map arg_paths ~f:(fun p ->
+                p, Module_scope.resolver_of viewpoint p) )
       in
       let spec_tl =
         Toplevel_binding.create
@@ -173,12 +190,10 @@ and specialize_toplevel_static
           ~module_:
             (Module_scope.with_viewer_of ~viewer:viewpoint template.module_
              |> Module_scope.with_argument_view
-                  (Type_env.argument_view
-                     program.type_env
-                     ~viewpoint
-                     ~inside:template.module_
-                     (arg_paths @ List.map row_args ~f:(fun (_, _, _, p) -> p)))
-            )
+                  { seen_from = viewpoint
+                  ; args =
+                      arg_paths @ List.map row_args ~f:(fun (_, _, _, p) -> p)
+                  })
           ~kind:template.kind
           ~annot:template.annot
           ~mode:template.mode
@@ -206,7 +221,7 @@ and specialize_toplevel_static
 
 (* Enumerate syntax once, independently of bidirectional checking, retries and
    settlement order. Physical identity is local to this index only. *)
-let index_sites ?(parent = []) root =
+let index_tree ~parent visit root =
   let sites = Loc.Table.create () in
   let next = ref 0 in
   let visitor =
@@ -224,11 +239,22 @@ let index_sites ?(parent = []) root =
           expr)
     }
   in
-  let root = Traverse.Root.expr visitor () root in
+  let root = visit visitor root in
   ( root
   , fun (expr : Syntax.Expr.t) ->
       let%bind.Option nodes = Hashtbl.find sites expr.loc in
       List.Assoc.find nodes expr ~equal:phys_equal )
+;;
+
+let index_sites ?(parent = []) root =
+  index_tree ~parent (fun visitor -> Traverse.Root.expr visitor ()) root
+;;
+
+let index_module_sites ~parent body =
+  index_tree
+    ~parent
+    (fun visitor items -> List.map items ~f:(Traverse.Root.toplevel visitor ()))
+    body
 ;;
 
 let replay_functor_body_implicit
@@ -338,6 +364,8 @@ let resolve_at_site ?entry scope ~slot ~loc ctx ob =
         | Some entry ->
           Implicit_resolve.resolve_explicit_implicit_entry ctx ~entry ob
       in
+      List.iter scope.chosen_into ~f:(fun chosen ->
+        Frame_members.add_chosen chosen value);
       value, Implicit_evidence.Decision.Selected proof)
     ~replay:(fun ~specialized decision ->
       let proof =
@@ -346,6 +374,42 @@ let resolve_at_site ?entry scope ~slot ~loc ctx ob =
         | Some (Introduce _) | None -> None
       in
       replay_functor_body_implicit ~specialized ctx ob proof)
+;;
+
+module Frame_members_at = struct
+  type t =
+    | Unrecorded
+    | Replayed of Frame_members.t
+    | Decided_at of Program_env.Body_site.t
+end
+
+let frame_members_at (scope : Scope.t) ~loc : Frame_members_at.t =
+  match scope.functor_body_sites, scope.functor_body_site with
+  | None, _ | Some _, None -> Unrecorded
+  | Some _, Some _ when List.is_empty scope.instance_params -> Unrecorded
+  | Some _, Some site ->
+    let key, replaying =
+      match scope.implicit_choices with
+      | Some { template; replay } ->
+        ( Program_env.Body_site.Template
+            { template; loc; site; slot = Frame_members }
+        , replay )
+      | None ->
+        ( Functor_body
+            { body_module = Module_scope.body_relative_module scope.module_
+            ; binding_name = scope.functor_body_binding
+            ; loc
+            ; site
+            ; slot = Frame_members
+            }
+        , Module_scope.in_instance scope.module_ )
+    in
+    if not replaying
+    then Decided_at key
+    else (
+      match Program_env.find_frame_members scope.program key with
+      | Some members -> Replayed members
+      | None -> Unrecorded)
 ;;
 
 let should_introduce scope ctx (ob : Implicit_resolve.Obligation.t) ~sig_name =

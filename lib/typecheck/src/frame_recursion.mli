@@ -11,8 +11,7 @@ open! Import
     member it has in place of one of the parameter's. *)
 module Instance : sig
   type t =
-    { name : string
-    ; argument : Module_path.t
+    { argument : Module_path.t
     ; type_ : Frames.Instance_type.t -> Type.ty option
     }
 end
@@ -43,12 +42,14 @@ end
 (** Before a [let] of rank [rank] generalises: adds to the extensions of
     [pending] the variables they are to have that it generalises, and marks
     [Frames.mark_resumed_through_frame] those whose code has other variables it
-    generalises. *)
+    generalises. The abstract types of [implicit_params] are included before
+    each call substitutes the corresponding arguments. *)
 val extend
   :  Fresh.t
   -> frames:Frames.t
   -> Pending.t list
   -> rank:Type.Rank.t
+  -> implicit_params:Type.Implicit_sig.t list
   -> unit
 
 (** Closes the extensions of [pending], before their component generalises (as

@@ -273,7 +273,7 @@ let _ =
 let%expect_test "Stag.Layout.size_of (monomorphic and polymorphic via \
                  Stag.Type.t)"
   =
-  check_same
+  check_each
     {|
 type pair = { a : int; b : bool }
 
@@ -287,13 +287,22 @@ let _ =
   print_endline (Int.to_string (sz_of (type (int * int))));
   print_endline (Int.to_string (sz_of (type char)))
 |};
-  [%expect {|
+  [%expect
+    {|
+    treewalk:
     8
     1
     0
     16
     16
     1
+    js:
+    8
+    8
+    8
+    40
+    40
+    8
     |}]
 ;;
 
@@ -506,7 +515,7 @@ let%expect_test "persistent Type values inside composites, parameterized \
                  record Offsets, and Layout_size_of side effects (Bugs #7, #8, \
                  #11)"
   =
-  check_same
+  check_each
     {|
 type pt = { x : int; y : int }
 type wrap['a] = { inner : 'a; tag : string }
@@ -540,12 +549,20 @@ let _ =
 |};
   [%expect
     {|
+    treewalk:
     0
     16
     41
     49
     mk_pair_type_side_effect
     16
+    js:
+    8
+    40
+    41
+    49
+    mk_pair_type_side_effect
+    40
     |}]
 ;;
 
@@ -676,8 +693,8 @@ let main =
     720
     115
     217
-    0
-    0
+    8
+    8
     |}]
 ;;
 

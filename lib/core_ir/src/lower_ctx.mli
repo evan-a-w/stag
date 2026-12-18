@@ -124,6 +124,7 @@ module Poly_capture : sig
     ; owner : Typed.Allocation.Owner.t option
     ; viewpoint : Module_path.t option
     ; parent_subst : Stag_runtime_eval.Mono_type.Subst.t
+    ; parent_default_poly : bool
     ; sub_idents : Typed.Ident.t list
     }
   [@@deriving sexp_of]

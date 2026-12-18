@@ -308,9 +308,7 @@ let held_instance_types (program : Program_env.t) ~got literals =
   in
   let params = params [] got in
   List.concat_map literals ~f:(fun id ->
-    (match Frames.instance_types program.frames id with
-     | Some (Held held) -> held
-     | Some Constructors_held | None -> [])
+    Option.value (Frames.instance_types program.frames id) ~default:[]
     |> List.filter_map ~f:(fun (held : Frames.Instance_type.t) ->
       let%map.Option param = List.nth params held.param in
       { Typecheck_error.Instance_type_name.param
@@ -504,9 +502,9 @@ let check_value_type
          (Signature_value_returns_function { name; suggested; defined_at }))
   | true ->
     (* A literal whose frame holds its implicit parameters' abstract types is
-       laid out per argument, so it can't be the one frame a seal names: that
-       is reported on its own, and the rest of [got] checked against the
-       signature with those positions given as [got] has them. *)
+       laid out per argument, so it can't be the one frame a seal names: that is
+       reported on its own, and the rest of [got] checked against the signature
+       with those positions given as [got] has them. *)
     let holding =
       List.filter_map
         (Frame_seal.Opened.literals_at_sealed opened ~got)

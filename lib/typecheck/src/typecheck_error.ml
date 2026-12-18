@@ -411,8 +411,6 @@ module Kind = struct
         { name : string
         ; index : int
         }
-    | Coroutine_holds_instance_type_constructor of
-        { types : Instance_type_name.t list }
     | Sealed_frame_holds_instance_type of
         { name : string
         ; types : Instance_type_name.t list
@@ -790,7 +788,6 @@ let splice_evaluation_error t =
     | Frame_ability_outside_signature
     | Frame_ability_unsealed
     | Sealed_frame_not_determined _
-    | Coroutine_holds_instance_type_constructor _
     | Sealed_frame_holds_instance_type _
     | Sealed_frame_ability_not_held _
     | Abstract_type_not_inferred _
@@ -1806,17 +1803,6 @@ let rec kind_message (kind : Kind.t) ~show =
        parameters (which must be distinct type variables there)"
       type_name
       value
-  | Coroutine_holds_instance_type_constructor { types } ->
-    sprintf
-      "This coroutine holds a value of %s, a type with parameters of an \
-       implicit parameter of the code around it, across a suspension: its \
-       frame would be laid out as each implicit argument has it, which a \
-       coroutine type can't yet name. Don't keep the value across the \
-       suspension, or give the parameter's signature the type's definition"
-      (String.concat
-         ~sep:", "
-         (List.map types ~f:(fun type_ ->
-            Instance_type_name.to_string type_ ^ "[...]")))
   | Sealed_frame_holds_instance_type { name; types } ->
     sprintf
       "The signature seals the frame of %s, but its implementation's frame \

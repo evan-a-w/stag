@@ -102,8 +102,9 @@ type t =
   ; local_implicits : Implicit_resolve.Local_implicit.t list list
   ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
-  ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
+  ; local_spec_memo : (Env.Entry.t * Local_module.t list) Local_spec_key.Table.t
   ; local_struct : Local_module.t option
+  ; expanding_functors : Module_path.Set.t
   ; implicit_instance : Type_env.Implicit_instance.t option
   ; quote : quote option
   ; module_ : Module_scope.t
@@ -130,6 +131,7 @@ type t =
   ; expansion : bool
   ; warnings : Warning.Settings.t
   ; yield_target : Yield_target.t
+  ; chosen_into : Chosen_modules.t list
   ; check_modes : bool
   }
 
@@ -472,6 +474,22 @@ let embeddable t ty mode ~known_stage ~(finality : Var_layout.Finality.t) =
 ;;
 
 let fresh_ty ids t = Type.TVar (Fresh.var ids ~rank:t.rank)
+
+let compile_time_outside t =
+  { t with
+    level = t.level - 1
+  ; yield_target = Outside
+  ; in_generic_implicit_body = false
+  ; annotation_vars =
+      Type_env.Annotation_vars.create
+        t.program.type_env
+        ~module_:t.module_
+        ~rank:t.rank
+  ; pending_splices = Pending_splices.create ()
+  ; pending_implicits = Pending_implicits.create ()
+  }
+;;
+
 let join_ty ids t = Type.TVar (Unify.join_var ids ~rank:t.rank)
 let fresh_row ids t = Type.RVar (Fresh.var ids ~rank:t.rank)
 let fresh_presence ids t = Type.PVar (Fresh.var ids ~rank:t.rank)

@@ -511,6 +511,27 @@ function $run(v) {
   return v;
 }
 
+// The largest of sizes (BigInts), as polymorphic code computes them from its
+// dictionary.
+function $sizeMax(...sizes) {
+  let largest = 0n;
+  for (const size of sizes) if (size > largest) largest = size;
+  return largest;
+}
+
+// A value of polymorphic code taking the sizes of its instance: evaluated once
+// per instance.
+function $instances(make) {
+  const byInstance = new Map();
+  return (...sizes) => {
+    const key = sizes.join(",");
+    if (byInstance.has(key)) return byInstance.get(key);
+    const v = $run(make(...sizes));
+    byInstance.set(key, v);
+    return v;
+  };
+}
+
 function $jsCallback(fn, arity, unitArg) {
   if (unitArg) {
     return () => $run(fn(undefined));

@@ -219,9 +219,11 @@ val match_and_pack
 (** Seals [source] against [sig_] at a fresh [Local] path (for
     [let module M : S = me] and [(me : S)]), checking conformance and producing
     a new [t] whose abstract types are opaque [Local]-rooted types registered in
-    [program.type_env]. *)
+    [program.type_env]. With [strengthen], the parameter keeps the source
+    module’s type identities while exposing only the signature’s members. *)
 val seal
-  :  ?find_outer_local:(Module_path.t -> t option)
+  :  ?strengthen:bool
+  -> ?find_outer_local:(Module_path.t -> t option)
   -> Fresh.t
   -> Program_env.t
   -> viewpoint:Module_scope.t

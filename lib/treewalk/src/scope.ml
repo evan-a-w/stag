@@ -38,6 +38,20 @@ let rec index_generic_lets t (expr : Typed.Expr.t) =
   Typed.Expr.iter_children expr ~f:(fun _ child -> index_generic_lets t child)
 ;;
 
+let index_generic_binding
+  t
+  ({ ident; args; generalized; body; made; loc = _ } :
+    Suspension_plan.Stmt.Binding.t)
+  =
+  if generalized
+  then
+    Hashtbl.set
+      t.generic_lets
+      ~key:ident
+      ~data:{ Generic_let.args; body; owns = made.owns };
+  index_generic_lets t body
+;;
+
 let rec generic_let t ident =
   match
     if Hashtbl.is_empty t.generic_lets

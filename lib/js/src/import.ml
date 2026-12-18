@@ -7,6 +7,7 @@ module Prelude_name = Stag_types.Prelude_name
 module Builtin_type = Stag_types.Builtin_type
 module Mode_arg = Stag_types.Mode_arg
 module Type = Stag_types.Type
+module Type_match = Stag_types.Type_match
 module Signature = Stag_types.Signature
 module Syntax = Stag_syntax.Syntax
 module Typed = Stag_ir.Typed

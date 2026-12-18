@@ -1235,16 +1235,6 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   type is an argument of the frame (`Frames.instance_types`). A design: a
   sealed frame type parameterised by the implicit parameters' abstract types,
   instantiated at each use from the call's implicit arguments.
-- A coroutine literal can't hold, across a suspension, a value of an implicit
-  parameter's abstract type *constructor* applied to arguments (`{K : Mk}`
-  with `type t['a]`, holding a `K.t[int]`): it is
-  `Coroutine_holds_instance_type_constructor`. Nullary abstract types are
-  abstracted into frame variables (`Frame_decl.abstract_self_types`), which
-  `bind_frame` substitutes; a constructor would need a higher-kinded frame
-  variable (or one frame variable per distinct application, `K.t[int]` and
-  `K.t[bool]` apart), and the frame's code arguments keep the unsubstituted
-  `#self.t[int]`. Holding the value through a pointer or naming the type
-  (`with type t['a] = ...`) avoids it.
 - A partial application of a toplevel function held across a suspension makes
   the frame uncopyable: it is held as a closure, since its arity and whether
   it is a `let mut` are not known when the suspension plan is made. Partial
@@ -2531,19 +2521,6 @@ location that is never cleared, rather than carried with the application
 from the scope that made it (`Scope.syntax_splice`): applications are made
 in `Module_scope`, which has no expression scope. Recording the splice in
 the application record when it is made would remove the table.
-
-## JavaScript backend: gaps
-
-- `Stag.Layout.size_of` of a type the JS program doesn't know statically (a
-  type variable of polymorphic code, eg. `size_of (type 'a ...)` in a
-  function over `ptr['a]`) is 8 (`Emit`'s `Type _` default and
-  `Layout_size_of`'s `$bytes`), where Treewalk substitutes the type passed at
-  run time and the compiled engines monomorphise. Code deciding by sizes so
-  runs otherwise on JS: sink's checkpoint limit by frame bytes makes its
-  sweeps' counts differ (`stag-build test -js`). The fix is to pass the
-  layouts polymorphic code needs at run time (as Treewalk's type
-  substitution does), or to specialise such code per instance; until then
-  the default should be an error rather than a guess.
 
 ## Open questions
 

@@ -425,7 +425,7 @@ let expr_or_error
       let%bind e = go names e in
       let%bind fs = fields fs ~key:field_path in
       node (Record_update (e, fs))
-    | Coroutine { id = _; arg; arg_annot; ret_annot; unboxed_closure; body } ->
+    | Coroutine { arg; arg_annot; ret_annot; unboxed_closure; body; _ } ->
       let names = Names.bind names (Typed.Pattern.idents arg) in
       let%bind arg = pattern names arg in
       let%bind body = go names body in

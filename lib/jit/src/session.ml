@@ -290,6 +290,7 @@ let resolve_poly_captures t (captures : Run_code.Decoded.Capture.t list) =
             ; owner = poly.owner
             ; viewpoint = poly.viewpoint
             ; parent_subst = poly.parent_subst
+            ; parent_default_poly = poly.parent_default_poly
             ; sub_captures = sub_pairs
             }
           in

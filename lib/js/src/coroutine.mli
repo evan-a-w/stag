@@ -14,6 +14,12 @@ module Hooks : sig
         -> ident_map:Js_ast.Ident.t Typed.Ident.Map.t
         -> Typed.Expr.t
         -> Js_ast.Stmt.t list Or_error.t
+    ; emit_binding :
+        cell_idents:Typed.Ident.Set.t
+        -> mutable_scope_idents:Typed.Ident.Set.t
+        -> ident_map:Js_ast.Ident.t Typed.Ident.Map.t
+        -> Suspension_plan.Stmt.Binding.t
+        -> (Js_ast.Stmt.t list * Js_ast.Expr.t) Or_error.t
     ; resolve_var_ref :
         cell_idents:Typed.Ident.Set.t
         -> ident_map:Js_ast.Ident.t Typed.Ident.Map.t

@@ -23,6 +23,9 @@ val child : t -> t
 (** Indexes the generalised [let]s of [expr], a tree whose binders are [t]'s. *)
 val index_generic_lets : t -> Typed.Expr.t -> unit
 
+(** Indexes a coroutine plan's binding, if generalised, and those of its body. *)
+val index_generic_binding : t -> Suspension_plan.Stmt.Binding.t -> unit
+
 val generic_let : t -> Typed.Ident.t -> Generic_let.t option
 
 (** Records a persistent local embedded into [t] (by a toplevel splice or

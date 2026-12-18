@@ -1196,3 +1196,41 @@ let main = print_int .~(h ())
     1
     |}]
 ;;
+
+(* [g]'s generic check fails, so its specialisation to [g 41]'s argument, which
+   would replay the choices it made, is not made: only its own errors are
+   reported. *)
+let%expect_test "a call of a function with implicit parameters whose check \
+                 failed reports only its errors"
+  =
+  File_check.check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : t) = Int.to_string x
+end
+let show_it {S : Show} (x : S.t) = S.show x
+let g {C : Copy with type t = int} (x : C.t) : string =
+  .~(.< show_it (C.copy x) >.)
+let _ = print_endline (g 41)
+|};
+  [%expect
+    {|
+    File "a.stag", line 12, characters 2-30:
+    12 |   .~(.< show_it (C.copy x) >.)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: Unbound value C.copy, which the spliced code uses: C.copy is a free variable of the quote that made it, as the C.copy in scope there, runtime (level 0), is bound in another quote
+    File "a.stag", line 12, characters 17-23:
+    12 |   .~(.< show_it (C.copy x) >.)
+                          ^^^^^^
+    Note: C.copy is a variable of the code's context here
+    File "a.stag", line 12, characters 8-15:
+    12 |   .~(.< show_it (C.copy x) >.)
+                 ^^^^^^^
+    Error: No implicit `A.Show` found for '_a: type variable is unconstrained (add an implicit parameter `{M : A.Show ...}`, a type annotation, or an explicit argument `{M}`)
+    |}]
+;;

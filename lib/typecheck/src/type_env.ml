@@ -5952,45 +5952,7 @@ let expand_aliases_for_viewpoint
   expand_ty ~expanding:Canonical_name.Set.empty ty
 ;;
 
-let rec open_type_for_viewpoint
-  fresh
-  t
-  ~(viewpoint : Module_scope.t)
-  (ty : Type.ty)
-  =
-  open_argument_types fresh t ~viewpoint ty
-  |> open_type_for_viewpoint_once fresh t ~viewpoint
-
-(* The types of a specialisation's implicit arguments, as the call it was made
-   for sees them. *)
-and open_argument_types fresh t ~viewpoint ty =
-  match Module_scope.argument_views viewpoint with
-  | [] -> ty
-  | views ->
-    let view_of name =
-      List.find_map views ~f:(fun (view : Module_scope.Argument_view.t) ->
-        Option.some_if (Set.mem (force view.names) name) view.seen_from)
-    in
-    Type.rewrite_cons
-      ty
-      ~id:(fun () -> Fresh.id fresh)
-      ~needs_rewrite:(fun name -> Option.is_some (view_of name))
-      ~rewrite_con:(fun ~expanding name args ->
-        match view_of name with
-        | Some seen_from when not (Set.mem expanding name) ->
-          (match
-             open_type_for_viewpoint
-               fresh
-               t
-               ~viewpoint:seen_from
-               (Type.TCon (name, args))
-           with
-           | Type.TCon (name', _) when Canonical_name.equal name' name ->
-             `Unchanged
-           | seen -> `Expand (name, seen))
-        | Some _ | None -> `Unchanged)
-
-and open_type_for_viewpoint_once
+let open_type_for_viewpoint_once
   fresh
   t
   ~(viewpoint : Module_scope.t)
@@ -6065,86 +6027,26 @@ and open_type_for_viewpoint_once
         if name_changed then `Replace (Type.TCon (name', args')) else `Unchanged)
 ;;
 
-(* The types mentioned by [name]'s definition, if an alias. *)
-let alias_mentions t name =
-  let body =
-    match find t t.types name with
-    | Some { compiled = Some { kind = Alias body; _ }; _ }
-    | Some
-        { state =
-            ( Checked { decl = { kind = Alias body; _ }; _ }
-            | Checking_seal_layout { decl = { kind = Alias body; _ }; _ } )
-        ; _
-        } -> Some body
-    | Some _ | None -> None
+(* A caller may itself be specialised. Open through each distinct view once, in
+   call order, before applying the definition's own visibility. Local
+   specialisations can share a tail of views with their callers. *)
+let open_type_for_viewpoint fresh t ~viewpoint ty =
+  let seen = ref [] in
+  let rec open_from ty viewpoint =
+    let ty =
+      List.fold
+        (Module_scope.argument_views viewpoint)
+        ~init:ty
+        ~f:(fun ty (view : Module_scope.Argument_view.t) ->
+          if List.mem !seen view ~equal:phys_equal
+          then ty
+          else (
+            seen := view :: !seen;
+            open_from ty view.seen_from))
+    in
+    open_type_for_viewpoint_once fresh t ~viewpoint ty
   in
-  let mentioned = Queue.create () in
-  Option.iter body ~f:(fun body ->
-    Type.iter_cons_ty body ~f:(fun name ->
-      Queue.enqueue mentioned name;
-      Ok ())
-    |> (ignore : (unit, unit) Result.t -> unit));
-  Queue.to_list mentioned
-;;
-
-let argument_view t ~viewpoint ~inside args : Module_scope.Argument_view.t =
-  (* What [viewpoint] opens [name] to (through the seals it sees through, which
-     an implementation's alias body doesn't say), so the specialisation opens
-     those types as it does. *)
-  let opened_mentions name =
-    match find t t.types name with
-    | None -> []
-    | Some decl ->
-      let args = Decl.params decl in
-      let ty = Type.TCon (name, args) in
-      let mentioned = Queue.create () in
-      let mentions ty =
-        Type.iter_cons_ty ty ~f:(fun name ->
-          Queue.enqueue mentioned name;
-          Ok ())
-        |> (ignore : (unit, unit) Result.t -> unit)
-      in
-      (* As the signatures [viewpoint] and the specialised code ([inside]) see
-         it through write it, and as [viewpoint] opens it: the code can meet
-         the argument's types by any of these names. *)
-      Option.iter (seen_alias t decl ~viewpoint ~args) ~f:mentions;
-      Option.iter (seen_alias t decl ~viewpoint:inside ~args) ~f:mentions;
-      mentions (open_type_for_viewpoint t.fresh t ~viewpoint ty);
-      Queue.to_list mentioned
-  in
-  let names =
-    lazy
-      (let rec mention seen = function
-         | [] -> seen
-         | name :: rest when Set.mem seen name -> mention seen rest
-         | name :: rest ->
-           mention
-             (Set.add seen name)
-             (alias_mentions t name @ opened_mentions name @ rest)
-       in
-       Hashtbl.keys t.types
-       |> List.filter ~f:(fun (name : Canonical_name.t) ->
-         List.exists args ~f:(fun prefix ->
-           Module_path.is_prefix name.module_ ~prefix))
-       |> mention Canonical_name.Set.empty
-       (* Only the names [viewpoint] opens to something else are opened from
-          it: another (say [list]) would be opened down the whole chain of
-          specialisations for nothing, at each of its occurrences. *)
-       |> Set.filter ~f:(fun name ->
-         match find t t.types name with
-         | None -> false
-         | Some decl ->
-           (match
-              open_type_for_viewpoint
-                t.fresh
-                t
-                ~viewpoint
-                (Type.TCon (name, Decl.params decl))
-            with
-            | TCon (name', _) -> not (Canonical_name.equal name name')
-            | _ -> true)))
-  in
-  { names; seen_from = viewpoint }
+  open_from ty viewpoint
 ;;
 
 let view_seen_field ?seals ?(views = []) t module_ (field : Field.t) ~loc =

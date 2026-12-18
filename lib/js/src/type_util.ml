@@ -57,12 +57,15 @@ let js_bytes (runtime_types : Runtime_types.t) (ty : Type.ty) =
   |> Result.map ~f:(fun repr -> Int64.of_int (Js_size.bytes repr))
 ;;
 
-let bytes_of_type_arg (runtime_types : Runtime_types.t) (ty : Type.ty) =
+let type_value_target (runtime_types : Runtime_types.t) (ty : Type.ty) =
   match expand_head runtime_types ty with
   | TCon (name, [ ATy target_ty ])
-    when Canonical_name.equal name Prelude_name.Stag.Type.t ->
-    Some (js_bytes runtime_types target_ty)
+    when Canonical_name.equal name Prelude_name.Stag.Type.t -> Some target_ty
   | _ -> None
+;;
+
+let bytes_of_type_arg (runtime_types : Runtime_types.t) (ty : Type.ty) =
+  type_value_target runtime_types ty |> Option.map ~f:(js_bytes runtime_types)
 ;;
 
 let rec type_expr_to_ty (te : Syntax.Type_expr.t) : Type.ty option =

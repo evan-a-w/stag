@@ -130,6 +130,7 @@ module Poly_binding = struct
     ; owner : Typed.Allocation.Owner.t option
     ; viewpoint : Module_path.t option
     ; parent_subst : Mono_type.Subst.t
+    ; parent_default_poly : bool
     ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
     }
   [@@deriving sexp_of]
@@ -208,6 +209,7 @@ module Binding = struct
         ; viewpoint : Module_path.t option
         ; captures : (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         ; level : int
         ; scope_id : int
         }
@@ -220,6 +222,7 @@ module Binding = struct
         ; viewpoint : Module_path.t option
         ; captures : (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         ; level : int
         ; scope_id : int
         }
@@ -235,6 +238,7 @@ module Binding = struct
         ; owner : Typed.Allocation.Owner.t option
         ; viewpoint : Module_path.t option
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
         ; scope_id : int
         }
@@ -246,6 +250,7 @@ module Binding = struct
         ; owner : Typed.Allocation.Owner.t option
         ; viewpoint : Module_path.t option
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
         ; mutable evaluating : bool
         }
@@ -330,6 +335,7 @@ module Local_uses = struct
   let analyze
     ~(env : Binding.t Typed.Ident.Map.t)
     ?(sub_captures = [])
+    ?(bindings : Suspension_plan.Stmt.Binding.t list = [])
     ~params
     ~self
     (bodies : Typed.Expr.t list)
@@ -476,6 +482,9 @@ module Local_uses = struct
                 pv.body;
               collect_sub_leaves ~subst_ident pv.sub_captures)))
     and scan ~bound ~subst_ident ~closure_depth (expr : Typed.Expr.t) =
+      let expr =
+        Option.value (Typed.Expr.bind_held_instances expr) ~default:expr
+      in
       match expr.desc with
       | Addr place ->
         (match addr_root_local place with
@@ -506,6 +515,15 @@ module Local_uses = struct
         List.iter args ~f:(fun arg ->
           Hashtbl.set bind_depth ~key:arg ~data:child_depth);
         let bound = List.fold args ~init:bound ~f:Set.add in
+        Typed.Expr.iter_own_refs expr ~f:(function
+          | Free _ | Binder (Toplevel _) -> ()
+          | Binder (Local ident) ->
+            visit_ident
+              ~bound
+              ~subst_ident
+              ~closure_depth:child_depth
+              ~use:Value
+              ident);
         scan ~bound ~subst_ident ~closure_depth:child_depth body
       | Let { ident; args = _ :: _ as args; body; in_; _ } ->
         Hashtbl.set bind_depth ~key:ident ~data:closure_depth;
@@ -534,6 +552,17 @@ module Local_uses = struct
     List.iter
       bodies
       ~f:(scan ~bound:init_bound ~subst_ident:init_subst ~closure_depth:0);
+    List.iter bindings ~f:(fun { ident; args; body; _ } ->
+      let bound = Set.add init_bound ident in
+      match args with
+      | [] -> scan ~bound ~subst_ident:init_subst ~closure_depth:0 body
+      | _ :: _ ->
+        List.iter args ~f:(fun arg -> Hashtbl.set bind_depth ~key:arg ~data:1);
+        scan
+          ~bound:(List.fold args ~init:bound ~f:Set.add)
+          ~subst_ident:init_subst
+          ~closure_depth:1
+          body);
     if not (List.is_empty sub_captures)
     then collect_sub_leaves ~subst_ident:Typed.Ident.Map.empty sub_captures;
     { flags; captured_order = Queue.to_list captured_order; addressed_captures }
@@ -1983,6 +2012,15 @@ let callee_default_poly t (ctx : Frame_ctx.t) ~instance_ty =
       (Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t) inst)
 ;;
 
+(* A local's body is in its definer's scope, so it reads the definer's type
+   variables whatever its instance: they are defaulted where the definer's are
+   ([parent_default_poly], kept with the definer's substitution), or where the
+   instance carries the caller's. *)
+let local_callee_default_poly t ctx ~parent_default_poly ~instance_ty =
+  parent_default_poly
+  || callee_default_poly t ctx ~instance_ty:(Some instance_ty)
+;;
+
 (* A value is evaluated once unless it is generalized, and so [const]: then it
    is specialized per instance, as its closures' code depends on their modes. *)
 let is_generalized scheme =
@@ -2177,6 +2215,20 @@ let seq (ctx : Frame_ctx.t) first second =
     }
 ;;
 
+let declare_cell t (ctx : Frame_ctx.t) env ~ident ~ty ~k =
+  let%bind content_ty, content_layout = layout_of_ty t ctx.subst ty in
+  let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+  let env =
+    Map.set
+      env
+      ~key:ident
+      ~data:(Binding.Local { slot; cell = Mut_cell; ty = content_ty })
+  in
+  let%map in_ = k env in
+  Compiled.Expr.Let
+    { slot; body = Empty_cell { content_ty; content_layout }; in_ }
+;;
+
 (* Every binder of [plan]'s blocks, and its captures. *)
 let plan_binders plan =
   let pattern_idents cases =
@@ -2187,9 +2239,7 @@ let plan_binders plan =
       (Suspension_plan.blocks plan)
       ~f:(fun (block : Suspension_plan.Block.t) ->
         block.params
-        @ List.filter_map block.stmts ~f:(function
-          | Let { ident; _ } | Let_mut { ident; _ } -> Some ident
-          | Drop _ -> None)
+        @ List.filter_map block.stmts ~f:Suspension_plan.Stmt.binds
         @ (match block.terminator with
            | Match { cases; _ } -> pattern_idents cases
            | Return _ | Jump _ | Suspend _ -> [])
@@ -2645,6 +2695,7 @@ and specialize_poly_fn
   ~scope_id
   ~same_region
   ~parent_subst
+  ~parent_default_poly
   ~instance_ty
   ~observed
   ~parent_instance
@@ -2668,7 +2719,7 @@ and specialize_poly_fn
       ~instance:instance_ty
   in
   let default_poly =
-    callee_default_poly t ctx ~instance_ty:(Some instance_ty)
+    local_callee_default_poly t ctx ~parent_default_poly ~instance_ty
   in
   let mono_key =
     instance_mono_key
@@ -2755,6 +2806,7 @@ and specialize_generic_fn
     ~same_region:
       ((not ctx.cross_region_inline) && Int.equal ctx.region_id def_region_id)
     ~parent_subst:ctx.subst
+    ~parent_default_poly:ctx.default_poly
     ~instance_ty
     ~observed:(observes_modes t ident ~body ~env ~captures:[])
     ~parent_instance:ctx.instance
@@ -2781,6 +2833,7 @@ and specialize_captured_poly_fn
   ~owner
   ~viewpoint
   ~parent_subst
+  ~parent_default_poly
   ~sub_captures
   ~scope_id
   ~instance_ty
@@ -2815,6 +2868,7 @@ and specialize_captured_poly_fn
     ~scope_id
     ~same_region:false
     ~parent_subst
+    ~parent_default_poly
     ~instance_ty:exact_instance
     ~observed:(observes_modes t memo_ident ~body ~env:sub_env ~captures:[])
     ~parent_instance:ctx.instance
@@ -2849,6 +2903,7 @@ and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option 
           ; viewpoint
           ; captures
           ; parent_subst
+          ; parent_default_poly
           ; level
           } ->
         Persistent_poly_fn
@@ -2864,6 +2919,7 @@ and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option 
           ; viewpoint
           ; captures
           ; parent_subst
+          ; parent_default_poly
           ; level
           ; scope_id = 0
           }
@@ -2875,6 +2931,7 @@ and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option 
           ; viewpoint
           ; captures
           ; parent_subst
+          ; parent_default_poly
           ; level
           } ->
         Persistent_poly_value
@@ -2886,6 +2943,7 @@ and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option 
           ; viewpoint
           ; captures
           ; parent_subst
+          ; parent_default_poly
           ; level
           ; scope_id = 0
           })
@@ -2920,6 +2978,7 @@ and bind_persistent_captures
         ; viewpoint
         ; captures
         ; parent_subst
+        ; parent_default_poly
         ; level
         } ->
       let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
@@ -2940,12 +2999,21 @@ and bind_persistent_captures
              ; viewpoint
              ; captures
              ; parent_subst
+             ; parent_default_poly
              ; level
              ; scope_id = alloc_scope_id t
              })
     | Poly_value
-        { body; scheme; mode; owner; viewpoint; captures; parent_subst; level }
-      ->
+        { body
+        ; scheme
+        ; mode
+        ; owner
+        ; viewpoint
+        ; captures
+        ; parent_subst
+        ; parent_default_poly
+        ; level
+        } ->
       let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
       Map.set
         env
@@ -2960,6 +3028,7 @@ and bind_persistent_captures
              ; viewpoint
              ; captures
              ; parent_subst
+             ; parent_default_poly
              ; level
              ; scope_id = alloc_scope_id t
              }))
@@ -3041,6 +3110,7 @@ and quote_capture_kind_of_persistent_entry
       ; viewpoint
       ; captures
       ; parent_subst
+      ; parent_default_poly
       ; level = _
       } ->
     let%map captures =
@@ -3068,6 +3138,7 @@ and quote_capture_kind_of_persistent_entry
       ; viewpoint
       ; captures = Array.of_list captures
       ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst
+      ; parent_default_poly
       }
   | Poly_value
       { body
@@ -3077,6 +3148,7 @@ and quote_capture_kind_of_persistent_entry
       ; viewpoint
       ; captures
       ; parent_subst
+      ; parent_default_poly
       ; level = _
       } ->
     let%map captures =
@@ -3100,6 +3172,7 @@ and quote_capture_kind_of_persistent_entry
       ; viewpoint
       ; captures = Array.of_list captures
       ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst
+      ; parent_default_poly
       }
 
 and persistent_capture t ~subst ~persistent_ident =
@@ -3134,6 +3207,7 @@ and specialize_persistent_poly_fn
   ~viewpoint
   ~captures
   ~parent_subst
+  ~parent_default_poly
   ~level
   ~scope_id
   ~instance_ty
@@ -3157,6 +3231,7 @@ and specialize_persistent_poly_fn
     ~scope_id
     ~same_region:false
     ~parent_subst
+    ~parent_default_poly
     ~instance_ty:exact_instance
     ~observed:
       (observes_modes t memo_ident ~body ~env:Typed.Ident.Map.empty ~captures)
@@ -3182,6 +3257,7 @@ and specialize_persistent_poly_fn
           ; viewpoint
           ; captures
           ; parent_subst
+          ; parent_default_poly
           ; level
           ; scope_id
           }
@@ -3198,6 +3274,7 @@ and specialize_persistent_poly_value
   ~viewpoint
   ~captures
   ~parent_subst
+  ~parent_default_poly
   ~level
   ~scope_id
   ~instance_ty
@@ -3226,7 +3303,7 @@ and specialize_persistent_poly_value
     Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
   in
   let default_poly =
-    callee_default_poly t ctx ~instance_ty:(Some instance_ty)
+    local_callee_default_poly t ctx ~parent_default_poly ~instance_ty
   in
   let mono_key =
     instance_mono_key
@@ -3400,6 +3477,7 @@ and inline_poly_value
   ~owner
   ~viewpoint
   ~parent_subst
+  ~parent_default_poly
   ~instance_ty
   ~value_env
   ~cross_region
@@ -3428,7 +3506,7 @@ and inline_poly_value
         ~instance:instance_ty
     in
     let default_poly =
-      callee_default_poly t ctx ~instance_ty:(Some instance_ty)
+      local_callee_default_poly t ctx ~parent_default_poly ~instance_ty
     in
     let inline_scope_id = alloc_scope_id t in
     let instance =
@@ -3747,6 +3825,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ; viewpoint
               ; captures
               ; parent_subst
+              ; parent_default_poly
               ; level
               ; scope_id
               }) ->
@@ -3766,6 +3845,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ~viewpoint
               ~captures
               ~parent_subst
+              ~parent_default_poly
               ~level
               ~scope_id
               ~instance_ty:head.ty
@@ -3795,6 +3875,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ; owner
               ; viewpoint
               ; parent_subst
+              ; parent_default_poly
               ; sub_captures
               ; scope_id
               }) ->
@@ -3813,6 +3894,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ~owner
               ~viewpoint
               ~parent_subst
+              ~parent_default_poly
               ~sub_captures
               ~scope_id
               ~instance_ty:head.ty
@@ -3887,6 +3969,7 @@ and lower_var
          ~owner:gv.owner
          ~viewpoint:ctx.viewpoint
          ~parent_subst:ctx.subst
+         ~parent_default_poly:ctx.default_poly
          ~instance_ty:expr.ty
          ~value_env:env
          ~cross_region:
@@ -3945,6 +4028,7 @@ and lower_var
            ; viewpoint
            ; captures
            ; parent_subst
+           ; parent_default_poly
            ; level
            ; scope_id
            }) ->
@@ -3964,6 +4048,7 @@ and lower_var
            ~viewpoint
            ~captures
            ~parent_subst
+           ~parent_default_poly
            ~level
            ~scope_id
            ~instance_ty:expr.ty
@@ -3980,6 +4065,7 @@ and lower_var
            ; viewpoint
            ; captures
            ; parent_subst
+           ; parent_default_poly
            ; level
            ; scope_id
            }) ->
@@ -3993,6 +4079,7 @@ and lower_var
          ~viewpoint
          ~captures
          ~parent_subst
+         ~parent_default_poly
          ~level
          ~scope_id
          ~instance_ty:expr.ty
@@ -4010,6 +4097,7 @@ and lower_var
            ; owner
            ; viewpoint
            ; parent_subst
+           ; parent_default_poly
            ; sub_captures
            ; scope_id
            }) ->
@@ -4028,6 +4116,7 @@ and lower_var
            ~owner
            ~viewpoint
            ~parent_subst
+           ~parent_default_poly
            ~sub_captures
            ~scope_id
            ~instance_ty:expr.ty
@@ -4051,6 +4140,7 @@ and lower_var
          ~owner:pv.owner
          ~viewpoint:(Option.first_some pv.viewpoint ctx.viewpoint)
          ~parent_subst
+         ~parent_default_poly:pv.parent_default_poly
          ~instance_ty:exact_instance
          ~value_env:pv_env
          ~cross_region:true
@@ -4757,6 +4847,7 @@ and capture_quote_ident
   t
   ~(env : Binding.t Typed.Ident.Map.t)
   ~(subst : Mono_type.Subst.t)
+  ~default_poly
   ~viewpoint
   ~memo
   ~visiting
@@ -4800,7 +4891,15 @@ and capture_quote_ident
         let%map results =
           List.map
             ref_idents
-            ~f:(capture_quote_ident t ~env ~subst ~viewpoint ~memo ~visiting)
+            ~f:
+              (capture_quote_ident
+                 t
+                 ~env
+                 ~subst
+                 ~default_poly
+                 ~viewpoint
+                 ~memo
+                 ~visiting)
           |> Or_error.all
         in
         let caps = List.filter_map results ~f:fst |> Array.of_list in
@@ -4816,6 +4915,7 @@ and capture_quote_ident
                 t
                 ~env
                 ~subst
+                ~default_poly
                 ~viewpoint
                 ~memo
                 ~visiting
@@ -4868,6 +4968,7 @@ and capture_quote_ident
                 ; viewpoint = poly_vp
                 ; captures
                 ; parent_subst
+                ; parent_default_poly
                 ; level
                 ; scope_id = _
                 }) ->
@@ -4889,6 +4990,7 @@ and capture_quote_ident
                    ; viewpoint = Option.first_some poly_vp viewpoint
                    ; captures
                    ; parent_subst
+                   ; parent_default_poly
                    ; level
                    })
             in
@@ -4903,6 +5005,7 @@ and capture_quote_ident
                 ; viewpoint = poly_vp
                 ; captures
                 ; parent_subst
+                ; parent_default_poly
                 ; level
                 ; scope_id = _
                 }) ->
@@ -4920,6 +5023,7 @@ and capture_quote_ident
                    ; viewpoint = Option.first_some poly_vp viewpoint
                    ; captures
                    ; parent_subst
+                   ; parent_default_poly
                    ; level
                    })
             in
@@ -4945,6 +5049,7 @@ and capture_quote_ident
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower subst
+                   ; parent_default_poly = default_poly
                    })
             , hit_cycle )
           | Some (Generic_value gv) ->
@@ -4964,6 +5069,7 @@ and capture_quote_ident
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower subst
+                   ; parent_default_poly = default_poly
                    })
             , hit_cycle )
           | Some (Captured_poly_fn pf) ->
@@ -4984,6 +5090,7 @@ and capture_quote_ident
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower pf.parent_subst
+                   ; parent_default_poly = pf.parent_default_poly
                    })
             , hit_cycle )
           | Some (Captured_poly_value pv) ->
@@ -5000,6 +5107,7 @@ and capture_quote_ident
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower pv.parent_subst
+                   ; parent_default_poly = pv.parent_default_poly
                    })
             , hit_cycle )
           | None -> Ok (None, false))
@@ -5023,6 +5131,7 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
           t
           ~env
           ~subst:ctx.subst
+          ~default_poly:ctx.default_poly
           ~viewpoint:ctx.viewpoint
           ~memo:capture_memo
           ~visiting:Typed.Ident.Set.empty
@@ -5627,7 +5736,8 @@ and resume_by_type t (ctx : Frame_ctx.t) coroutine_ty =
        | None ->
          let%bind plan =
            match literal.expr.desc with
-           | Coroutine { id; arg; body; reached; instances; unboxed_closure; _ }
+           | Coroutine
+               { id; arg; body; reached; instances; held; unboxed_closure; _ }
              ->
              Ok
                (coroutine_plan
@@ -5637,7 +5747,8 @@ and resume_by_type t (ctx : Frame_ctx.t) coroutine_ty =
                   ~arg
                   ~body
                   ~reached
-                  ~instances
+                  ~instances:
+                    (Typed.Expr.Instance_slot.held_idents_exn instances held)
                   ~unboxed_closure
                   ~level:literal.level)
            | _ ->
@@ -5717,6 +5828,7 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
   let local_uses =
     Local_uses.analyze
       ~env:statics
+      ~bindings:(Suspension_plan.bindings plan)
       ~params:(plan_binders plan)
       ~self:None
       (Suspension_plan.exprs plan)
@@ -5984,28 +6096,29 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
         let%bind first = lower_expr t ctx env e ~tail:false in
         let%map second = stmts env rest ~value in
         Compiled.Expr.Seq { first; first_slot = alloc layout; second }
-      | Let { ident; value = bound } :: rest ->
-        let let_ : Typed.Expr.t =
-          match bound.desc with
-          | Let { ident = f; in_ = { desc = Var (Bound (Local g), _); _ }; _ }
-            when Typed.Ident.equal f ident && Typed.Ident.equal g ident -> bound
-          | _ ->
-            { bound with
-              desc =
-                Let
-                  { ident
-                  ; args = []
-                  ; annots = []
-                  ; result_annot = None
-                  ; mode = None
-                  ; generalized = false
-                  ; yielding = false
-                  ; body = bound
-                  ; in_ = bound
-                  }
-            }
-        in
-        lower_let ~held:true t ctx env let_ ~k:(fun env ->
+      | Declare ident :: rest ->
+        let%bind info = Typed.Ident.info ident in
+        declare_cell t ctx env ~ident ~ty:info.ty ~k:(fun env ->
+          stmts env rest ~value)
+      | Initialise { ident; value = body } :: rest ->
+        initialise_cell t ctx env ~ident ~body ~k:(fun env ->
+          stmts env rest ~value)
+      | Let { ident; value = body } :: rest ->
+        lower_let
+          ~held:true
+          t
+          ctx
+          env
+          { Suspension_plan.Stmt.Binding.ident
+          ; args = []
+          ; generalized = false
+          ; body
+          ; loc = body.loc
+          ; made = body.made
+          }
+          ~k:(fun env -> stmts env rest ~value)
+      | Let_binding binding :: rest ->
+        lower_let ~held:true t ctx env binding ~k:(fun env ->
           stmts env rest ~value)
       | Let_mut { ident; value = body } :: rest ->
         let addressed () =
@@ -6245,18 +6358,83 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
   in
   Ok (set_fn t fn_id fn)
 
+and lower_assignment
+  t
+  (ctx : Frame_ctx.t)
+  env
+  ~loc
+  (var_ref : Typed.Var_ref.t)
+  (value_expr : Typed.Expr.t)
+  =
+  let%bind _, value_layout = layout_of_ty t ctx.subst value_expr.ty in
+  let value_slot = Frame_layout.Builder.alloc ctx.builder value_layout in
+  let%bind value = lower_expr t ctx env value_expr ~tail:false in
+  match var_ref with
+  | Bound (Local ident) | Persistent (Local ident) ->
+    let store ptr =
+      let ptr_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+      Ok
+        (Compiled.Expr.Store
+           { ptr
+           ; ptr_slot
+           ; place = Slot.root_place value_layout
+           ; value
+           ; value_slot
+           })
+    in
+    (match Map.find env ident with
+     | Some (Local { slot; cell = Value; _ }) ->
+       Ok (Compiled.Expr.Assign_local { slot; value; value_slot })
+     | Some (Local { slot; cell = Mut_cell; _ }) -> store (Local slot)
+     | Some (Capture { place; cell = Mut_cell; _ }) -> store (Capture place)
+     | _ ->
+       Or_error.error_s
+         [%message "Lower: assigning non-mutable local" (ident : Typed.Ident.t)])
+  | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
+    (match Hashtbl.find t.toplevels ident with
+     | Some top ->
+       let%map global =
+         specialize_toplevel_global
+           t
+           ~parent_subst:ctx.subst
+           top
+           ~instance_ty:None
+       in
+       Compiled.Expr.Assign_global { global; value; value_slot; loc }
+     | None ->
+       Or_error.error_s
+         [%message
+           "Lower: assigning unknown toplevel" (ident : Typed.Toplevel_ident.t)])
+  | Free _ | Prim _ | Intrinsic _ ->
+    Or_error.error_s
+      [%message "Lower: assigning non-variable" (var_ref : Typed.Var_ref.t)]
+
+and initialise_cell t ctx env ~ident ~(body : Typed.Expr.t) ~k =
+  let%bind first =
+    lower_assignment t ctx env ~loc:body.loc (Bound (Local ident)) body
+  in
+  let%map second = k env in
+  seq ctx first second
+
 (* A [Let] binding: [k] lowers what is in its scope, given the bindings. *)
 (* With [held], of a coroutine's resume: a binding not polymorphic in its type
    is made once, as the frame may hold it, rather than at each use's modes. *)
-and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
+and lower_let
+  ?(held = false)
+  t
+  (ctx : Frame_ctx.t)
+  env
+  ({ ident; args; generalized; body; loc; made } :
+    Suspension_plan.Stmt.Binding.t)
+  ~k
   =
-  match expr.desc with
-  | Let { ident; args = []; generalized; body; in_ = _; _ } ->
+  match args with
+  | [] ->
     let%bind info = Typed.Ident.info ident in
     let scheme = info.ty in
     let let_owner =
       if generalized
-      then extend_owner ctx ~ident ~loc:expr.loc ~owns:expr.made.owns
+      then extend_owner ctx ~ident ~loc ~owns:made.owns
       else ctx.owner
     in
     let needs_specialization =
@@ -6285,6 +6463,10 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
                })
       in
       k env')
+    else if Typed.Expr.refers_to_itself ~ident body
+    then
+      declare_cell t ctx env ~ident ~ty:body.ty ~k:(fun env ->
+        initialise_cell t { ctx with owner = let_owner } env ~ident ~body ~k)
     else (
       let%bind concrete_ty, layout = layout_of_ty t ctx.subst body.ty in
       let slot = Frame_layout.Builder.alloc ctx.builder layout in
@@ -6322,13 +6504,13 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
         in
         let%map in_ = k env' in
         Compiled.Expr.Let { slot; body; in_ }))
-  | Let { ident; args = _ :: _ as args; generalized; body; in_ = _; _ } ->
+  | _ :: _ ->
     let params, body = merged_params args body in
     let%bind info = Typed.Ident.info ident in
     let scheme = info.ty in
     let let_owner =
       if generalized
-      then extend_owner ctx ~ident ~loc:expr.loc ~owns:expr.made.owns
+      then extend_owner ctx ~ident ~loc ~owns:made.owns
       else ctx.owner
     in
     let needs_specialization =
@@ -6352,8 +6534,8 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
                { ident
                ; params
                ; body
-               ; partials = expr.made.partials
-               ; made = expr.made.made
+               ; partials = made.partials
+               ; made = made.made
                ; scheme
                ; owner = let_owner
                ; scope_id = ctx.scope_id
@@ -6375,7 +6557,7 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
       let has_captures = not (Array.is_empty captures) in
       let placement =
         if has_captures
-        then placement_of_made_in_ctx t ctx expr.made.made
+        then placement_of_made_in_ctx t ctx made.made
         else Compiled.Placement.Heap
       in
       let fn_ty =
@@ -6397,7 +6579,7 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
           ~name:(Typed.Ident.to_string ident)
           ~params
           ~body
-          ~partials:expr.made.partials
+          ~partials:made.partials
           ~subst:ctx.subst
           ~owner:let_owner
           ~level:ctx.level
@@ -6488,7 +6670,6 @@ and lower_let ?(held = false) t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~k
           in
           let%map in_ = k env' in
           Compiled.Expr.Let { slot; body = closure; in_ })))
-  | _ -> Or_error.error_s [%message "Lower: not a let" ~loc:(expr.loc : Loc.t)]
 
 (* A [let mut], held in a cell placed as [cell] says if it has one: [k] lowers
    what is in its scope. *)
@@ -6537,6 +6718,7 @@ and lower_let_mut
 and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   : Compiled.Expr.t Or_error.t
   =
+  let expr = Option.value (Typed.Expr.bind_held_instances expr) ~default:expr in
   match expr.desc with
   | Lit lit -> Ok (Compiled.Expr.Lit lit)
   | Var (var_ref, _) -> lower_var t ctx env expr ~tail var_ref
@@ -6569,8 +6751,13 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let%bind first = lower_expr t ctx env first ~tail:false in
     let%map second = lower_expr t ctx env second ~tail in
     Compiled.Expr.Seq { first; first_slot; second }
-  | Let { in_; _ } ->
-    lower_let t ctx env expr ~k:(fun env -> lower_expr t ctx env in_ ~tail)
+  | Let { ident; args; generalized; body; in_; _ } ->
+    lower_let
+      t
+      ctx
+      env
+      { ident; args; generalized; body; loc = expr.loc; made = expr.made }
+      ~k:(fun env -> lower_expr t ctx env in_ ~tail)
   | Let_mut { ident; body; in_; _ } ->
     let needs_cell =
       if Local_uses.is_captured_in_closure ctx.local_uses ident
@@ -6696,62 +6883,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let%map offset = lower_expr t ctx env offset ~tail:false in
     Compiled.Expr.Interior_at { base; base_slot; offset; offset_slot }
   | Assign (var_ref, _, value_expr) ->
-    let%bind _, value_layout = layout_of_ty t ctx.subst value_expr.ty in
-    let value_slot = Frame_layout.Builder.alloc ctx.builder value_layout in
-    let%bind value = lower_expr t ctx env value_expr ~tail:false in
-    (match var_ref with
-     | Bound (Local ident) | Persistent (Local ident) ->
-       (match Map.find env ident with
-        | Some (Local { slot; cell = Value; _ }) ->
-          Ok (Compiled.Expr.Assign_local { slot; value; value_slot })
-        | Some (Local { slot; cell = Mut_cell; _ }) ->
-          let ptr_slot =
-            Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
-          in
-          Ok
-            (Compiled.Expr.Store
-               { ptr = Local slot
-               ; ptr_slot
-               ; place = Slot.root_place value_layout
-               ; value
-               ; value_slot
-               })
-        | Some (Capture { place; cell = Mut_cell; _ }) ->
-          let ptr_slot =
-            Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
-          in
-          Ok
-            (Compiled.Expr.Store
-               { ptr = Capture place
-               ; ptr_slot
-               ; place = Slot.root_place value_layout
-               ; value
-               ; value_slot
-               })
-        | _ ->
-          Or_error.error_s
-            [%message
-              "Lower: assigning non-mutable local" (ident : Typed.Ident.t)])
-     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
-       (match Hashtbl.find t.toplevels ident with
-        | Some top ->
-          let%map global =
-            specialize_toplevel_global
-              t
-              ~parent_subst:ctx.subst
-              top
-              ~instance_ty:None
-          in
-          Compiled.Expr.Assign_global
-            { global; value; value_slot; loc = expr.loc }
-        | None ->
-          Or_error.error_s
-            [%message
-              "Lower: assigning unknown toplevel"
-                (ident : Typed.Toplevel_ident.t)])
-     | Free _ | Prim _ | Intrinsic _ ->
-       Or_error.error_s
-         [%message "Lower: assigning non-variable" (var_ref : Typed.Var_ref.t)])
+    lower_assignment t ctx env ~loc:expr.loc var_ref value_expr
   | Fun { args; body; _ } ->
     let params, body = merged_params (Nonempty_list.to_list args) body in
     let uses = Local_uses.analyze ~env ~params ~self:None [ body ] in
@@ -7593,7 +7725,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Expect expected -> Ok (Compiled.Expr.Expect expected)
   | External { symbol; kind } ->
     Ok (Compiled.Expr.External_val { symbol; kind; loc = expr.loc })
-  | Coroutine { id; arg; body; unboxed_closure; reached; instances; _ } ->
+  | Coroutine { id; arg; body; unboxed_closure; reached; instances; held; _ } ->
     lower_coroutine
       t
       ctx
@@ -7603,7 +7735,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       ~arg
       ~body
       ~reached
-      ~instances
+      ~instances:(Typed.Expr.Instance_slot.held_idents_exn instances held)
       ~unboxed_closure
   | Coroutine_frame { op; frame; captures; live } ->
     lower_coroutine_frame t ctx env expr ~op ~frame ~captures ~live
@@ -7675,6 +7807,7 @@ let compile_expr
                  ; owner
                  ; viewpoint
                  ; parent_subst
+                 ; parent_default_poly
                  ; sub_captures
                  } :
                   Poly_binding.t)
@@ -7694,6 +7827,7 @@ let compile_expr
                     ; owner
                     ; viewpoint
                     ; parent_subst
+                    ; parent_default_poly
                     ; sub_captures
                     ; scope_id = alloc_scope_id t
                     }
@@ -7706,6 +7840,7 @@ let compile_expr
                     ; owner
                     ; viewpoint
                     ; parent_subst
+                    ; parent_default_poly
                     ; sub_captures
                     ; evaluating = false
                     }

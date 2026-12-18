@@ -958,6 +958,28 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
     Scc_frame.absorb scope.scc ~child:(check_toplevel t scope.program toplevel);
     toplevel_entry t scope toplevel ~loc
 
+(* The code of [toplevel] as its checks index its sites, and the choices of
+   implicit arguments they record or replay there: [None] if they do neither. *)
+and code_sites (toplevel : Toplevel_binding.t) =
+  if not toplevel.of_module_code
+  then None
+  else (
+    let body, index = Implicit_specialize.index_sites toplevel.expr in
+    if Module_scope.in_instance toplevel.module_
+       || (Module_scope.in_functor_body toplevel.module_
+           && not (Toplevel_binding.is_specialization toplevel))
+    then Some (body, index, None)
+    else (
+      let choices : Scope.Implicit_choices.t =
+        match toplevel.specialises with
+        | Some template -> { template; replay = true }
+        | None ->
+          { template = Typed.Toplevel_ident.name toplevel.ident
+          ; replay = false
+          }
+      in
+      Some (body, index, Some choices)))
+
 and check_toplevel t program (toplevel : Toplevel_binding.t) : Scc_frame.t =
   let index = Fresh.id t in
   Var_layout.within (Type_env.layouts program.type_env) ~first_id:index
@@ -1035,6 +1057,7 @@ and elaborate_implicit_params_into_scope
                 cur_scope.instance_params
                 @ [ Instance_param.create
                       ~name:pname.txt
+                      ~loc:pname.loc
                       ~sig_:compiled
                       ~argument:lm
                   ]
@@ -1162,6 +1185,7 @@ and bind_specialised_implicits_into_scope
               cur_scope.instance_params
               @ [ Instance_param.create
                     ~name:pname.txt
+                    ~loc:pname.loc
                     ~sig_:sig_for_resolve
                     ~argument:lm
                 ]
@@ -1284,25 +1308,9 @@ and check_toplevel_in
             Program_env.allocation_id program)
         in
         let body, functor_body_sites, implicit_choices =
-          if not toplevel.of_module_code
-          then toplevel.expr, None, None
-          else if Module_scope.in_instance toplevel.module_
-                  || (Module_scope.in_functor_body toplevel.module_
-                      && not (Toplevel_binding.is_specialization toplevel))
-          then (
-            let body, index = Implicit_specialize.index_sites toplevel.expr in
-            body, Some index, None)
-          else (
-            let body, index = Implicit_specialize.index_sites toplevel.expr in
-            let choices : Scope.Implicit_choices.t =
-              match toplevel.specialises with
-              | Some template -> { template; replay = true }
-              | None ->
-                { template = Typed.Toplevel_ident.name toplevel.ident
-                ; replay = false
-                }
-            in
-            body, Some index, Some choices)
+          match code_sites toplevel with
+          | None -> toplevel.expr, None, None
+          | Some (body, index, choices) -> body, Some index, choices
         in
         let base_scope =
           { Scope.program
@@ -1318,6 +1326,7 @@ and check_toplevel_in
           ; local_implicit_funs = String.Map.empty
           ; local_spec_memo = Scope.Local_spec_key.Table.create ()
           ; local_struct = None
+          ; expanding_functors = Module_path.Set.empty
           ; implicit_instance = None
           ; quote = None
           ; module_ = toplevel.module_
@@ -1354,6 +1363,7 @@ and check_toplevel_in
           ; expansion = false
           ; warnings = Module_scope.warnings toplevel.module_
           ; yield_target = Outside
+          ; chosen_into = []
           ; check_modes = true
           }
         in
@@ -1375,6 +1385,7 @@ and check_toplevel_in
                ; init_mode = mode_var
                ; held = None
                ; body = None
+               ; pending_implicits = base_scope.pending_implicits
                ; partials = []
                ; recursive = false
                ; sites
@@ -1562,6 +1573,7 @@ and check_toplevel_in
                   ; init_mode = rules.value
                   ; held = rules.held
                   ; body = None
+                  ; pending_implicits = scope.pending_implicits
                   ; partials = []
                   ; recursive = false
                   ; sites
@@ -3501,12 +3513,14 @@ and let_type_k
   =
   let modes = Scope.modes scope in
   let node = expr_node ~loc in
+  let chosen = Chosen_modules.create () in
   let inner =
     { scope with
       rank = scope.rank + 1
     ; uses = Local_uses.enter scope.uses
     ; pending_splices = Pending_splices.create ()
     ; pending_implicits = Pending_implicits.create ()
+    ; chosen_into = chosen :: scope.chosen_into
     }
   in
   let is_function = not (List.is_empty args) in
@@ -3638,13 +3652,18 @@ and let_type_k
       ~owner:(Program_env.owner scope.program)
       ~f:(fun info -> { info with polymorphic = true });
     Hashtbl.set
-      scope.program.polymorphic_reaches
+      scope.program.polymorphic_locals
       ~key:ident
-      ~data:(Suspension_plan.definition_reaches ~ident ~args body));
+      ~data:
+        { Polymorphic_local.reaches =
+            Suspension_plan.definition_reaches ~ident ~args body
+        ; definition = body
+        ; chosen
+        });
   (* Its scope is what [k] checks: past it, nothing refers to it. *)
   let in_scope f =
     Exn.protect ~f ~finally:(fun () ->
-      Hashtbl.remove scope.program.polymorphic_reaches ident)
+      Hashtbl.remove scope.program.polymorphic_locals ident)
   in
   match
     ( k_row_implicit_fun
@@ -3706,6 +3725,14 @@ and let_type_k
       in_scope (fun () ->
         Env.with_bindings scope.locals (Option.to_list entry_opt) ~f:(fun () ->
           k (Option.map entry_opt ~f:snd)))
+    in
+    (* [let v = fun x -> e] is [let v x = e]: a value referring to itself only
+       within its closure is that closure's function. *)
+    let args, annots, body, made =
+      match args, result_annot, mode_annot, body.desc with
+      | [], None, None, Fun { args = fun_args; annots; body = fun_body } ->
+        Nonempty_list.to_list fun_args, annots, fun_body, body.made
+      | _ -> args, annots, body, made
     in
     node
       ~made:
@@ -4189,6 +4216,7 @@ and sealed_frame_instance t (scope : Scope.t) ~loc synth kind =
         ~def_instance_params:[]
         ~functor_body_binding:""
         ~functor_body_sites:None
+        ~implicit_choices:None
         ~implicit_params:template.implicit_params
         ~args:(List.map (Toplevel_binding.args template) ~f:Source.Expr.binding)
         ~annot:template.annot
@@ -5256,6 +5284,7 @@ and materialize_all_resolved
   go scope [] resolved_args
 
 and specialize_inline_expr
+  ?(bind_applications = fun _ -> ())
   ?(row_keys = [])
   ?bound_row_scheme
   t
@@ -5275,6 +5304,7 @@ and specialize_inline_expr
   ~(def_instance_params : Instance_param.t list)
   ~(functor_body_binding : string)
   ~(functor_body_sites : (Syntax.Expr.t -> int list option) option)
+  ~(implicit_choices : Scope.Implicit_choices.t option)
   ~(implicit_params : Syntax.Implicit_param.t list)
   ~(args : (Source.Binder.t * Syntax.Annot.t) list)
   ~(annot : Syntax.Type_expr.t option)
@@ -5302,7 +5332,8 @@ and specialize_inline_expr
       })
   in
   match Option.bind memo_key ~f:(Hashtbl.find caller_scope.local_spec_memo) with
-  | Some entry ->
+  | Some (entry, modules) ->
+    bind_applications modules;
     (match
        Uses.resolution_type
          t
@@ -5335,6 +5366,8 @@ and specialize_inline_expr
           ~loc
           resolved_args
           ~k:(fun after_scope arg_infos ->
+            let modules = List.map arg_infos ~f:fst in
+            bind_applications modules;
             let spec_rank = caller_scope.rank + 1 in
             let in_functor_specialization =
               Module_scope.in_instance def_module
@@ -5344,7 +5377,7 @@ and specialize_inline_expr
               then None
               else
                 Option.map
-                  after_scope.implicit_choices
+                  implicit_choices
                   ~f:(fun (choices : Scope.Implicit_choices.t) ->
                     { choices with replay = true })
             in
@@ -5356,12 +5389,11 @@ and specialize_inline_expr
             let spec_module =
               Module_scope.with_viewer_of ~viewer:after_scope.module_ def_module
               |> Module_scope.with_argument_view
-                   (Type_env.argument_view
-                      after_scope.program.type_env
-                      ~viewpoint:after_scope.module_
-                      ~inside:def_module
-                      (List.map arg_infos ~f:(fun ((lm : Local_module.t), _) ->
-                         lm.path)))
+                   { seen_from = after_scope.module_
+                   ; args =
+                       List.map arg_infos ~f:(fun ((lm : Local_module.t), _) ->
+                         lm.path)
+                   }
             in
             let spec_base =
               { after_scope with
@@ -5488,7 +5520,10 @@ and specialize_inline_expr
                           ~scheme:ty
                           ~mode:(Mode_rules.Binding.closure closure)
                       in
-                      Hashtbl.set spec_scope.local_spec_memo ~key ~data:entry;
+                      Hashtbl.set
+                        spec_scope.local_spec_memo
+                        ~key
+                        ~data:(entry, modules);
                       Exn.protect
                         ~f:(fun () ->
                           let res = check_body t spec_scope ~closure ~fn ~loc in
@@ -5548,6 +5583,7 @@ and instantiate_and_defer_implicit
   let inst_ty, row_slots =
     Scheme.instantiate_with_rows ~at:loc t ~rank:scope.rank scheme
   in
+  let applications = Queue.create () in
   let rec peel ?on_rewritten_link ty acc =
     match Type.canonical_ty ty with
     | TImplicit { param; body } ->
@@ -5579,7 +5615,29 @@ and instantiate_and_defer_implicit
             body
       in
       peel ?on_rewritten_link body ((param, targets) :: acc)
-    | _ -> List.rev acc, ty
+    | _ ->
+      let params = List.rev acc in
+      let slot (name : Canonical_name.t) =
+        List.findi params ~f:(fun _ (param, _) ->
+          Module_path.Root.equal name.module_.root (Self param.self))
+      in
+      (* Unlike nullary resolution targets, applications of abstract
+         constructors can only be interpreted once the module is chosen. *)
+      let ty =
+        Compiled_sig.rewrite_ty_cons
+          ?on_rewritten_link
+          t
+          ~needs_rewrite:(fun name -> Option.is_some (slot name))
+          ~rewrite_con:(fun name args ->
+            match args, slot name with
+            | _ :: _, Some (i, (param, _)) ->
+              let result = Scope.fresh_ty t scope in
+              Queue.enqueue applications (i, param.param, name, args, result);
+              `Replace result
+            | _ -> `Unchanged)
+          ty
+      in
+      params, ty
   in
   let params_and_targets, call_ty = peel inst_ty [] in
   let expected_count = List.length params_and_targets in
@@ -5641,7 +5699,11 @@ and instantiate_and_defer_implicit
           List.map row_slots ~f:(fun (_, _, r_inst) ->
             "row", Type.TRecord { id = -1; row = RVar r_inst })
         in
-        slot_targets @ row_targets
+        slot_targets
+        @ row_targets
+        @ List.map
+            (Queue.to_list applications)
+            ~f:(fun (_, _, name, _, result) -> name.name, result)
       in
       let settle ~escaping_ids =
         let is_non_escaping_open_var (rv : (Type.row, Type.bound) Type.Var.t) =
@@ -5883,8 +5945,58 @@ and instantiate_and_defer_implicit
               in
               row_keys, Some { Row_argument.scheme = peeled; fields })
           in
-          let settled_expr =
-            if scope.in_generic_implicit_body
+          let bind_applications modules =
+            Queue.iter
+              applications
+              ~f:(fun (i, param, (name : Canonical_name.t), args, result) ->
+                let lm = List.nth_exn modules i in
+                match
+                  Local_module.find_type
+                    lm
+                    (List.map name.module_.segments ~f:Module_path.Segment.name
+                     @ [ name.name ])
+                with
+                | None ->
+                  ignore
+                    (Scope.report
+                       scope
+                       (Typecheck_error.create
+                          ~loc
+                          (Implicit_arg_mismatch
+                             { param
+                             ; arg = Module_path.to_string lm.path
+                             ; reason =
+                                 sprintf "missing type member `%s`" name.name
+                             }))
+                     : Error_sink.Reported.t)
+                | Some cn ->
+                  let ty = local_module_type t scope lm cn args in
+                  ignore (Scope.unifies t scope ~ty1:result ~ty2:ty ~loc : bool))
+          in
+          let with_applications k =
+            if Queue.is_empty applications
+            then k ()
+            else
+              materialize_all_resolved
+                t
+                scope
+                ~at
+                ~loc
+                resolved_args
+                ~k:(fun _ infos ->
+                  bind_applications (List.map infos ~f:fst);
+                  k ())
+          in
+          let specialise () =
+            (* An inline function can bring outer captures into the frame, even
+               when none of its arguments mention those captures. *)
+            let needs_body =
+              match scope.yield_target, callee with
+              | ( (Coroutine _ | Behind_function _ | Behind_region _)
+                , (`Local_fun _ | `Anon_fun _) ) -> true
+              | _ -> false
+            in
+            if (scope.in_generic_implicit_body && not needs_body)
                || has_open_row
                (* Even a generic body executes its splices. Quoted references
                   must likewise identify the specialised binding, not the
@@ -5892,29 +6004,32 @@ and instantiate_and_defer_implicit
                || (scope.level = 0
                    && Option.is_none scope.quote
                    && not (Module_scope.runs scope.module_))
-            then (
-              match callee with
-              | `Toplevel (toplevel, seals, views, _name) ->
-                (match seen_toplevel_entry t scope toplevel ~seals ~loc with
-                 | Ok entry ->
-                   ignore
-                     (Uses.resolution_type
-                        t
-                        scope
-                        ~at
-                        ~name:(Toplevel_binding.shown_name toplevel)
-                        ~loc
-                        (Resolution.of_entry
-                           scope
-                           ~name:
-                             (Toplevel
-                                (Typed.Toplevel_ident.name toplevel.ident))
-                           (Some { entry with scheme = call_ty }))
-                      : (Type.ty * Typed.Var_ref.t, Typecheck_error.t) Result.t);
-                   node (Var (Bound (Toplevel toplevel.ident), views)) call_ty
-                 | Error err -> expr_fail scope ~loc err)
-              | `Local_fun _ | `Local_val _ | `Anon_fun _ ->
-                node (Lit Unit) call_ty)
+            then
+              with_applications (fun () ->
+                match callee with
+                | `Toplevel (toplevel, seals, views, _name) ->
+                  (match seen_toplevel_entry t scope toplevel ~seals ~loc with
+                   | Ok entry ->
+                     ignore
+                       (Uses.resolution_type
+                          t
+                          scope
+                          ~at
+                          ~name:(Toplevel_binding.shown_name toplevel)
+                          ~loc
+                          (Resolution.of_entry
+                             scope
+                             ~name:
+                               (Toplevel
+                                  (Typed.Toplevel_ident.name toplevel.ident))
+                             (Some { entry with scheme = call_ty }))
+                        : ( Type.ty * Typed.Var_ref.t
+                            , Typecheck_error.t )
+                            Result.t);
+                     node (Var (Bound (Toplevel toplevel.ident), views)) call_ty
+                   | Error err -> expr_fail scope ~loc err)
+                | `Local_fun _ | `Local_val _ | `Anon_fun _ ->
+                  node (Lit Unit) call_ty)
             else (
               let specialize_toplevel_call toplevel ~seals ~views ~name =
                 (* Through a seal, the specialisation's type and the call's are
@@ -5998,6 +6113,7 @@ and instantiate_and_defer_implicit
                           let upper = at_spec (open_at_viewpoint call_ty) in
                           ignore
                             (subtypes_specialisation
+                               ~template:toplevel
                                ?viewpoint
                                t
                                scope
@@ -6008,41 +6124,48 @@ and instantiate_and_defer_implicit
                           node (Var (var_ref, [])) call_ty))
                 in
                 if toplevel.Toplevel_binding.declared
-                then (
-                  match seen_toplevel_entry t scope toplevel ~seals ~loc with
-                  | Error err -> expr_fail scope ~loc err
-                  | Ok entry ->
-                    (match
-                       Uses.resolution_type
-                         t
-                         scope
-                         ~at
-                         ~name
-                         ~loc
-                         (Resolution.of_entry
-                            scope
-                            ~name:
-                              (Toplevel
-                                 (Typed.Toplevel_ident.name toplevel.ident))
-                            (Some { entry with scheme = call_ty }))
-                     with
-                     | Error err -> expr_fail scope ~loc err
-                     | Ok (_, var_ref) -> node (Var (var_ref, views)) call_ty))
+                then
+                  with_applications (fun () ->
+                    match seen_toplevel_entry t scope toplevel ~seals ~loc with
+                    | Error err -> expr_fail scope ~loc err
+                    | Ok entry ->
+                      (match
+                         Uses.resolution_type
+                           t
+                           scope
+                           ~at
+                           ~name
+                           ~loc
+                           (Resolution.of_entry
+                              scope
+                              ~name:
+                                (Toplevel
+                                   (Typed.Toplevel_ident.name toplevel.ident))
+                              (Some { entry with scheme = call_ty }))
+                       with
+                       | Error err -> expr_fail scope ~loc err
+                       | Ok (_, var_ref) -> node (Var (var_ref, views)) call_ty))
                 else if has_local
                 then (
-                  let body, functor_body_binding, functor_body_sites =
-                    if Module_scope.in_instance toplevel.module_
-                    then (
-                      let expr, index =
-                        Implicit_specialize.index_sites toplevel.expr
-                      in
+                  let ( body
+                      , functor_body_binding
+                      , functor_body_sites
+                      , implicit_choices )
+                    =
+                    match code_sites toplevel with
+                    | Some (expr, index, choices)
+                      when Module_scope.in_instance toplevel.module_
+                           || Option.is_some choices ->
                       ( Source.Expr.Syntax expr
                       , (Typed.Toplevel_ident.name toplevel.ident).name
-                      , Some index ))
-                    else Source.Expr.Syntax toplevel.expr, "", None
+                      , Some index
+                      , choices )
+                    | Some _ | None ->
+                      Source.Expr.Syntax toplevel.expr, "", None, None
                   in
                   let spec_expr =
                     specialize_inline_expr
+                      ~bind_applications
                       ~row_keys
                       ?bound_row_scheme
                       t
@@ -6063,6 +6186,7 @@ and instantiate_and_defer_implicit
                       ~def_instance_params:[]
                       ~functor_body_binding
                       ~functor_body_sites
+                      ~implicit_choices
                       ~implicit_params:toplevel.implicit_params
                       ~args:
                         (List.map
@@ -6100,8 +6224,8 @@ and instantiate_and_defer_implicit
                     ~viewpoint:scope.module_
                     ~loc
                     ~fn_ty:call_ty
-                    static_call
-                else static_call ()
+                    (fun () -> with_applications static_call)
+                else with_applications static_call
               in
               match callee with
               | `Toplevel (toplevel, seals, views, name) ->
@@ -6109,6 +6233,7 @@ and instantiate_and_defer_implicit
               | `Local_fun lif ->
                 let spec_expr =
                   specialize_inline_expr
+                    ~bind_applications
                     ~row_keys
                     ?bound_row_scheme
                     t
@@ -6135,6 +6260,7 @@ and instantiate_and_defer_implicit
                     ~def_instance_params:lif.def_instance_params
                     ~functor_body_binding:lif.def_functor_body_binding
                     ~functor_body_sites:lif.def_functor_body_sites
+                    ~implicit_choices:scope.implicit_choices
                     ~implicit_params:lif.implicit_params
                     ~args:lif.args
                     ~annot:lif.annot
@@ -6155,6 +6281,7 @@ and instantiate_and_defer_implicit
               | `Anon_fun (iparams, args, body, _fn_loc) ->
                 let spec_expr =
                   specialize_inline_expr
+                    ~bind_applications
                     ~row_keys
                     ?bound_row_scheme
                     t
@@ -6174,6 +6301,7 @@ and instantiate_and_defer_implicit
                     ~def_instance_params:scope.instance_params
                     ~functor_body_binding:scope.functor_body_binding
                     ~functor_body_sites:scope.functor_body_sites
+                    ~implicit_choices:scope.implicit_choices
                     ~implicit_params:iparams
                     ~args
                     ~annot:None
@@ -6205,7 +6333,7 @@ and instantiate_and_defer_implicit
                            "Implicit function values in local or first-class \
                             modules"))))
           in
-          Typed.Expr.Settled_splice.settle settled settled_expr
+          Typed.Expr.Settled_splice.settle settled (specialise ())
       in
       Scope.add_pending_implicit
         scope
@@ -6524,7 +6652,7 @@ and check_local_implicit_let
       b
   in
   Scope.settle_pending ~bubble_to:scope body_check_scope;
-  extend_frames t scope;
+  extend_frames ~implicit_params:isigs t scope;
   Scheme.generalize t ~rank:scope.rank [ full_ty ];
   let in_scope =
     match lif_opt with
@@ -6597,7 +6725,7 @@ and check_anon_implicit_fun
       b
   in
   Scope.settle_pending ~bubble_to:scope gen_scope;
-  extend_frames t scope;
+  extend_frames ~implicit_params:isigs t scope;
   Scheme.generalize t ~rank:scope.rank [ full_ty ];
   instantiate_and_defer_implicit
     t
@@ -7438,17 +7566,7 @@ and splice_type
       , fun check -> Mode_rules.Splice.code ~code:quote.mode check )
     | None ->
       (* Run once checked, so of a binding group of its own. *)
-      ( { scope with
-          level = scope.level - 1
-        ; yield_target = Outside
-        ; annotation_vars =
-            Type_env.Annotation_vars.create
-              scope.program.type_env
-              ~module_:scope.module_
-              ~rank:scope.rank
-        ; pending_splices = Pending_splices.create ()
-        ; pending_implicits = Pending_implicits.create ()
-        }
+      ( Scope.compile_time_outside scope
       , fun check -> check (Mode_rules.Expected.fresh modes) )
   in
   let mark = Program_env.mark scope.program in
@@ -8136,6 +8254,13 @@ and coroutine_type
      where their types are, as what they resolve to may be captured (a local
      instance); the others are the enclosing definition's. *)
   let body_implicits = Pending_implicits.create () in
+  let members_at = Implicit_specialize.frame_members_at scope ~loc in
+  let chosen = Chosen_modules.create () in
+  let held_members : Frame_members.t =
+    match members_at with
+    | Replayed members -> members
+    | Unrecorded | Decided_at _ -> Frame_members.every scope.instance_params
+  in
   let pattern_body =
     Mode_rules.Coroutine.frame modes at ~loc (fun frame ->
       let inner =
@@ -8143,6 +8268,7 @@ and coroutine_type
           yield_target = Coroutine ctx
         ; params = { Scope.Param.ty = arg_ty; mode = arg_mode } :: scope.params
         ; pending_implicits = body_implicits
+        ; chosen_into = chosen :: scope.chosen_into
         }
       in
       let modes = Scope.modes inner in
@@ -8231,7 +8357,7 @@ and coroutine_type
       ( pattern
       , Yielding_lets.check body ~report:(fun error ->
           ignore (Scope.report scope error : Error_sink.Reported.t))
-      , instance_uses t inner ~loc ))
+      , instance_uses t inner ~loc ~held:held_members ))
   in
   let pattern, body, instance_uses = pattern_body in
   settle_body_implicits scope body_implicits;
@@ -8242,10 +8368,14 @@ and coroutine_type
       body
   in
   let body_captures = captures_of body in
+  let slots = instance_slots scope instance_uses in
   Scope.add_pending_check scope (fun () ->
     let late =
       List.filter (captures_of body) ~f:(fun ident ->
-        not (List.mem body_captures ident ~equal:Typed.Ident.equal))
+        not
+          (List.mem body_captures ident ~equal:Typed.Ident.equal
+           || List.exists slots ~f:(fun (slot : _ Typed.Expr.Instance_slot.t) ->
+             Typed.Ident.equal slot.ident ident)))
     in
     if not (List.is_empty late)
     then
@@ -8257,26 +8387,49 @@ and coroutine_type
               (Coroutine_late_capture
                  { captures = List.map late ~f:Typed.Ident.to_string }))
          : Error_sink.Reported.t));
-  let reached =
-    Suspension_plan.reached
-      ~captures:body_captures
-      ~reaches:(Hashtbl.find scope.program.polymorphic_reaches)
+  let reaches =
+    Suspension_plan.reached ~captures:body_captures ~reaches:(fun ident ->
+      Option.map
+        (Hashtbl.find scope.program.polymorphic_locals ident)
+        ~f:(fun (local : Polymorphic_local.t) -> local.reaches))
   in
-  let instances, instance_lets = instance_slots scope instance_uses in
+  (* The generalised locals in scope the body may reach, whose instances it
+     makes: kept for its frame's members, decided once they are out of scope. *)
+  let polymorphic =
+    List.filter_map (body_captures @ reaches) ~f:(fun ident ->
+      Option.some_if (Suspension_plan.is_polymorphic ident) ident
+      |> Option.bind ~f:(fun ident ->
+        Option.map
+          (Hashtbl.find scope.program.polymorphic_locals ident)
+          ~f:(fun local -> ident, local)))
+    |> Typed.Ident.Map.of_alist_exn
+  in
+  let held =
+    match members_at with
+    | Replayed _ | Unrecorded -> Held_instances.decided held_members
+    | Decided_at _ -> Held_instances.undecided ()
+  in
+  let plan_holding slots =
+    Suspension_plan.create
+      ~id
+      ~arg:pattern
+      ~body
+      ~reached:reaches
+      ~instances:
+        (List.map slots ~f:(fun (slot : _ Typed.Expr.Instance_slot.t) ->
+           slot.ident))
+      ~unboxed_closure
+      ~stamps:scope.program.stamps
+      ~level:scope.level
+  in
+  (* Until it is decided what the frame holds, it may hold every candidate. *)
   let plan =
     if Option.is_none (Program_env.reported_since scope.program ~since:mark)
-    then
-      Some
-        (Suspension_plan.create
-           ~id
-           ~arg:pattern
-           ~body
-           ~reached
-           ~instances
-           ~unboxed_closure
-           ~stamps:scope.program.stamps
-           ~level:scope.level)
+    then Some (plan_holding slots)
     else None
+  in
+  let instances =
+    List.map slots ~f:(fun (slot : _ Typed.Expr.Instance_slot.t) -> slot.ident)
   in
   (* A generalized local's generic variables are its own, instantiated where it
      is used, not the frame's; a value of an implicit argument is held by
@@ -8292,7 +8445,7 @@ and coroutine_type
     | Some plan -> Suspension_plan.captures plan
     | None ->
       instances
-      @ List.filter (body_captures @ reached) ~f:(fun ident ->
+      @ List.filter (body_captures @ reaches) ~f:(fun ident ->
         not (List.mem instances ident ~equal:Typed.Ident.equal))
   in
   let base_args =
@@ -8318,7 +8471,7 @@ and coroutine_type
       ; modes = coroutine_modes
       }
   in
-  let node =
+  let literal =
     expr_node
       ~loc
       (Coroutine
@@ -8328,14 +8481,52 @@ and coroutine_type
          ; ret_annot
          ; unboxed_closure
          ; body
-         ; reached
-         ; instances
+         ; reached = reaches
+         ; instances = slots
+         ; held
          })
       ty
   in
   Option.iter plan ~f:(fun plan ->
     check_suspensions scope plan;
-    record_frame_info scope plan ~frame_args ~copy:of_checked_literal ~loc;
+    (match members_at with
+     | Unrecorded | Replayed _ ->
+       record_frame_info scope plan ~frame_args ~copy:of_checked_literal ~loc
+     | Decided_at key ->
+       (* Until the body's implicit arguments are chosen, the frame may hold
+          every candidate, as the body's own uses of it see it (a [Copy] of it,
+          in this check, which is never run); then what it decides. *)
+       if not of_checked_literal
+       then
+         record_frame_info scope plan ~frame_args ~copy:of_checked_literal ~loc;
+       Scope.add_pending_check scope (fun () ->
+         (* What the body captures once the literals nested in it have decided
+            what they hold. *)
+         let captures = captures_of body in
+         let reached =
+           Suspension_plan.reached ~captures ~reaches:(fun ident ->
+             Option.map
+               (Map.find polymorphic ident)
+               ~f:(fun (local : Polymorphic_local.t) -> local.reaches))
+         in
+         let members =
+           Frame_members.decide
+             scope.program
+             scope.instance_params
+             ~body
+             ~captures:(captures @ reached)
+             ~chosen
+             ~polymorphic:
+               (List.filter_map (captures @ reached) ~f:(Map.find polymorphic))
+         in
+         Program_env.record_frame_members scope.program key members;
+         Held_instances.decide held members;
+         record_frame_info
+           scope
+           (plan_holding (Typed.Expr.Instance_slot.held_exn slots held))
+           ~frame_args
+           ~copy:of_checked_literal
+           ~loc));
     Scc_frame.add_frame_check
       scope.scc
       (Frame_recursion.Pending.create
@@ -8348,8 +8539,7 @@ and coroutine_type
            (List.map
               scope.instance_params
               ~f:(fun (param : Instance_param.t) : Frame_recursion.Instance.t ->
-                { name = param.name
-                ; argument = param.argument.path
+                { argument = param.argument.path
                 ; type_ =
                     (fun (ref : Frames.Instance_type.t) ->
                       Option.map
@@ -8362,25 +8552,11 @@ and coroutine_type
                             t
                             scope.program.type_env
                             ~viewpoint:scope.module_
-                            (Type.TCon (name, []))))
+                            (Type.TCon (name, ref.args))))
                 }))
          ~arg:pattern
          ~body));
-  List.fold_right instance_lets ~init:node ~f:(fun (ident, value) in_ ->
-    expr_node
-      ~loc
-      (Let
-         { ident
-         ; args = []
-         ; annots = []
-         ; result_annot = None
-         ; mode = None
-         ; generalized = false
-         ; yielding = false
-         ; body = value
-         ; in_
-         })
-      in_.ty)
+  literal
 
 (* [lower], the type of a specialisation of code to implicit arguments, is a
    subtype of [upper], the code's type at the call. The frame of a coroutine
@@ -8390,7 +8566,15 @@ and coroutine_type
    ([instance_uses]) and its values have the types the code's have there
    ([same_held]), and frames of both are resumed through the frame
    ([Frames.mark_resumed_through_frame]). *)
-and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
+and subtypes_specialisation
+  ?(template : Toplevel_binding.t option)
+  ?viewpoint
+  t
+  (scope : Scope.t)
+  ~lower
+  ~upper
+  ~loc
+  =
   let literals = Queue.create () in
   let in_upper = Coroutine_id.Hash_set.create () in
   let seal_failed (value : Canonical_name.t) =
@@ -8433,7 +8617,7 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
     Scope.subtypes ?viewpoint t scope ~lower ~upper ~loc
   in
   let result = subtypes ~lower ~upper in
-  Queue.iter literals ~f:(fun (var, literal, args) ->
+  let check_literal pending (var, literal, args) =
     let own = Type.TFrame { id = Literal literal; args } in
     match Type.canonical_ty var with
     | TFrame { id = Literal code; args = code_args }
@@ -8441,17 +8625,14 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
       let frames = scope.program.frames in
       let share () =
         match
-          ( Frames.find_literal frames code
-          , Frames.find_literal frames literal
-          , Frames.instance_types frames code )
+          Frames.find_literal frames code, Frames.find_literal frames literal
         with
-        | _, _, Some Constructors_held -> ()
-        | Some code_decl, Some decl, _
+        | Some code_decl, Some decl
           when Frame_decl.same_shape code_decl decl
                && same_held t scope code_decl ~code_args decl ~args ->
           Frames.mark_resumed_through_frame frames code;
           Frames.mark_resumed_through_frame frames literal
-        | Some code_decl, Some decl, _ ->
+        | Some code_decl, Some decl ->
           ignore
             (Scope.report
                scope
@@ -8465,7 +8646,7 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
                            (code_decl.held_apart @ decl.held_apart)
                      }))
              : Error_sink.Reported.t)
-        | None, _, _ | _, None, _ -> ()
+        | None, _ | _, None -> ()
       in
       (match
          ( Frames.find_literal frames code
@@ -8474,9 +8655,22 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
        with
        | Some _, Some _, Some _ -> share ()
        | None, _, _ | _, None, _ | _, _, None ->
-         Scope.add_pending_check scope share)
-    | _ -> ignore (subtypes ~lower:own ~upper:var : bool));
-  result
+         Pending_implicits.add_check pending share)
+    | _ -> ignore (subtypes ~lower:own ~upper:var : bool)
+  in
+  (* During recursion the specialisation may finish first. Let the generic body
+     determine its own frame before relating the two literals. *)
+  match template with
+  | Some { state = In_progress { body = None; pending_implicits; _ }; _ } ->
+    if not (Queue.is_empty literals)
+    then (
+      Pending_implicits.add_check pending_implicits (fun () ->
+        Queue.iter literals ~f:(check_literal pending_implicits));
+      Pending_implicits.forward scope.pending_implicits ~outer:pending_implicits);
+    result
+  | _ ->
+    Queue.iter literals ~f:(check_literal scope.pending_implicits);
+    result
 
 (* Whether [code]'s frame at [code_args] holds values of the same types, alike,
    as [literal]'s, a specialisation's copy of it, at [args]. *)
@@ -8488,6 +8682,12 @@ and same_held
   (decl : Frame_decl.t)
   ~args
   =
+  (* A local implicit function can be specialised before its enclosing component
+     closes the generic frame. Open its parameter types at the call's arguments
+     just as for an already closed frame. *)
+  let code_decl =
+    Frame_decl.abstract_self_types code_decl ~id:(fun () -> Fresh.id t)
+  in
   let held_at (decl : Frame_decl.t) args =
     match
       Scheme.instantiate
@@ -8547,9 +8747,11 @@ and held_apart (scope : Scope.t) ~captures =
    arguments of the functions around it that its frame holds
    ([Typed.Expr.Desc.Coroutine]'s [instances]), as its body's own uses are: a
    local it captures, or what to bind outside it for it to capture. *)
-and instance_uses t (inner : Scope.t) ~loc =
+and instance_uses t (inner : Scope.t) ~loc ~(held : Frame_members.t) =
   List.concat_map inner.instance_params ~f:(fun (param : Instance_param.t) ->
-    List.filter_map param.members ~f:(fun path ->
+    let key = Instance_param.key param in
+    Held_members.find_exn held key
+    |> List.filter_map ~f:(fun path ->
       let name = String.concat ~sep:"." (param.name :: path) in
       match Local_module.find_value inner.program param.argument path with
       | None -> None
@@ -8564,20 +8766,23 @@ and instance_uses t (inner : Scope.t) ~loc =
              ~name
              binding
          with
-         | Ok expr -> Some (name, expr)
+         | Ok expr -> Some ((key, path), name, expr)
          | Error error ->
            ignore (Scope.report inner error : Error_sink.Reported.t);
            None)))
 
-(* The locals a coroutine's frame holds for [instance_uses], and the [let]s
-   binding those that are not locals already, outermost first. *)
+(* The slots of a coroutine's frame for [instance_uses]: a local, or a fresh one
+   the literal binds to the use. *)
 and instance_slots (scope : Scope.t) uses =
-  List.fold_right
+  List.map
     uses
-    ~init:([], [])
-    ~f:(fun (name, (expr : Typed.Expr.t)) (idents, lets) ->
+    ~f:
+      (fun
+        (member, name, (expr : Typed.Expr.t))
+        : Typed.Expr.t Typed.Expr.Instance_slot.t
+      ->
       match expr.desc with
-      | Var (Bound (Local ident), []) -> ident :: idents, lets
+      | Var (Bound (Local ident), []) -> { member; ident; value = None }
       | _ ->
         let ident =
           Program_env.bind
@@ -8586,7 +8791,7 @@ and instance_slots (scope : Scope.t) uses =
             expr.ty
             ~level:scope.level
         in
-        ident :: idents, (ident, expr) :: lets)
+        { member; ident; value = Some expr })
 
 (* Settles the obligations of a coroutine's body whose types are known, before
    its frame is laid out; forwards the others to [scope]'s. *)
@@ -8603,8 +8808,9 @@ and settle_body_implicits (scope : Scope.t) body_implicits =
   loop ();
   Pending_implicits.forward body_implicits ~outer:scope.pending_implicits
 
-and extend_frames t (scope : Scope.t) =
+and extend_frames ?(implicit_params = []) t (scope : Scope.t) =
   Frame_recursion.extend
+    ~implicit_params
     t
     ~frames:scope.program.frames
     (Scc_frame.frame_checks scope.scc)
@@ -9172,19 +9378,7 @@ and apply_macro_type
       Type_env.without_active_implicit_modes program.type_env ~f:(fun () ->
         match scope.quote with
         | None ->
-          let outside =
-            { scope with
-              level = scope.level - 1
-            ; yield_target = Outside
-            ; annotation_vars =
-                Type_env.Annotation_vars.create
-                  program.type_env
-                  ~module_:scope.module_
-                  ~rank:scope.rank
-            ; pending_splices = Pending_splices.create ()
-            ; pending_implicits = Pending_implicits.create ()
-            }
-          in
+          let outside = Scope.compile_time_outside scope in
           let outside, macro_expr =
             match scope.functor_body_site with
             | None -> outside, macro_expr

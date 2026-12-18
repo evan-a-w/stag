@@ -101,8 +101,9 @@ type t =
   ; local_implicits : Implicit_resolve.Local_implicit.t list list
   ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
-  ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
+  ; local_spec_memo : (Env.Entry.t * Local_module.t list) Local_spec_key.Table.t
   ; local_struct : Local_module.t option
+  ; expanding_functors : Module_path.Set.t
   ; implicit_instance : Type_env.Implicit_instance.t option
   (** Of the implicit module whose body an application of it checks. *)
   ; quote : quote option
@@ -144,6 +145,10 @@ type t =
   (** At the code: those of its module, changed by enclosing [warning]
       attributes. *)
   ; yield_target : Yield_target.t
+  ; chosen_into : Chosen_modules.t list
+  (** Of the code the code is in whose implicit arguments are collected (the
+      coroutine literals and the definitions of locals around it): each gets
+      what is chosen here. *)
   ; check_modes : bool
   (** [false] only in [check_run_code], where static checking has already
       verified modes and run-time elaboration only needs types for lowering. *)
@@ -229,6 +234,11 @@ val embeddable
   -> known_stage:(Mode.Var.t -> Mode.Stage.t)
   -> finality:Var_layout.Finality.t
   -> [ `No | `Wait | `Yes ]
+
+(** The scope of compile-time code (a splice's or a macro's) written outside any
+    quote in [t]: run while [t] is checked, so not part of a generic body that
+    only its specialisations run, even where [t] is. *)
+val compile_time_outside : t -> t
 
 val fresh_ty : Fresh.t -> t -> Type.ty
 val join_ty : Fresh.t -> t -> Type.ty

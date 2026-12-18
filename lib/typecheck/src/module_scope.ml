@@ -187,7 +187,7 @@ and t =
   }
 
 and argument_view =
-  { names : Canonical_name.Set.t Lazy.t
+  { args : Module_path.t list
   ; seen_from : t
   }
 
@@ -6887,6 +6887,14 @@ let find_type_ordered t path ~loc ~unbound =
   find_ordered ~modules_ordered:true t Type path ~loc ~unbound
 ;;
 
+let local_functor_body (t : t) =
+  let m = followed t.module_ in
+  match m.functor_, m.enclosing with
+  | Some { params; result; body; compiled = None }, Some enclosing ->
+    Some (enclosing, params, result, body)
+  | _ -> None
+;;
+
 let functor_definition (t : t) =
   let m = followed t.module_ in
   match m.functor_, m.implicit_module, m.enclosing with
@@ -7215,7 +7223,7 @@ let with_viewer_of ~viewer (target : t) : t =
 
 module Argument_view = struct
   type nonrec t = argument_view =
-    { names : Canonical_name.Set.t Lazy.t
+    { args : Module_path.t list
     ; seen_from : t
     }
 end
@@ -7225,3 +7233,12 @@ let with_argument_view view t =
 ;;
 
 let argument_views t = t.argument_views
+
+let rec resolver_of t path =
+  match
+    List.find t.argument_views ~f:(fun view ->
+      List.mem view.args path ~equal:Module_path.equal)
+  with
+  | Some view -> resolver_of view.seen_from path
+  | None -> t
+;;

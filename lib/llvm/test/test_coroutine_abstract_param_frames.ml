@@ -334,7 +334,8 @@ let _ =
 ;;
 
 let%expect_test "sealing a frame that holds a parameter's type reports that, \
-                 and the rest of the mismatch too" =
+                 and the rest of the mismatch too"
+  =
   print_check_errors
     {|
 module type Mk = sig
@@ -372,12 +373,166 @@ let _ =
 
   print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])
 |};
-  [%expect {| |}]
+  [%expect
+    {|
+    The signature seals the frame of go, but its implementation's frame holds values of K.t, the abstract type of its implicit parameters: it is laid out as each implicit argument has it, so it is no one frame. Leave the frame unsealed, or name the type in the implicit parameter's signature (with type t = 'a)
+    The value go has type {K : Mk} -> unit -> (unit =[int]=> int)[<coroutine at test.stag:24:4-64>], which is not as general as the type {K : Mk} -> unit -> (unit =[int]=> string)[<frame 0 of M.go>] of the signature
+    This expression has type int but an expression was expected of type string
+    This expression has type int but an expression was expected of type string
+    No implicit `Coroutine` for t = (unit =[int]=> string)[<frame 0 of M.go>], arg = unit, yield = int, ret = int: Coroutine_frame is the instance, which determines arg = unit, yield = int, ret = string
+    No implicit `Coroutine` for t = (unit =[int]=> string)[<frame 0 of M.go>], arg = unit, yield = int, ret = int: Coroutine_frame is the instance, which determines arg = unit, yield = int, ret = string
+    |}]
 ;;
 
-let%expect_test "a held value of a parameter's type constructor is reported \
-                 at the coroutine" =
-  print_check_errors
+let%expect_test "nested literals and copies of frames in generic code" =
+  diff_source
+    ~js:true
+    {|
+type counted = { id : int }
+implicit module Counted : Copy with type t = counted = struct
+  type t = counted
+  let free (_ : t @ local) = ()
+  let copy (x : t) = { id = Int.add x.id 10 }
+end
+let finish (co : (unit =[int]=> int)['k]) =
+  let mut co = co in
+  let _ = resume (&co) () in
+  match resume (&co) () with
+  | Return v -> print_endline (Int.to_string v)
+  | Yield _ -> ()
+let outer {C : Copy with type t = counted} (x : counted) =
+  fun (_ : unit) =>
+    (yield 0;
+     let mut inner = fun (_ : unit) => (yield 0; x.id) in
+     let _ = resume (&inner) () in
+     let mut inner2 = copy inner in
+     let a = match resume (&inner) () with Return v -> v | Yield v -> v in
+     let b = match resume (&inner2) () with Return v -> v | Yield v -> v in
+     free inner2;
+     Int.add a b)
+let twice {C : Copy with type t = counted} (x : counted) =
+  let mut co = fun (_ : unit) => (yield 0; C.free x; x.id) in
+  let _ = resume (&co) () in
+  let mut co2 = copy co in
+  let a = match resume (&co) () with Return v -> v | Yield v -> v in
+  let b = match resume (&co2) () with Return v -> v | Yield v -> v in
+  free co2;
+  Int.add a b
+let aliased {C : Copy with type t = counted} (x : counted) =
+  let implicit module L : Copy with type t = counted = C in
+  fun (_ : unit) => (yield 0; let y = copy x in free y; y.id)
+let inside {C : Copy with type t = counted} (x : counted) =
+  fun (_ : unit) =>
+    (yield 0;
+     let implicit module L : Copy with type t = counted = C in
+     let y = copy x in free y; y.id)
+let outside {C : Copy} (x : C.t) =
+  let k {D : Copy} (y : D.t) = let z = D.copy y in D.free z; C.free x; 6 in
+  fun (_ : unit) => (yield 0; k { id = 3 })
+let nested {C : Copy} (x : C.t) =
+  let g {D : Copy} (y : D.t) =
+    fun (_ : unit) => (yield 0; let z = D.copy y in D.free z; C.free x; 1)
+  in
+  finish (g {Counted} { id = 1 });
+  finish (g x)
+let _ =
+  nested { id = 2 };
+  finish (outside { id = 1 });
+  finish (outer { id = 1 });
+  print_endline (Int.to_string (twice { id = 1 }));
+  let base = 5 in
+  let implicit module Local : Copy with type t = counted = struct
+    type t = counted
+    let free (_ : t @ local) = ()
+    let copy (x : t) = { id = Int.add x.id base }
+  end in
+  finish (outer { id = 1 });
+  finish (aliased {Local} { id = 1 });
+  finish (inside {Local} { id = 1 })
+|};
+  [%expect {|
+    1
+    1
+    6
+    12
+    12
+    7
+    6
+    6
+  |}]
+;;
+
+let%expect_test "a local implicit functor runs once for multiple applications \
+                 of its constructor"
+  =
+  diff_source
+    ~js:true
+    {|
+module type Mk = sig
+  type u
+  type t['a]
+  val make : 'a -> t['a]
+  val get : t['a] -> 'a
+end
+module Pair = struct
+  type u = int
+  type t['a] = 'a * int
+  let make x = (x, 2)
+  let get (p : t['a]) = match p with (x, _) -> x
+end
+module type Tag = sig type t val n : int end
+implicit module Lift {E : Tag} : Mk with type u = list[E.t] = struct
+  type u = list[E.t]
+  type t['a] = 'a * int
+  let count = (print_endline "lift"; E.n)
+  let make x = (x, count)
+  let get (p : t['a]) = match p with (x, _) -> x
+end
+let go {K : Mk} x = (K.make x, K.make "held")
+let run n =
+  let module M = struct type t = int let nonrec n = n end in
+  go {Lift(M)} 7
+let _ = match run 2 with (i, s) -> (print_endline (Pair.get s); print_int (Pair.get i))
+|};
+  [%expect {|
+    lift
+    held
+    7
+  |}]
+;;
+
+let%expect_test "two applications of the same abstract constructor" =
+  diff_source
+    ~js:true
+    {|
+module type Mk = sig
+  type t['a]
+  val make : 'a -> t['a]
+  val get : t['a] -> 'a
+end
+module Pair = struct
+  type t['a] = 'a * int
+  let make x = (x, 2)
+  let get (p : t['a]) = match p with (x, _) -> x
+end
+let go {K : Mk} (_ : unit) =
+  fun (_ : unit) =>
+    (let x = K.make 7 in let y = K.make "held" in
+     yield 0; print_endline (K.get y); K.get x)
+let _ =
+  let mut co = go {Pair} () in
+  let _ = resume (&co) () in
+  match resume (&co) () with Return n -> print_int n | Yield _ -> ()
+|};
+  [%expect {|
+    held
+    7
+  |}]
+;;
+
+let%expect_test "a frame holds an application of an abstract type constructor" =
+  diff_source
+    ~js:true
     {|
 module type Mk = sig
   type t['a]
@@ -407,7 +562,70 @@ let _ =
   let _ = resume (&b) () in
   let ra = match resume (&a) () with Return v -> v | Yield n -> n in
   let rb = match resume (&b) () with Return v -> v | Yield n -> n in
-  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb])
+  print_endline (Core.String.concat ", " [Int.to_string ra; Int.to_string rb]);
+  let local_go {K : Mk} (_ : unit) =
+    fun (_ : unit) => (let y = K.make 1 in yield 0; K.get y)
+  in
+  let mut x = local_go {Small} () in
+  let mut y = local_go {Big} () in
+  let _ = resume (&x) () in
+  let _ = resume (&y) () in
+  let rx = match resume (&x) () with Return v -> v | Yield n -> n in
+  let ry = match resume (&y) () with Return v -> v | Yield n -> n in
+  print_endline (Core.String.concat ", " [Int.to_string rx; Int.to_string ry])
 |};
-  [%expect {| |}]
+  [%expect {|
+    15, 1
+    1, 15
+  |}]
+;;
+
+let%expect_test "a frame holds the values of its implicit parameters' members, \
+                 static or local"
+  =
+  diff_source
+    {|
+type counted = { id : int }
+implicit module Counted : Copy with type t = counted = struct
+  type t = counted
+  let free (_ : t @ local) = ()
+  let copy (x : t) = { id = Int.add x.id 10 }
+end
+
+let size_of_val (_ : 'a) : int = Stag.Layout.size_of (type 'a : Stag.Type.t['a])
+
+let plain (_ : unit) = fun (_ : unit) => (yield 0; 1)
+let uses_none {C : Copy} (_ : C.t) = fun (_ : unit) => (yield 0; 1)
+let uses_copy {C : Copy} (x : C.t) =
+  fun (_ : unit) => (yield 0; let y = C.copy x in C.free y; 2)
+let uses_copy_and_free {C : Copy} (x : C.t) =
+  fun (_ : unit) => (yield 0; C.free x; 3)
+
+let _ =
+  let c = { id = 1 } in
+  print_endline (Int.to_string (size_of_val (plain ())));
+  print_endline (Int.to_string (size_of_val (uses_none c)));
+  print_endline (Int.to_string (size_of_val (uses_copy c)));
+  print_endline (Int.to_string (size_of_val (uses_copy_and_free c)));
+  let base = 5 in
+  let implicit module Local : Copy with type t = counted = struct
+    type t = counted
+    let free (_ : t @ local) = ()
+    let copy (x : t) = { id = Int.add x.id base }
+  end in
+  print_endline (Int.to_string (size_of_val (uses_none c)));
+  print_endline (Int.to_string (size_of_val (uses_copy c)));
+  let mut co = uses_copy c in
+  let _ = resume (&co) () in
+  match resume (&co) () with Return v -> print_int v | Yield _ -> ()
+|};
+  [%expect {|
+    16
+    16
+    40
+    32
+    16
+    40
+    2
+    |}]
 ;;

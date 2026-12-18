@@ -54,8 +54,9 @@ module Opened : sig
       the frame type [got] has there. *)
   val literals_at_sealed : t -> got:Type.ty -> (Coroutine_id.t * Type.ty) list
 
-  (** [ty t] with the sealed frames where [got] has these [literals] as [got]
-      has them: what is left to check of [got] once they are reported. *)
+  (** [ty t] with the sealed frames where [got] has these [literals] as
+      [Type.error], which unifies with them: what is left to check of [got] once
+      they are reported. *)
   val ty_with_literals
     :  Fresh.t
     -> t
