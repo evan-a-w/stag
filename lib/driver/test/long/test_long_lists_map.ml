@@ -25,7 +25,8 @@ let%expect_test "the parts have the fuel of one program of them all" =
   print_s [%message (total : int)];
   [%expect
     {|
-    ((Map 220) (Append 260) (Sort 110) (Sort_runs 570) (Fold 180) (Result 160))
+    ((Map 220) (Append 260) (Sort 110) (Sort_two_runs 500) (Sort_scrambled 70)
+     (Fold 180) (Result 160))
     (total 1500)
     |}]
 ;;

@@ -10,7 +10,8 @@ module Part : sig
     | Map
     | Append
     | Sort
-    | Sort_runs
+    | Sort_two_runs
+    | Sort_scrambled
     | Fold
     | Result
   [@@deriving enumerate, sexp_of]
