@@ -2,7 +2,6 @@
    chunked pointer-stable shadow stack. Matches c_runtime/stag_stack.c. *)
 
 let data_seg_bytes = 65536
-let shadow_seg_bytes = 65536
 
 let ds_offset_bits = 40
 let ds_depth_bits = 24
@@ -399,15 +398,9 @@ let ds_segment_end (s : int) : Unsafe.Raw_ptr.t =
  * Compiled code pushes and pops frames inline (see docs/perf-calls.md) on the
  * state stag_os_shadow_stack (stag_os_shim.c), at the Abi.shadow_stack_off_*
  * offsets; a frame is [prev; desc; data...] at the Abi.shadow_frame_off_*
- * offsets. Each chunk is 48 bytes of header, then frames:
- *   0: prev chunk (ptr)
- *   8: next chunk, kept for reuse (ptr)
- *  16: limit (ptr)
- *  24: saved top, 32: saved limit, 40: saved chunk start (of the previous
- *      chunk, restored when the first frame of this one is popped)
+ * offsets. Frames live in chunks, at Abi.ss_chunk_off_* offsets (see
+ * lib/runtime/gen/gen_abi.ml).
  * ========================================================================= *)
-
-let ss_chunk_hdr_bytes = 48
 
 let mut g_ss_chunk = Unsafe.Raw_ptr.null
 let mut g_ss_bottom = Unsafe.Raw_ptr.null
@@ -429,19 +422,19 @@ let ss_frame_num_words (f : Unsafe.Raw_ptr.t) : int =
 
 let ss_top (_ : unit) : Unsafe.Raw_ptr.t = ss_get Abi.shadow_stack_off_frame
 
-let chunk_prev (c : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr c 0
-let chunk_next (c : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr c 8
-let chunk_limit (c : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr c 16
-let chunk_frames (c : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add c ss_chunk_hdr_bytes
+let chunk_prev (c : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr c Abi.ss_chunk_off_prev
+let chunk_next (c : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr c Abi.ss_chunk_off_next
+let chunk_limit (c : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr c Abi.ss_chunk_off_limit
+let chunk_frames (c : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add c Abi.ss_chunk_header_bytes
 
 let new_chunk (frame_bytes : int) : Unsafe.Raw_ptr.t =
   let cap =
-    match Int.ugt frame_bytes shadow_seg_bytes with
+    match Int.ugt frame_bytes Abi.shadow_chunk_bytes with
     | true -> frame_bytes
-    | false -> shadow_seg_bytes
+    | false -> Abi.shadow_chunk_bytes
   in
-  let c = State.xcalloc 1 (Int.add ss_chunk_hdr_bytes cap) in
-  Unsafe.Raw_ptr.store_ptr c 16 (Unsafe.Raw_ptr.add c (Int.add ss_chunk_hdr_bytes cap));
+  let c = State.xcalloc 1 (Int.add Abi.ss_chunk_header_bytes cap) in
+  Unsafe.Raw_ptr.store_ptr c Abi.ss_chunk_off_limit (Unsafe.Raw_ptr.add c (Int.add Abi.ss_chunk_header_bytes cap));
   c
 
 let ss_init (_ : unit) : unit =
@@ -493,20 +486,20 @@ let ss_next_chunk (bytes : int) : Unsafe.Raw_ptr.t =
         after
     in
     let c = new_chunk bytes in
-    Unsafe.Raw_ptr.store_ptr c 0 cur;
-    Unsafe.Raw_ptr.store_ptr c 8 after;
+    Unsafe.Raw_ptr.store_ptr c Abi.ss_chunk_off_prev cur;
+    Unsafe.Raw_ptr.store_ptr c Abi.ss_chunk_off_next after;
     (match Unsafe.Raw_ptr.is_null after with
      | true -> ()
-     | false -> Unsafe.Raw_ptr.store_ptr after 0 c);
-    Unsafe.Raw_ptr.store_ptr cur 8 c;
+     | false -> Unsafe.Raw_ptr.store_ptr after Abi.ss_chunk_off_prev c);
+    Unsafe.Raw_ptr.store_ptr cur Abi.ss_chunk_off_next c;
     c
 
 let shadow_enter_chunk (bytes : int) : Unsafe.Raw_ptr.t =
   State.require_init ();
   let c = ss_next_chunk bytes in
-  Unsafe.Raw_ptr.store_ptr c 24 (ss_get Abi.shadow_stack_off_top);
-  Unsafe.Raw_ptr.store_ptr c 32 (ss_get Abi.shadow_stack_off_limit);
-  Unsafe.Raw_ptr.store_ptr c 40 (ss_get Abi.shadow_stack_off_chunk_start);
+  Unsafe.Raw_ptr.store_ptr c Abi.ss_chunk_off_saved_top (ss_get Abi.shadow_stack_off_top);
+  Unsafe.Raw_ptr.store_ptr c Abi.ss_chunk_off_saved_limit (ss_get Abi.shadow_stack_off_limit);
+  Unsafe.Raw_ptr.store_ptr c Abi.ss_chunk_off_saved_chunk_start (ss_get Abi.shadow_stack_off_chunk_start);
   g_ss_chunk <- c;
   let frames = chunk_frames c in
   ss_set Abi.shadow_stack_off_chunk_start frames;
@@ -516,9 +509,9 @@ let shadow_enter_chunk (bytes : int) : Unsafe.Raw_ptr.t =
 
 let shadow_leave_chunk (_ : unit) : unit =
   let c = g_ss_chunk in
-  ss_set Abi.shadow_stack_off_top (Unsafe.Raw_ptr.load_ptr c 24);
-  ss_set Abi.shadow_stack_off_limit (Unsafe.Raw_ptr.load_ptr c 32);
-  ss_set Abi.shadow_stack_off_chunk_start (Unsafe.Raw_ptr.load_ptr c 40);
+  ss_set Abi.shadow_stack_off_top (Unsafe.Raw_ptr.load_ptr c Abi.ss_chunk_off_saved_top);
+  ss_set Abi.shadow_stack_off_limit (Unsafe.Raw_ptr.load_ptr c Abi.ss_chunk_off_saved_limit);
+  ss_set Abi.shadow_stack_off_chunk_start (Unsafe.Raw_ptr.load_ptr c Abi.ss_chunk_off_saved_chunk_start);
   g_ss_chunk <- chunk_prev c
 
 let shadow_push_frame (frame_desc : int) : Unsafe.Raw_ptr.t =
@@ -531,7 +524,7 @@ let shadow_push_frame (frame_desc : int) : Unsafe.Raw_ptr.t =
   let n_words = Header.fixed_size_words frame_desc in
   let max_words =
     Unsafe.Int.udiv
-      (Int.sub (Header.u64_max ()) (Int.add Abi.shadow_frame_header_bytes ss_chunk_hdr_bytes))
+      (Int.sub (Header.u64_max ()) (Int.add Abi.shadow_frame_header_bytes Abi.ss_chunk_header_bytes))
       8
   in
   (match Int.ugt n_words max_words with

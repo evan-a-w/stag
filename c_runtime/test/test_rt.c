@@ -2622,10 +2622,8 @@ static void test_quote_build_and_erase(void) {
     CHECK(read_u64_at(at_pair + 40) == STAG_LIFT_EXPR_VAR);
     CHECK(stag_str_eq(read_ptr_at(at_pair + 40 + 16), "off"));
 
-    /* The serialized code is stored before the result is allocated, so into
-     * a root. */
-    roots[3] = stag_rt_code_erase_run(rt, roots[2], "t.stag:11", &roots[4]);
-    void *ser_ptr = roots[4];
+    void *ser_ptr = NULL;
+    roots[3] = stag_rt_code_erase_run(rt, roots[2], "t.stag:11", &ser_ptr);
     CHECK(stag_string_len(ser_ptr) > 0U);
     CHECK((uint8_t)stag_string_data(ser_ptr)[RUN_BODY + 0U] == STAG_EXPR_AT_OFFSET);
     qbuf_free(&tmpl);
@@ -2866,8 +2864,8 @@ static void test_quote_viewpoint_erase(void) {
 
     /* Written for a run, the code keeps its viewpoint (12), and the splice its
      * VIEWPOINT node (the outer code's instance and the spliced one's). */
-    roots[2] = stag_rt_code_erase_run(rt, roots[1], "vp.stag:4b", &roots[3]);
-    void *ser = roots[3];
+    void *ser = NULL;
+    roots[2] = stag_rt_code_erase_run(rt, roots[1], "vp.stag:4b", &ser);
     const uint8_t *ser_bytes = (const uint8_t *)stag_string_data(ser);
     uint32_t ser_vp = 0;
     memcpy(&ser_vp, ser_bytes + RUN_BODY_OF(2U) - TEST_LOC_BYTES - 4U,

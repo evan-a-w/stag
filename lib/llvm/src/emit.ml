@@ -189,6 +189,25 @@ let fn_can_collect (fn : Core_ir.Fn.t) =
       Core_ir.Instr.Op.can_collect ins.op))
 ;;
 
+(* Frames of functions that can't collect are allocas: the GC never sees them. *)
+let needs_shadow_frame (fn : Core_ir.Fn.t) =
+  Option.is_some fn.frame && fn_can_collect fn
+;;
+
+(* Freestanding code (the Stag runtime) implements the shadow stack: pushing a
+   frame on it could recurse into it. *)
+let validate_no_shadow_frames (functions : Core_ir.Fn.t Core_ir.Fn_id.Map.t) =
+  match Map.data functions |> List.filter ~f:needs_shadow_frame with
+  | [] -> Ok ()
+  | fns ->
+    Or_error.error_s
+      [%message
+        "Stag_llvm.Emit: freestanding functions would push shadow frames"
+          ~fns:
+            (List.map fns ~f:(fun (fn : Core_ir.Fn.t) -> fn.id, fn.name)
+             : (Core_ir.Fn_id.t * string) list)]
+;;
+
 let emitted_reserved_symbols =
   [ "main"
   ; shadow_current_symbol
@@ -424,6 +443,11 @@ module Make (B : Ir_builder_intf.S) = struct
     in
     let%bind.Or_error () =
       validate_exports ~freestanding program.externs program.functions
+    in
+    let%bind.Or_error () =
+      if freestanding
+      then validate_no_shadow_frames program.functions
+      else Ok ()
     in
     let%bind.Or_error entry_fn_opt =
       if freestanding || Option.is_some jit
@@ -1186,7 +1210,7 @@ module Make (B : Ir_builder_intf.S) = struct
         match fn.frame with
         | None -> Frame.No_frame, prologue
         | Some { bytes; ptr_bitmap } ->
-          if not (fn_can_collect fn)
+          if not (needs_shadow_frame fn)
           then (
             let size_words = (bytes + 7) / 8 in
             let desc =

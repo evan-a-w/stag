@@ -27,7 +27,7 @@ let stag_rt_init (argc : C.int) (argv : C.ptr) : unit =
    | true -> rt_shutdown_impl ()
    | false -> ());
   Header.ensure_empty_atoms ();
-  let _ = .~(Cstr.put_cstr_lit .< State.g_fatal_buf >. .< 0 >. "STAG_GC_DEBUG") in
+  let _ = .~(Cstr.put_cstr_lit .< State.g_fatal_buf >. .< 0 >. Abi.gc_debug_env_var) in
   State.g_debug <- Bool.not (Unsafe.Raw_ptr.is_null (Os.c_getenv State.g_fatal_buf));
   Heap.init ();
   Stack.init ();

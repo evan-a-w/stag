@@ -1,4 +1,4 @@
-(* Exception frames (fixed offsets 472..512 in LLVM's 512-byte exn alloca),
+(* Exception frames (Abi.exn_frame_*, in compiled code's exn allocas),
    exception allocation/raising, uncaught exception formatting, fatal runtime
    errors, and stag_exit. Matches c_runtime/stag_exn.c byte for byte. *)
 
@@ -8,14 +8,6 @@ let exn_failure = 2
 let exn_sys_error = 3
 let exn_fresh_id_base = 4611686018427387904
 let exn_fresh_id_max = 2305843009213693952
-
-(* Frame metadata offsets inside LLVM's 512-byte [512 x i8] exn alloca
-   (matches _Static_assert(sizeof(jmp_buf) < 472) in stag_rt.h / stag_os_shim.c). *)
-let frame_off_shadow_frame = 472
-let frame_off_region_mark = 480
-let frame_off_region_depth = 488
-let frame_off_region_pos = 496
-let frame_off_prev = 504
 
 let mut g_exn_top = Unsafe.Raw_ptr.null
 let mut g_exn_names = Unsafe.Raw_ptr.null
@@ -111,11 +103,11 @@ let register_exn_names (first_id : int) (names : Unsafe.Raw_ptr.t) (count : int)
 
 let exn_push (frame : Unsafe.Raw_ptr.t) : unit =
   State.require_init ();
-  Unsafe.Raw_ptr.store_ptr frame frame_off_shadow_frame (Stack.ss_top ());
-  Unsafe.Raw_ptr.store_i64 frame frame_off_region_mark (Stack.ds_capture_mark ());
-  Unsafe.Raw_ptr.store_i64 frame frame_off_region_depth (Stack.ds_capture_depth ());
-  Unsafe.Raw_ptr.store_i64 frame frame_off_region_pos (Stack.ds_capture_pos ());
-  Unsafe.Raw_ptr.store_ptr frame frame_off_prev g_exn_top;
+  Unsafe.Raw_ptr.store_ptr frame Abi.exn_frame_off_shadow_frame (Stack.ss_top ());
+  Unsafe.Raw_ptr.store_i64 frame Abi.exn_frame_off_region_mark (Stack.ds_capture_mark ());
+  Unsafe.Raw_ptr.store_i64 frame Abi.exn_frame_off_region_depth (Stack.ds_capture_depth ());
+  Unsafe.Raw_ptr.store_i64 frame Abi.exn_frame_off_region_pos (Stack.ds_capture_pos ());
+  Unsafe.Raw_ptr.store_ptr frame Abi.exn_frame_off_prev g_exn_top;
   g_exn_top <- frame
 
 let exn_pop (frame : Unsafe.Raw_ptr.t) : unit =
@@ -125,8 +117,8 @@ let exn_pop (frame : Unsafe.Raw_ptr.t) : unit =
    | false ->
      let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "exn_pop: frame mismatch") in
      State.fatal_msg State.g_fatal_buf n);
-  g_exn_top <- Unsafe.Raw_ptr.load_ptr frame frame_off_prev;
-  Unsafe.Raw_ptr.store_ptr frame frame_off_prev Unsafe.Raw_ptr.null
+  g_exn_top <- Unsafe.Raw_ptr.load_ptr frame Abi.exn_frame_off_prev;
+  Unsafe.Raw_ptr.store_ptr frame Abi.exn_frame_off_prev Unsafe.Raw_ptr.null
 
 let take_pending_exn (_ : unit) : Unsafe.Raw_ptr.t =
   State.require_init ();
@@ -296,14 +288,14 @@ let raise_exn (exn_block : Unsafe.Raw_ptr.t) : unit =
   match Unsafe.Raw_ptr.is_null g_exn_top with
   | false ->
     let frame = g_exn_top in
-    g_exn_top <- Unsafe.Raw_ptr.load_ptr frame frame_off_prev;
-    Unsafe.Raw_ptr.store_ptr frame frame_off_prev Unsafe.Raw_ptr.null;
+    g_exn_top <- Unsafe.Raw_ptr.load_ptr frame Abi.exn_frame_off_prev;
+    Unsafe.Raw_ptr.store_ptr frame Abi.exn_frame_off_prev Unsafe.Raw_ptr.null;
     State.g_pending_exn <- exn_block;
-    Stack.shadow_unwind (Unsafe.Raw_ptr.load_ptr frame frame_off_shadow_frame);
+    Stack.shadow_unwind (Unsafe.Raw_ptr.load_ptr frame Abi.exn_frame_off_shadow_frame);
     Stack.ds_unwind
-      (Unsafe.Raw_ptr.load_i64 frame frame_off_region_mark)
-      (Unsafe.Raw_ptr.load_i64 frame frame_off_region_depth)
-      (Unsafe.Raw_ptr.load_i64 frame frame_off_region_pos);
+      (Unsafe.Raw_ptr.load_i64 frame Abi.exn_frame_off_region_mark)
+      (Unsafe.Raw_ptr.load_i64 frame Abi.exn_frame_off_region_depth)
+      (Unsafe.Raw_ptr.load_i64 frame Abi.exn_frame_off_region_pos);
     Stack.shadow_clear_dead_region_ptrs ();
     Os.os_longjmp frame 1
   | true ->

@@ -39,18 +39,13 @@ stag_rt_t *stag_rt_create(void) {
   if (rt == NULL) {
     stag_rt_fatal("out of memory (stag_rt_create)");
   }
-  bool debug = getenv("STAG_GC_DEBUG") != NULL;
+  bool debug = getenv(STAG_GC_DEBUG_ENV_VAR) != NULL;
   rt->debug.junk_freed = debug;
   stag_heap_init_rt(rt);
   stag_static_init_rt(rt);
   stag_desc_pool_init_rt(rt);
   stag_stack_init_rt(rt);
-  stag_gc_init_rt(rt);
-  if (debug) {
-    /* No threshold: every allocation collects. */
-    rt->gc.space_overhead = 0U;
-    rt->gc.min_words = 0U;
-  }
+  stag_gc_init_rt(rt, debug);
   stag_exn_init_rt(rt);
   rt->next_quote_stamp = STAG_INITIAL_QUOTE_STAMP;
   rt->argc = 0;

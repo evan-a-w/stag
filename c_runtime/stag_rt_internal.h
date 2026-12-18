@@ -137,17 +137,7 @@ typedef struct {
  * docs/perf-calls.md). */
 typedef struct stag_shadow_frame stag_shadow_frame_t;
 
-/* Frames live in a chain of chunks. A chunk records the state of the
- * previous one to restore when its first frame is popped. */
-typedef struct stag_ss_chunk {
-  struct stag_ss_chunk *prev;
-  struct stag_ss_chunk *next; /* kept for reuse after it is left */
-  char *limit;
-  char *saved_top;
-  char *saved_limit;
-  char *saved_chunk_start;
-  char frames[];
-} stag_ss_chunk_t;
+typedef struct stag_ss_chunk stag_ss_chunk_t;
 
 typedef struct {
   struct stag_shadow_stack_abi abi;
@@ -208,15 +198,13 @@ typedef struct {
   size_t free_cap;
 } stag_capture_pool_t;
 
-/* Opt-in checks for testing, from the environment variable STAG_GC_DEBUG
+/* Opt-in checks for testing, from the environment variable STAG_GC_DEBUG_ENV_VAR
  * (see lib/llvm/src/gc_debug.mli): a default GC configuration collecting at
  * every allocation (an explicit one replaces it), and freed heap blocks
  * filled with junk so reads through a dangling pointer show. */
 typedef struct {
   bool junk_freed;
 } stag_rt_debug_t;
-
-#define STAG_RT_DEBUG_JUNK_BYTE 0xA5
 
 struct stag_rt {
   bool initialized;
@@ -358,7 +346,8 @@ bool stag_shadow_iter_roots_rt(const stag_rt_t *rt,
  * GC Internals (stag_gc.c)
  * ========================================================================= */
 
-void stag_gc_init_rt(stag_rt_t *rt);
+/* [debug]: the default configuration collects at every allocation. */
+void stag_gc_init_rt(stag_rt_t *rt, bool debug);
 void stag_gc_shutdown_rt(stag_rt_t *rt);
 
 /* =========================================================================

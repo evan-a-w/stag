@@ -129,9 +129,6 @@ static void test_block_bounds(void) {
 }
 
 static void test_immortal_and_static_invariants(void) {
-  _Static_assert(STAG_EXN_FRAME_BYTES == 512U,
-                 "STAG_EXN_FRAME_BYTES must match Exn_slot.bytes");
-
   uint64_t h_imm = stag_header_inline_bitmap(2, 2, STAG_COLOR_IMMORTAL);
   void *imm = stag_gc_alloc(h_imm);
   void *mortal = stag_gc_alloc(stag_header_bytes(8, STAG_COLOR_UNMARKED));

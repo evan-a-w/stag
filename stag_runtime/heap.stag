@@ -810,7 +810,7 @@ let mut g_sw_freed_any_region = false
 let junk_freed (block : Unsafe.Raw_ptr.t) (words : int) : unit =
   match State.g_debug with
   | true ->
-    let _ = Os.c_memset block State.junk_byte (Int.mul words 8) in
+    let _ = Os.c_memset block Abi.gc_debug_junk_byte (Int.mul words 8) in
     ()
   | false -> ()
 

@@ -289,47 +289,9 @@ typedef void (*stag_root_visit_fn)(void *userdata,
 #define STAG_EXN_FAILURE          ((int64_t)2)
 #define STAG_EXN_SYS_ERROR        ((int64_t)3)
 
-/* Exception frame ABI shared with stag_runtime/exn.stag and lib/llvm/src/emit.ml:
- * 512 bytes total, with jmp_buf at offset 0 and metadata at offsets 472..512. */
-#define STAG_EXN_FRAME_BYTES            ((size_t)512U)
-#define STAG_EXN_FRAME_OFF_SHADOW_FRAME ((size_t)472U)
-#define STAG_EXN_FRAME_OFF_REGION_MARK  ((size_t)480U)
-#define STAG_EXN_FRAME_OFF_REGION_DEPTH ((size_t)488U)
-#define STAG_EXN_FRAME_OFF_REGION_POS   ((size_t)496U)
-#define STAG_EXN_FRAME_OFF_PREV         ((size_t)504U)
-
-typedef struct stag_exn_frame {
-  jmp_buf env;
-  uint8_t env_pad[STAG_EXN_FRAME_OFF_SHADOW_FRAME - sizeof(jmp_buf)];
-  void *shadow_frame; /* innermost shadow frame at the handler */
-  stag_region_mark_t region_mark;
-  size_t region_depth;
-  uint64_t region_pos;
-  struct stag_exn_frame *prev;
-} stag_exn_frame_t;
-
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(jmp_buf) < STAG_EXN_FRAME_OFF_SHADOW_FRAME,
-               "jmp_buf must fit before Stag exn frame metadata at offset 472");
-_Static_assert(sizeof(stag_exn_frame_t) == STAG_EXN_FRAME_BYTES,
-               "stag_exn_frame_t must be 512 bytes");
-_Static_assert(offsetof(stag_exn_frame_t, env) == 0U,
-               "stag_exn_frame_t.env at offset 0");
-_Static_assert(offsetof(stag_exn_frame_t, shadow_frame) ==
-                   STAG_EXN_FRAME_OFF_SHADOW_FRAME,
-               "stag_exn_frame_t.shadow_frame at offset 472");
-_Static_assert(offsetof(stag_exn_frame_t, region_mark) ==
-                   STAG_EXN_FRAME_OFF_REGION_MARK,
-               "stag_exn_frame_t.region_mark at offset 480");
-_Static_assert(offsetof(stag_exn_frame_t, region_depth) ==
-                   STAG_EXN_FRAME_OFF_REGION_DEPTH,
-               "stag_exn_frame_t.region_depth at offset 488");
-_Static_assert(offsetof(stag_exn_frame_t, region_pos) ==
-                   STAG_EXN_FRAME_OFF_REGION_POS,
-               "stag_exn_frame_t.region_pos at offset 496");
-_Static_assert(offsetof(stag_exn_frame_t, prev) == STAG_EXN_FRAME_OFF_PREV,
-               "stag_exn_frame_t.prev at offset 504");
-#endif
+/* An exception handler's frame (struct stag_exn_frame in stag_abi.h): a
+ * jmp_buf, then what to restore when it catches. */
+typedef struct stag_exn_frame stag_exn_frame_t;
 
 /* =========================================================================
  * Explicit-Instance Runtime API
@@ -608,8 +570,7 @@ void stag_code_erase(void *code_handle,
                      uint64_t root_ty_id);
 void stag_quote_register_seals(const void *entries, uint64_t count);
 /* Serializes the typed AST of [code_handle] into a Stag string stored in
-   [*dst_ast_bytes_p] (for [stag_jit_run]; it must be a GC root, as the
-   result is allocated after), and returns a block of
+   [*dst_ast_bytes_p] (for [stag_jit_run]), and returns a block of
    [count][type id of each], then the boxed value of each captured local. */
 void *stag_code_erase_run(void *code_handle,
                           const char *loc,

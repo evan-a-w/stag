@@ -1,12 +1,12 @@
 open! Import
 
 (** Opt-in checks of what the GC and compiled code assume of each other, for
-    testing: set the environment variable [STAG_GC_DEBUG] (to anything) when
-    compiling and when running. Compiled code then fills the frame words the GC
-    doesn't trace with junk when it allocates a frame, so a scalar read before
-    it is written changes the program's output; the C runtime collects at every
-    allocation and fills freed blocks with junk (see [stag_rt_debug_from_env] in
-    [c_runtime]). *)
+    testing: set the environment variable [env_var] (to anything) when compiling
+    and when running. Compiled code then fills the frame words the GC doesn't
+    trace with junk when it allocates a frame, so a scalar read before it is
+    written changes the program's output; both runtimes (C and Stag) collect at
+    every allocation unless the program configures the GC, and fill freed blocks
+    with junk (see docs/perf-calls.md). *)
 
 val env_var : string
 

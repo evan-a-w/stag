@@ -56,16 +56,18 @@ runtime is called only when crossing a chunk boundary.
 
 - **Bump-allocated frames in chunks.** The part of the shadow stack compiled
   code uses is `struct stag_shadow_stack_abi {top; limit; frame; chunk_start}`,
-  and a frame is `struct stag_shadow_frame {prev; desc; data[]}`. Both are
-  defined once, in `lib/runtime/gen/gen_abi.ml`, which generates the C structs
-  (`stag_abi.h`, embedded by both runtimes) and their offsets for OCaml (the
-  emitter) and Stag (`stack.stag`). Compiled code reaches it through the
+  and a frame is `struct stag_shadow_frame {prev; desc; data[]}`. They, the
+  chunks, the exception frame and the chunk size are defined once, in
+  `lib/runtime/gen/gen_abi.ml`, which generates the C structs (`stag_abi.h`,
+  embedded by both runtimes, with static assertions of their layout) and
+  their offsets for OCaml (the emitter) and Stag (`stack.stag`, `exn.stag`).
+  Compiled code reaches it through the
   global `stag_shadow_current`: in the C runtime, `stag_rt_set_default` (its
   only writer, with the default runtime itself) points it at the default
   runtime's stack, and before initialisation at an empty stack
   (`top = limit = NULL`), so a push takes the slow path, which fails. The
-  Stag runtime's own code is freestanding, pushing no frames itself, so the
-  slow paths can't recurse (checked with `nm` in `stag_runtime/test`).
+  Stag runtime's own code is freestanding, which `Emit` compiles only if it
+  pushes no frames, so the slow paths can't recurse.
 
   Push: `frame = top; if (limit - top < bytes) frame = stag_shadow_enter_chunk(bytes) else top += bytes;
   frame->prev = ss->frame; frame->desc = DESC; ss->frame = frame`.
@@ -103,8 +105,10 @@ runtime is called only when crossing a chunk boundary.
   whose instructions can collect (`Core_ir.Instr.Op.can_collect`: GC
   allocation and every call; region allocation, stores, exception handler
   setup etc. don't) has no safepoint, so no pointer of it can be live across
-  one: its frame is an `alloca`, which LLVM promotes to registers, making
-  small leaf functions cheap and inlinable. `Tail_call` pops the frame
+  one: its frame is an `alloca`, which LLVM can promote to registers, making
+  small leaf functions cheap and inlinable, unless its address escapes: a
+  function with regions passes it to the runtime to clear (below), so its
+  frame stays in memory. `Tail_call` pops the frame
   before the call, so it isn't a safepoint of the caller. Its frame keeps its
   descriptor, so `Clear_all_dead_region_ptrs` still clears its pointers into
   exited regions (an inactive union word, say, that would otherwise be
@@ -121,7 +125,10 @@ checks of what the GC and compiled code assume of each other, for testing:
 
 - Compiling with it fills the frame words the GC doesn't trace with junk
   when a frame is allocated, so reading a scalar before writing it changes
-  the output.
+  the output. It can't show LLVM exploiting such a read: the junk-filled
+  word is defined, so LLVM can't treat the read as `undef`, while without
+  junk the alloca'd frame's words are `undef` and LLVM may fold the read to
+  anything; only reading the IR shows that.
 - Running with it makes both runtimes' default GC configuration collect at
   every allocation (no threshold: `space_overhead = min_words = 0`), so a
   pointer not rooted across an allocation is freed, and fills freed heap
@@ -140,11 +147,11 @@ always.
 
 What it found when first run: a test reading padding through
 `Unsafe.transmute` (undefined; it relied on frames being zeroed), tests of
-`Rt` and `libstag_rt.a` keeping addresses unrooted across allocations, or
-passing a C local as `stag_code_erase_run`'s `dst_ast_bytes_p` (which must be
-a root, as compiled code's is), and counts of JIT'd modules unloaded that
-depend on when collections happen (now checked against bounds). None was in
-the runtimes or the compiler.
+`Rt` and `libstag_rt.a` keeping addresses unrooted across allocations,
+`stag_code_erase_run` storing its first result in `*dst_ast_bytes_p` before
+allocating its second (it now roots the first itself until both are made,
+so the out-pointer needn't be a root), and counts of JIT'd modules unloaded that
+depend on when collections happen (checked against bounds in debug mode).
 
 ## Results
 

@@ -639,7 +639,7 @@ stag_sweep_stats_t stag_heap_sweep_rt(stag_rt_t *rt) {
           stats.freed_blocks++;
           stats.freed_words += words;
           if (rt->debug.junk_freed) {
-            memset(block, STAG_RT_DEBUG_JUNK_BYTE, (size_t)class_words * 8U);
+            memset(block, (int)STAG_GC_DEBUG_JUNK_BYTE, (size_t)class_words * 8U);
           }
           stag_header_store(block, stag_header_free(class_words));
         } else if (color == STAG_COLOR_MARKED) {
@@ -683,7 +683,7 @@ stag_sweep_stats_t stag_heap_sweep_rt(stag_rt_t *rt) {
         stats.freed_blocks++;
         stats.freed_words += words;
         if (rt->debug.junk_freed) {
-          memset(block, STAG_RT_DEBUG_JUNK_BYTE, (size_t)words * 8U);
+          memset(block, (int)STAG_GC_DEBUG_JUNK_BYTE, (size_t)words * 8U);
         }
         *link = r->next;
         release_region_backing(heap, r);

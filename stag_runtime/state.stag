@@ -3,11 +3,10 @@
 
 let mut g_initialized = false
 
-(* Opt-in checks for testing, from the environment variable STAG_GC_DEBUG, as
-   in the C runtime: a default GC configuration collecting at every
-   allocation, and freed heap blocks filled with junk_byte. *)
+(* Opt-in checks for testing, from the environment variable
+   Abi.gc_debug_env_var, as in the C runtime: a default GC configuration
+   collecting at every allocation, and freed heap blocks filled with junk. *)
 let mut g_debug = false
-let junk_byte = 165 (* 0xA5 *)
 let mut g_argc = 0
 let mut g_argv = Unsafe.Raw_ptr.null
 let mut g_pending_exn = Unsafe.Raw_ptr.null

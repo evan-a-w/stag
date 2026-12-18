@@ -7,7 +7,6 @@
 #include <string.h>
 
 #define STAG_DATA_SEG_BYTES   ((size_t)(64U * 1024U))
-#define STAG_SHADOW_SEG_BYTES ((size_t)(64U * 1024U))
 
 /* Packed Data_stack position: (segment << 40) | offset */
 #define DS_OFFSET_BITS 40U
@@ -432,8 +431,9 @@ char *stag_data_stack_segment_end_rt(const stag_rt_t *rt, size_t seg) {
  * ========================================================================= */
 
 static stag_ss_chunk_t *ss_new_chunk(size_t frame_bytes) {
-  size_t cap = (frame_bytes > STAG_SHADOW_SEG_BYTES) ? frame_bytes
-                                                     : STAG_SHADOW_SEG_BYTES;
+  size_t cap = (frame_bytes > STAG_SHADOW_CHUNK_BYTES)
+                   ? frame_bytes
+                   : (size_t)STAG_SHADOW_CHUNK_BYTES;
   if (cap > SIZE_MAX - sizeof(stag_ss_chunk_t)) {
     stag_rt_fatal("shadow stack: frame too large (%zu bytes)", frame_bytes);
   }

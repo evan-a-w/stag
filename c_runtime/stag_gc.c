@@ -268,11 +268,12 @@ bool stag_scan_block_ptrs(void *block,
  * GC Lifecycle & Global Roots
  * ========================================================================= */
 
-void stag_gc_init_rt(stag_rt_t *rt) {
+void stag_gc_init_rt(stag_rt_t *rt, bool debug) {
   stag_gc_state_t *gc = &rt->gc;
   memset(gc, 0, sizeof(*gc));
-  gc->space_overhead = STAG_GC_DEFAULT_OVERHEAD;
-  gc->min_words = STAG_GC_DEFAULT_MIN_WORDS;
+  /* Debugging, no threshold: every allocation collects. */
+  gc->space_overhead = debug ? 0U : STAG_GC_DEFAULT_OVERHEAD;
+  gc->min_words = debug ? 0U : STAG_GC_DEFAULT_MIN_WORDS;
   gc->mark_cap = STAG_GC_INIT_MARK_CAP;
   gc->mark_stack = (void **)xmalloc(gc->mark_cap * sizeof(void *));
 }
