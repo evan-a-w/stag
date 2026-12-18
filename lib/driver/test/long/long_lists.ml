@@ -30,7 +30,6 @@ module Part = struct
     | Append
     | Sort
     | Sort_two_runs
-    | Sort_scrambled
     | Fold
     | Result
   [@@deriving enumerate, sexp_of]
@@ -50,18 +49,15 @@ let g = check "concat_map" (Core.List.concat_map Core.List.singleton l)
     | Sort ->
       {|
 let h = check "sort reversed" (Core.List.sort Core.Int.compare (Core.List.rev l))
+let scrambled =
+  Core.List.init 100000 scramble
+let h3 = check "sort scrambled" (Core.List.sort Core.Int.compare scrambled)
 |}
     | Sort_two_runs ->
       {|
 let evens_then_odds =
   Core.List.append (Core.List.filter is_even l) (Core.List.filter odd l)
 let h2 = check "sort two runs" (Core.List.sort Core.Int.compare evens_then_odds)
-|}
-    | Sort_scrambled ->
-      {|
-let scrambled =
-  Core.List.init 100000 scramble
-let h3 = check "sort scrambled" (Core.List.sort Core.Int.compare scrambled)
 |}
     | Fold ->
       {|
@@ -85,9 +81,8 @@ let k =
   let fuel_per_element = function
     | Map -> 220
     | Append -> 260
-    | Sort -> 110
+    | Sort -> 180
     | Sort_two_runs -> 500
-    | Sort_scrambled -> 70
     | Fold -> 180
     | Result -> 160
   ;;

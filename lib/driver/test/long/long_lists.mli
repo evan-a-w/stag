@@ -11,7 +11,6 @@ module Part : sig
     | Append
     | Sort
     | Sort_two_runs
-    | Sort_scrambled
     | Fold
     | Result
   [@@deriving enumerate, sexp_of]
