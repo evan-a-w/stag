@@ -49,22 +49,44 @@ Core.Lru.t abstract.
   >   fi
   >   rm ${f}i
   > done
+  stdlib/core/bitset.stag: seals
   stdlib/core/bool.stag: seals
+  stdlib/core/buffer.stag: seals
+  stdlib/core/bytes.stag: seals
   stdlib/core/char.stag: seals
   stdlib/core/copy.stag: seals
   stdlib/core/copy_free_derive.stag: seals
+  stdlib/core/deque.stag: seals
+  stdlib/core/doubly_linked.stag: seals
   stdlib/core/free.stag: seals
+  stdlib/core/graph.stag: seals
+  stdlib/core/hash_set.stag: seals
+  stdlib/core/hashtbl.stag: seals
+  stdlib/core/heap.stag: seals
   stdlib/core/int.stag: seals
+  stdlib/core/intern.stag: seals
   stdlib/core/list.stag: seals
   stdlib/core/lru.stag: seals
   stdlib/core/map.stag: seals
+  stdlib/core/memo.stag: seals
+  stdlib/core/multimap.stag: seals
+  stdlib/core/nonempty_list.stag: seals
   stdlib/core/option.stag: seals
+  stdlib/core/ordered_map.stag: seals
+  stdlib/core/queue.stag: seals
   stdlib/core/result.stag: seals
+  stdlib/core/seq.stag: seals
+  stdlib/core/set.stag: seals
   stdlib/core/sexp.stag: seals
   stdlib/core/sexp_derive.stag: seals
   stdlib/core/sexp_parser.stag: seals
   stdlib/core/sexp_printer.stag: seals
+  stdlib/core/stack.stag: seals
   stdlib/core/string.stag: seals
+  stdlib/core/trie.stag: seals
+  stdlib/core/union_find.stag: seals
+  stdlib/core/vec.stag: seals
+  stdlib/core/worklist.stag: seals
 
 A .stagi of Core's seals its module: what it leaves out is hidden from the rest
 of Core and from programs.

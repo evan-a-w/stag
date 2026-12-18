@@ -32,6 +32,27 @@ let%expect_test "errors in the prelude's sources are located in them" =
          ~with_:"let succc");
     [%expect
       {|
+      diagnostics stag/stdlib/core/bitset.stag:
+        10:17-10:25 error: Unbound value Int.succ
+        65:22-65:30 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/bytes.stag:
+        30:12-30:20 error: Unbound value Int.succ
+        50:12-50:20 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/deque.stag:
+        23:16-23:24 error: Unbound value Int.succ
+        39:14-39:22 error: Unbound value Int.succ
+        45:14-45:22 error: Unbound value Int.succ
+        93:12-93:20 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/doubly_linked.stag:
+        45:16-45:24 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/graph.stag:
+        71:14-71:22 error: Unbound value Int.succ
+        141:14-141:22 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/hashtbl.stag:
+        64:16-64:24 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/heap.stag:
+        40:15-40:23 error: Unbound value Int.succ
+        44:18-44:26 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/int.stagi:
         21:4-21:8 error: The value succ of the signature is not defined by the module
       diagnostics stag/stdlib/core/list.stag (version 3):
@@ -40,6 +61,8 @@ let%expect_test "errors in the prelude's sources are located in them" =
         113:34-113:42 error: Unbound value Int.succ
         130:14-130:22 error: Unbound value Int.succ
         175:14-175:22 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/nonempty_list.stag:
+        14:15-14:23 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp.stag:
         49:28-49:36 error: Unbound value Int.succ
         50:33-50:41 error: Unbound value Int.succ
@@ -98,6 +121,12 @@ let%expect_test "errors in the prelude's sources are located in them" =
         204:14-204:22 error: Unbound value Int.succ
         204:27-204:35 error: Unbound value Int.succ
         213:39-213:47 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/trie.stag:
+        17:36-17:44 error: Unbound value Int.succ
+        46:21-46:29 error: Unbound value Int.succ
+        65:36-65:44 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/vec.stag:
+        49:12-49:20 error: Unbound value Int.succ
       |}];
     Client.did_change client int ~version:3 (contents int);
     let prelude = "stag/stdlib/prelude/prelude.stag" in
@@ -109,13 +138,23 @@ let%expect_test "errors in the prelude's sources are located in them" =
       ("let x = Prim.Nope.nope\n" ^ contents prelude);
     [%expect
       {|
+      diagnostics stag/stdlib/core/bitset.stag: none
+      diagnostics stag/stdlib/core/bytes.stag: none
+      diagnostics stag/stdlib/core/deque.stag: none
+      diagnostics stag/stdlib/core/doubly_linked.stag: none
+      diagnostics stag/stdlib/core/graph.stag: none
+      diagnostics stag/stdlib/core/hashtbl.stag: none
+      diagnostics stag/stdlib/core/heap.stag: none
       diagnostics stag/stdlib/core/int.stagi: none
       diagnostics stag/stdlib/core/list.stag (version 3): none
+      diagnostics stag/stdlib/core/nonempty_list.stag: none
       diagnostics stag/stdlib/core/sexp.stag: none
       diagnostics stag/stdlib/core/sexp_derive.stag: none
       diagnostics stag/stdlib/core/sexp_parser.stag: none
       diagnostics stag/stdlib/core/sexp_printer.stag: none
       diagnostics stag/stdlib/core/string.stag: none
+      diagnostics stag/stdlib/core/trie.stag: none
+      diagnostics stag/stdlib/core/vec.stag: none
       diagnostics stag/stdlib/prelude/prelude.stag (version 2):
         0:8-0:22 error: Unbound value Prim.Nope.nope
       |}])
