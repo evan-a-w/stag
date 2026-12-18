@@ -523,6 +523,7 @@ void stag_alloc_counters(int64_t *out);
 void stag_fprint_uncaught_exn(void *out, void *exn_block);
 /* The exception, as [E "payload"], without a newline. */
 void stag_fprint_exn(void *out, void *exn_block);
+void *stag_exn_bytes(void *exn_block);
 void *stag_heap_block_start(const void *addr);
 bool stag_heap_owns(const void *addr);
 
@@ -561,6 +562,7 @@ void stag_register_exn_names(size_t first_id,
                              const char *const *names,
                              size_t count);
 int64_t stag_exn_fresh_id(const char *name);
+int64_t stag_test_exn_fresh_id(const char *name, int64_t declaration);
 void *stag_alloc_exn_unit(int64_t exn_id);
 void *stag_alloc_exn_string(int64_t exn_id, const char *msg);
 void *stag_alloc_exn_string_len(int64_t exn_id, const char *msg, size_t len);

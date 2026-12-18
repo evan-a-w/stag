@@ -78,7 +78,11 @@ let interpreted_work ~limits driver tests { Shard.start; stop } worker =
     let length = String.length output in
     let rec from pos =
       if pos < length
-      then from (pos + Core_unix.write_substring file ~buf:output ~pos ~len:(length - pos))
+      then
+        from
+          (pos
+           + Core_unix.write_substring file ~buf:output ~pos ~len:(length - pos)
+          )
     in
     from 0;
     written := !written + length
@@ -207,14 +211,17 @@ let interpreted ~jobs ~(limits : Limits.t) driver tests =
                 read r file ~until:None;
                 let kind : Runtime_error.Report.Kind.t =
                   match ending with
-                  | Timed_out -> Exceeded (Time (Option.value_exn limits.time_limit))
+                  | Timed_out ->
+                    Exceeded (Time (Option.value_exn limits.time_limit))
                   | Exited status ->
                     Runner_process.crashed
                       ~status
                       ~stderr:(String.drop_prefix output r.stderr)
                 in
                 finish r (Some { loc = tests.(test).name.loc; kind });
-                if test + 1 < stop then [ { Shard.start = test + 1; stop } ] else []))
+                if test + 1 < stop
+                then [ { Shard.start = test + 1; stop } ]
+                else []))
         ());
   Array.to_list results |> List.map ~f:(fun result -> Option.value_exn result)
 ;;
@@ -228,7 +235,11 @@ module Compiled_message = struct
 end
 
 let compiled ~jobs program ~time_limit ~toplevel_output tests =
-  let shards = Shard.of_tests (Array.of_list tests) in
+  let shards =
+    match Shard.of_tests (Array.of_list tests) with
+    | [] -> [ { Shard.start = 0; stop = 0 } ] (* Run the toplevel. *)
+    | shards -> shards
+  in
   let outcomes = Array.of_list_map shards ~f:(fun _ -> None) in
   Worker_pool.run
     ~jobs

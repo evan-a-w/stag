@@ -2262,14 +2262,14 @@ let lower_expr
                 ~src:(Fn_ctx.slot_addr ctx slot)
                 ~dst:(Builder.ptr_add_const b Raw dst place.offset));
             Fn_ctx.write_plan_tag ctx plan ~dst)
-      | Construct_exn { name; payload_layout; args; arg_tys = _ } ->
+      | Construct_exn { name; payload_layout; args; arg_tys } ->
         let%bind () =
           Array.fold args ~init:(Ok ()) ~f:(fun acc (_, slot, sub) ->
             let%bind () = acc in
             lower_into_slot sub slot)
         in
         if_live (fun () ->
-          let exn_id = Prog_ctx.intern_exn ctx.prog name in
+          let exn_id = Prog_ctx.intern_exn ~arg_tys ctx.prog name in
           let payload_words = round_up_word (Layout.bytes payload_layout) / 8 in
           let hdr =
             emit_fixed_header
@@ -3386,15 +3386,21 @@ let lower_expr
           Prog_ctx.intern_cstr ctx.prog (Canonical_name.to_string_hum name)
         in
         let name_ptr = Builder.emit_val b (Ptr Raw) (Static_addr name_cstr) in
-        let id =
-          Builder.emit_val
-            b
-            I64
-            (Runtime_call { fn = Exn_fresh_id; args = [ name_ptr ] })
+        let call =
+          match ctx.prog.expect_points with
+          | None ->
+            Instr.Op.Runtime_call { fn = Exn_fresh_id; args = [ name_ptr ] }
+          | Some _ ->
+            let declaration =
+              Builder.const_int b (Prog_ctx.intern_exn ctx.prog name)
+            in
+            Runtime_call
+              { fn = Test_exn_fresh_id; args = [ name_ptr; declaration ] }
         in
+        let id = Builder.emit_val b I64 call in
         Builder.store b ~ptr:dst ~offset:0 ~value:id I64;
         Ok ()
-      | Dynamic_exn_construct { source; payload_layout; args; arg_tys = _ } ->
+      | Dynamic_exn_construct { source; payload_layout; args; arg_tys } ->
         let%bind () =
           match source with
           | Static _ -> Ok ()
@@ -3409,7 +3415,8 @@ let lower_expr
         if_live (fun () ->
           let exn_id =
             match source with
-            | Static cn -> Builder.const_int b (Prog_ctx.intern_exn ctx.prog cn)
+            | Static cn ->
+              Builder.const_int b (Prog_ctx.intern_exn ~arg_tys ctx.prog cn)
             | Tag_expr { slot; _ } ->
               Builder.load b ~ptr:(Fn_ctx.slot_addr ctx slot) ~offset:0 I64
             | Pkg_slot { pkg_slot; place; _ } ->
@@ -4327,6 +4334,10 @@ let dedup_idents idents =
 ;;
 
 module Harness = struct
+  module Exceptions = struct
+    type t = (Canonical_name.t * [ `Integer | `Other ]) Int.Map.t
+  end
+
   module Bench_session = struct
     type t =
       { param : (Typed.Ident.t * Typed.Expr.t) option
@@ -4962,7 +4973,10 @@ let lower_program
       let prog =
         Prog_ctx.create
           ~freestanding
-          ~expect_points:(Option.is_some harness)
+          ~expect_points:
+            (match harness with
+             | Some (Harness.Expect_tests _) -> true
+             | None | Some (Bench_server _) -> false)
           ?runtime_codegen
           eval_lower
       in
@@ -5093,7 +5107,26 @@ let with_harness eval_lower ?state ?runtime_codegen ~toplevels harness =
     ~harness:(Some harness)
     ?runtime_codegen
     ()
-  |> Or_error.map ~f:(fun (program, expect_points, _) -> program, expect_points)
+  |> Or_error.map ~f:(fun (program, expect_points, lowered) ->
+    let exceptions : Harness.Exceptions.t =
+      Hashtbl.to_alist lowered.prog.exn_id_map
+      |> List.map ~f:(fun (name, (id, args)) ->
+        let payload =
+          match args with
+          | Some [| Type.TCon (ty, []) |] ->
+            (match Builtin_type.find_kind ty with
+             | Some Int -> `Integer
+             | _ -> `Other)
+          | _ -> `Other
+        in
+        id, (name, payload))
+      |> List.append
+           (List.map
+              (Hashtbl.data lowered.prog.eval_generative_exn_ids)
+              ~f:(fun (id, name) -> id, (name, `Other)))
+      |> Int.Map.of_alist_exn
+    in
+    program, expect_points, exceptions)
 ;;
 
 module Jit = struct

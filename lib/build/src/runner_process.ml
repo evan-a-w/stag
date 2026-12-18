@@ -19,6 +19,8 @@ type t =
   ; mutable commands : Core_unix.File_descr.t option
   ; buffer : Buffer.t
   ; chunk : Bytes.t
+  ; mutable pos : int
+  ; mutable stop : int
   ; mutable eof : bool
   ; mutable status : Core_unix.Exit_or_signal.t option
   }
@@ -106,21 +108,26 @@ let spawn ?group_owner ~prog ~use_path ~args ~env ~stdout ~stderr () =
   ; commands = Some commands_w
   ; buffer = Buffer.create 64
   ; chunk = Bytes.create 4096
+  ; pos = 0
+  ; stop = 0
   ; eof = false
   ; status = None
   }
 ;;
 
 let take_line t =
-  let contents = Buffer.contents t.buffer in
-  let%map.Option i = String.index contents '\n' in
-  Buffer.clear t.buffer;
-  Buffer.add_substring
-    t.buffer
-    contents
-    ~pos:(i + 1)
-    ~len:(String.length contents - i - 1);
-  String.prefix contents i
+  let start = t.pos in
+  while t.pos < t.stop && not (Char.equal (Bytes.get t.chunk t.pos) '\n') do
+    t.pos <- t.pos + 1
+  done;
+  Buffer.add_subbytes t.buffer t.chunk ~pos:start ~len:(t.pos - start);
+  if t.pos = t.stop
+  then None
+  else (
+    t.pos <- t.pos + 1;
+    let line = Buffer.contents t.buffer in
+    Buffer.clear t.buffer;
+    Some line)
 ;;
 
 (* Waits on its replies, and on the lifeline of its group's owner: once the
@@ -141,17 +148,17 @@ let rec read_line t ~deadline =
       let ready =
         Poll.readable
           (t.replies :: Option.to_list lifeline)
-          ~timeout:(Option.map deadline ~f:(fun deadline -> Time_ns.diff deadline now))
+          ~timeout:
+            (Option.map deadline ~f:(fun deadline -> Time_ns.diff deadline now))
       in
       let is_ready fd = List.mem ready fd ~equal:Core_unix.File_descr.equal in
       Option.iter t.group_owner ~f:(fun owner ->
         if is_ready owner.lifeline then never_returns (owner.abandon ()));
       if is_ready t.replies
       then (
-        let n = Core_unix.read t.replies ~buf:t.chunk in
-        if n = 0
-        then t.eof <- true
-        else Buffer.add_subbytes t.buffer t.chunk ~pos:0 ~len:n);
+        t.pos <- 0;
+        t.stop <- Core_unix.read t.replies ~buf:t.chunk;
+        if t.stop = 0 then t.eof <- true);
       read_line t ~deadline)
 ;;
 
@@ -215,8 +222,8 @@ let protect t ~f =
     ignore (wait t : Core_unix.Exit_or_signal.t))
 ;;
 
-let status_of : Core_unix.Exit_or_signal.t -> Runtime_error.Report.Status.t =
-  function
+let status_of : Core_unix.Exit_or_signal.t -> Runtime_error.Report.Status.t
+  = function
   | Ok () -> Exit_code 0
   | Error (`Exit_non_zero code) -> Exit_code code
   | Error (`Signal signal) -> Signal signal

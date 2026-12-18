@@ -44,6 +44,7 @@ type t =
   | Alloc_exn_string_len
   | Exn_id
   | Exn_fresh_id
+  | Test_exn_fresh_id
   | Take_pending_exn
   | Match_failure
   | Reached_error
@@ -111,6 +112,7 @@ let c_name = function
   | Alloc_exn_string_len -> "stag_alloc_exn_string_len"
   | Exn_id -> "stag_exn_id"
   | Exn_fresh_id -> "stag_exn_fresh_id"
+  | Test_exn_fresh_id -> "stag_test_exn_fresh_id"
   | Take_pending_exn -> "stag_take_pending_exn"
   | Match_failure -> "stag_match_failure"
   | Reached_error -> "stag_reached_error"
@@ -214,6 +216,7 @@ let parameters : t -> Param.t list =
   | Alloc_exn_string_len ->
     [ Bits (I64, Retained); Pointee (Raw, Retained); Borrow I64 ]
   | Exn_fresh_id -> [ Pointee (Raw, Retained) ]
+  | Test_exn_fresh_id -> [ Pointee (Raw, Retained); Borrow I64 ]
   | Match_failure | Reached_error | Test_marker -> [ Borrow (Ptr Raw) ]
   | Test_marker_exn -> [ Borrow (Ptr Raw); Borrow (Ptr Gc) ]
   | Runtime_error -> [ Borrow (Ptr Raw); Borrow (Ptr Raw) ]
@@ -257,7 +260,8 @@ let ret_ty : t -> Ty.t option = function
   | Bench_next_session
   | Bench_next_run
   | Exn_id
-  | Exn_fresh_id -> Some I64
+  | Exn_fresh_id
+  | Test_exn_fresh_id -> Some I64
   | String_equal | String_get | Char_of_code | File_exists | Data_stack_contains
     -> Some I8
   | String_alloc

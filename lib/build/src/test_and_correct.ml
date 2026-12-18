@@ -178,6 +178,7 @@ let run_js ~jobs ~js_externals ~limits ~toplevel_output ~tests driver =
         { prog = "node"
         ; use_path = true
         ; args = [ output ]
+        ; exceptions = Int.Map.empty
         ; expect_points = Array.of_list expect_points
         }
         ~time_limit:limits.Limits.time_limit
@@ -188,13 +189,25 @@ let run_js ~jobs ~js_externals ~limits ~toplevel_output ~tests driver =
 (* What [-differential] compares of a test's result: where an error is is left
    out, as a compiled program only reports where its test is. *)
 module Comparable_result = struct
+  let same_error a b =
+    match
+      ( (a : Runtime_error.Report.Kind.t option)
+      , (b : Runtime_error.Report.Kind.t option) )
+    with
+    | Some (Uncaught a), Some (Uncaught b) ->
+      Runtime_error.Uncaught.compatible a b
+    | _ -> Option.equal Runtime_error.Report.Kind.equal a b
+  ;;
+
   type t =
     { mismatches : (int * string) list
     ; different_outputs : (int * string list) list
-    ; error : Runtime_error.Report.Kind.t option
+    ; error : Runtime_error.Report.Kind.t option [@equal.ignore]
     ; output_before_error : string
     }
   [@@deriving equal, sexp_of]
+
+  let compatible a b = equal a b && same_error a.error b.error
 
   let of_result
     ({ mismatches; different_outputs; error; output_before_error; _ } :
@@ -218,7 +231,7 @@ let difference ~interpreted ~compiled (test : Typed.Expect_test.t) =
   let interpreted = Comparable_result.of_result interpreted
   and compiled = Comparable_result.of_result compiled in
   Option.some_if
-    (not (Comparable_result.equal interpreted compiled))
+    (not (Comparable_result.compatible interpreted compiled))
     (Diagnostic.create
        ~loc:test.name.loc
        (sprintf
@@ -228,7 +241,7 @@ let difference ~interpreted ~compiled (test : Typed.Expect_test.t) =
           (Sexp.to_string_hum (Comparable_result.sexp_of_t compiled))))
 ;;
 
-let run
+let run_with_io
   ?(mode = Mode.Interpreted)
   ?(jobs = 1)
   ?(js_externals = [])
@@ -378,4 +391,31 @@ let run
         Result.equal Bool.equal Unit.equal written (Ok true))
   ; write_failed = List.exists written ~f:Result.is_error
   }
+;;
+
+let run
+  ?mode
+  ?jobs
+  ?js_externals
+  ~cache_dir
+  ?program_source
+  ~limits
+  ~report
+  ~write
+  ~files
+  driver
+  =
+  In_channel.with_file "/dev/null" ~f:(fun input ->
+    Interpreter.with_input (Driver.interpreter driver) input ~f:(fun () ->
+      run_with_io
+        ?mode
+        ?jobs
+        ?js_externals
+        ~cache_dir
+        ?program_source
+        ~limits
+        ~report
+        ~write
+        ~files
+        driver))
 ;;

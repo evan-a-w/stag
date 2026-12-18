@@ -1,7 +1,30 @@
 open! Import
 
-(** An exception raised by a program, a value of the interpreter evaluating it,
-    which only that interpreter can inspect. *)
+(** The portable part of an exception. [diagnostic] is for display only.
+    [Unreported] means the runner could not recover the payload. *)
+module Uncaught : sig
+  module Payload : sig
+    type t =
+      | Empty
+      | Text of string
+      | Integer of int64
+      | Unreported
+    [@@deriving bin_io, compare, equal, sexp_of]
+  end
+
+  type t =
+    { name : Canonical_name.t option
+    ; payload : Payload.t
+    ; diagnostic : string
+    }
+  [@@deriving bin_io, compare, equal, sexp_of]
+
+  (** Compare known identities and the payload when both runners reported it.
+      Missing payloads make this relation non-transitive. *)
+  val compatible : t -> t -> bool
+end
+
+(** An exception value that only its interpreter can inspect. *)
 module Raised : sig
   type t [@@deriving sexp_of]
 
@@ -12,7 +35,7 @@ module Raised : sig
     val create
       :  name:string
       -> sexp_of:('value -> Sexp.t)
-      -> to_string_for_message:('value -> string)
+      -> describe:('value -> Uncaught.t)
       -> 'value t
   end
 
@@ -79,9 +102,7 @@ module Report : sig
   module Kind : sig
     type t =
       | Message of string
-      | Uncaught of string
-      (** An exception, as the program prints it: [E args]. A compiled program
-          only reports it so. *)
+      | Uncaught of Uncaught.t
       | Reached_error
       | Exited of int
       | Abstract_type of Sexp.t (** [Kind.Abstract_type]'s detail. *)
@@ -91,8 +112,8 @@ module Report : sig
           ; stderr : string
           (** What it wrote to stderr since the test started. *)
           }
-      (** The process running the test ended in it, other than by the
-          program's [exit], eg. killed by a signal. *)
+      (** The process running the test ended in it, other than by the program's
+          [exit], eg. killed by a signal. *)
     [@@deriving bin_io, compare, equal, sexp_of]
 
     val message : t -> string

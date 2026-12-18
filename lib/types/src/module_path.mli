@@ -10,7 +10,7 @@ module Root : sig
         ; name : string
         ; rank : int
         }
-  [@@deriving compare, equal, hash, sexp_of]
+  [@@deriving bin_io, compare, equal, hash, sexp_of]
 end
 
 (** The canonical path of a module, rooted at the prelude, the program, or an
@@ -30,7 +30,7 @@ and segment =
   | Struct_arg of string * int
   (** The module of the [i]th (from 0) [struct] argument of
       [module name = F (struct ... end)], which no written path names. *)
-[@@deriving compare, equal, hash, sexp_of]
+[@@deriving bin_io, compare, equal, hash, sexp_of]
 
 module Segment : sig
   type nonrec t = segment =

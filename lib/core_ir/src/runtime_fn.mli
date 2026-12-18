@@ -44,6 +44,7 @@ type t =
   | Alloc_exn_string_len
   | Exn_id
   | Exn_fresh_id
+  | Test_exn_fresh_id
   | Take_pending_exn
   | Match_failure
   | Reached_error

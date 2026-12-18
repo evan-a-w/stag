@@ -352,6 +352,7 @@ type t =
   ; owners : Owners.t
   ; tail_scratch : Tail_scratch.t
   ; mutable output : string -> unit
+  ; mutable input : In_channel.t
   ; mutable argv : string list
   ; mutable phase : Phase.t
   }
@@ -380,6 +381,7 @@ let create_with_config ?gc_config ~stamps () =
   ; owners = Owners.create ()
   ; tail_scratch = Tail_scratch.create ()
   ; output = Out_channel.output_string stdout
+  ; input = In_channel.stdin
   ; argv = []
   ; phase = Run_time
   }
@@ -401,6 +403,12 @@ let shadow_stack_depth t = Rt.shadow_depth (Runtime_state.rt t.state)
 let live_root_count t = Root_table.live_count (Runtime_state.root_table t.state)
 let set_output t output = t.output <- output
 let set_argv t argv = t.argv <- argv
+
+let with_input t input ~f =
+  let previous = t.input in
+  t.input <- input;
+  Exn.protect ~f ~finally:(fun () -> t.input <- previous)
+;;
 
 let with_output t output ~f =
   let previous = t.output in
@@ -436,7 +444,10 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
 ;;
 
 let[@inline] slot_addr frame (slot : Slot.t) = Addr.add frame slot.offset
-let[@inline] io t : Prim.Io.t = { output = t.output; argv = t.argv }
+
+let[@inline] io t : Prim.Io.t =
+  { output = t.output; input = t.input; argv = t.argv }
+;;
 
 let[@cold] raise_runtime_error ~loc message =
   raise

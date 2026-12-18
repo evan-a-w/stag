@@ -137,6 +137,7 @@ type t =
   ; mutable fresh_type_id : unit -> Type.Id.t
   ; budget : Budget.t
   ; mutable output : string -> unit
+  ; mutable input : In_channel.t
   ; mutable argv : string list
   ; mutable phase : Phase.t
   ; mutable check_code :
@@ -202,6 +203,7 @@ let create ~stamps () =
   ; fresh_type_id
   ; budget = Budget.create Limits.unlimited
   ; output = Out_channel.output_string stdout
+  ; input = In_channel.stdin
   ; argv = []
   ; phase = Run_time
   ; check_code = None
@@ -216,6 +218,12 @@ let create ~stamps () =
 
 let set_output t output = t.output <- output
 let set_argv t argv = t.argv <- argv
+
+let with_input t input ~f =
+  let previous = t.input in
+  t.input <- input;
+  Exn.protect ~f ~finally:(fun () -> t.input <- previous)
+;;
 
 let with_output t output ~f =
   let previous = t.output in
@@ -3054,7 +3062,10 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
           (sprintf "%s can't be called at compile time" (Prim.name prim))
       | This args ->
         (match
-           Prim.apply prim ~io:{ output = t.output; argv = t.argv } args
+           Prim.apply
+             prim
+             ~io:{ output = t.output; input = t.input; argv = t.argv }
+             args
          with
          | Ok result -> Eval_result.return (Syntax_value.of_prim result)
          | Error exn -> raise_exn ~loc (prim_exception exn)))

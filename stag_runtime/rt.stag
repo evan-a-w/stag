@@ -370,6 +370,9 @@ let stag_fprint_exn (out : C.ptr) (exn_block : C.ptr) : unit =
   Exn.fprint_exn out exn_block
 [@@export "stag_fprint_exn"]
 
+let stag_exn_bytes (exn_block : C.ptr) : C.ptr = Exn.exn_bytes exn_block
+[@@export "stag_exn_bytes"]
+
 let stag_alloc_counters (out : C.ptr) : unit =
   State.require_init ();
   Unsafe.Raw_ptr.store_i64 out 0 Gc.g_total_heap_words;

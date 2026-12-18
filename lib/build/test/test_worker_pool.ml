@@ -209,9 +209,10 @@ module Spawned = struct
   ;;
 
   let print { worker; others; scratch_dir } =
+    let worker_gone = gone worker in
     print_s
       [%sexp
-        { worker_gone = (gone worker : bool)
+        { worker_gone : bool
         ; others_gone =
             ((List.length others, List.for_all others ~f:gone) : int * bool)
         ; scratch_dir_gone = (not (Stdlib.Sys.file_exists scratch_dir) : bool)
@@ -311,9 +312,12 @@ let with_blocked_pool ?(before = ignore) f =
 let%expect_test "a pool whose process is interrupted kills its workers and \
                  their runners, then dies of the signal"
   =
-  List.iter [ Signal.term; Signal.int; Signal.hup; Signal.quit ] ~f:(fun signal ->
-    print_s [%sexp (signal : Signal.t)];
-    with_blocked_pool (fun ~pool ~spawned:_ -> Signal_unix.send_i signal (`Pid pool)));
+  List.iter
+    [ Signal.term; Signal.int; Signal.hup; Signal.quit ]
+    ~f:(fun signal ->
+      print_s [%sexp (signal : Signal.t)];
+      with_blocked_pool (fun ~pool ~spawned:_ ->
+        Signal_unix.send_i signal (`Pid pool)));
   [%expect
     {|
     sigterm
@@ -335,7 +339,8 @@ let%expect_test "a pool whose process is interrupted kills its workers and \
 let%expect_test "the workers of a pool killed outright kill their runners and \
                  exit"
   =
-  with_blocked_pool (fun ~pool ~spawned:_ -> Signal_unix.send_i Signal.kill (`Pid pool));
+  with_blocked_pool (fun ~pool ~spawned:_ ->
+    Signal_unix.send_i Signal.kill (`Pid pool));
   [%expect
     {|
     ("pool exited" (Error (Signal sigkill)))
@@ -414,7 +419,8 @@ let%expect_test "a worker's stdin is empty" =
       (match In_channel.input_line In_channel.stdin with
        | None -> "end of stdin"
        | Some line -> "read " ^ line));
-  [%expect {| (reads ((Message "end of stdin") ((Exited (Ok ())) (Output "")))) |}]
+  [%expect
+    {| (reads ((Message "end of stdin") ((Exited (Ok ())) (Output "")))) |}]
 ;;
 
 let%expect_test "a worker still running at its deadline is killed" =
@@ -427,9 +433,41 @@ let%expect_test "a worker still running at its deadline is killed" =
     ~work:(fun task worker ->
       Worker_pool.Worker.send worker "started";
       if String.equal task "blocks" then Core_unix.sleep 600);
-  [%expect {|
+  [%expect
+    {|
     (blocks ((Message started) (Timed_out (Output ""))))
     (quick ((Message started) ((Exited (Ok ())) (Output ""))))
+    |}]
+;;
+
+let%expect_test "runner replies crossing chunk boundaries" =
+  let module Runner = Stag_build.Runner_process in
+  let text = String.make 16384 'a' in
+  let runner =
+    Runner.spawn
+      ~prog:"sh"
+      ~use_path:true
+      ~args:[ "-c"; {|printf '%s\n\nlast\n' "$1" >&3|}; "sh"; text ]
+      ~env:[]
+      ~stdout:"/dev/null"
+      ~stderr:"/dev/null"
+      ()
+  in
+  Runner.protect runner ~f:(fun () ->
+    let rec drain () =
+      match Runner.read_line runner ~deadline:None with
+      | `Line s ->
+        print_s [%sexp (String.length s : int), (String.prefix s 4 : string)];
+        drain ()
+      | `Eof -> ()
+      | `Timeout -> failwith "no deadline"
+    in
+    drain ();
+    ignore (Runner.wait runner : Core_unix.Exit_or_signal.t));
+  [%expect {|
+    (16384 aaaa)
+    (0 "")
+    (4 last)
     |}]
 ;;
 

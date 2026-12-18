@@ -10,7 +10,7 @@ module Root = struct
         ; name : string
         ; rank : int
         }
-  [@@deriving compare, equal, hash, sexp_of]
+  [@@deriving bin_io, compare, equal, hash, sexp_of]
 end
 
 module T = struct
@@ -23,7 +23,7 @@ module T = struct
     | Name of string
     | Apply of segment * t list
     | Struct_arg of string * int
-  [@@deriving compare, equal, hash]
+  [@@deriving bin_io, compare, equal, hash]
 
   let rec to_string { root; segments } =
     let segments = List.map segments ~f:segment_to_string in

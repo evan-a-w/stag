@@ -189,7 +189,7 @@ test, said without the engine's stack trace, and the tests after it still run.
   File "so.stag", line 5, characters 16-27:
   5 | let%expect_test "overflows" =
                       ^^^^^^^^^^^
-  Error: Expect test "overflows" failed: Stack overflow
+  Error: Expect test "overflows" failed: Stack overflow (exited with code 70)
   Output since the last [%expect]:
     before
   1 of 2 test(s) failed
@@ -208,7 +208,7 @@ A toplevel that fails fails the run.
   > EOF
   $ stag test -js toplevel.stag
   starting
-  Error: Uncaught exception Toplevel.Early
+  Error: Uncaught exception Toplevel.Early (exited with code 2)
   [1]
 
 -runtime and -O are for native binaries only, and -js excludes -compiled.

@@ -299,6 +299,27 @@ static void fprint_escaped_bytes(FILE *out, const char *data, size_t len) {
   fputc('"', out);
 }
 
+static void *exn_bytes(stag_rt_t *rt, void *exn_block) {
+  uint64_t h = stag_header_load(exn_block);
+  if (stag_header_kind(h) == STAG_KIND_INLINE_BITMAP &&
+      stag_header_inline_size_words(h) == 2U &&
+      stag_header_inline_bitmap_bits(h) == UINT64_C(0x2)) {
+    void *payload = stag_load_ptr(exn_block, 1U);
+    if (!stag_is_non_pointer(payload) &&
+        (payload == stag_empty_bytes() ||
+         stag_rt_heap_block_start(rt, payload) == payload ||
+         stag_static_is_block_base_rt(rt, payload)) &&
+        stag_header_kind(stag_header_load(payload)) == STAG_KIND_BYTES) {
+      return payload;
+    }
+  }
+  return NULL;
+}
+
+void *stag_exn_bytes(void *exn_block) {
+  return exn_bytes(stag_rt_require_default("stag_exn_bytes"), exn_block);
+}
+
 /* The exception, as [E "payload"], without a newline. */
 static void stag_rt_fprint_exn(stag_rt_t *rt, FILE *out, void *exn_block) {
   if (exn_block == NULL || stag_is_non_pointer(exn_block)) {
@@ -312,21 +333,10 @@ static void stag_rt_fprint_exn(stag_rt_t *rt, FILE *out, void *exn_block) {
   } else {
     fprintf(out, "<exn#%" PRId64 ">", id);
   }
-  uint64_t h = stag_header_load(exn_block);
-  if (stag_header_kind(h) == STAG_KIND_INLINE_BITMAP &&
-      stag_header_inline_size_words(h) == 2U &&
-      stag_header_inline_bitmap_bits(h) == UINT64_C(0x2)) {
-    void *payload = stag_load_ptr(exn_block, 1U);
-    if (!stag_is_non_pointer(payload) &&
-        (payload == stag_empty_bytes() ||
-         stag_rt_heap_block_start(rt, payload) == payload ||
-         stag_static_is_block_base_rt(rt, payload)) &&
-        stag_header_kind(stag_header_load(payload)) == STAG_KIND_BYTES) {
-      fputc(' ', out);
-      fprint_escaped_bytes(out,
-                           stag_string_data(payload),
-                           stag_string_len(payload));
-    }
+  void *payload = exn_bytes(rt, exn_block);
+  if (payload != NULL) {
+    fputc(' ', out);
+    fprint_escaped_bytes(out, stag_string_data(payload), stag_string_len(payload));
   }
 }
 

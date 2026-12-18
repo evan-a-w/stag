@@ -14,6 +14,10 @@ val of_lower
     [stag bench -compiled], over the protocol of [c_runtime/stag_harness.c],
     instead of the program's own. *)
 module Harness : sig
+  module Exceptions : sig
+    type t = (Canonical_name.t * [ `Integer | `Other ]) Int.Map.t
+  end
+
   module Bench_session : sig
     type t =
       { param : (Typed.Ident.t * Typed.Expr.t) option
@@ -30,14 +34,15 @@ module Harness : sig
 end
 
 (** As [of_lower], with [harness] as the entry point, and the [[%expect]]s
-    lowered, by the index their markers name. *)
+    lowered, by the index their markers name, and static exception names by
+    runtime id. *)
 val with_harness
   :  Eval_lower.t
   -> ?state:Runtime_state.t
   -> ?runtime_codegen:Runtime_codegen.t
   -> toplevels:Typed.Toplevel_ident.t list
   -> Harness.t
-  -> (Program.t * string Located.t list) Or_error.t
+  -> (Program.t * string Located.t list * Harness.Exceptions.t) Or_error.t
 
 (** Lowering code [Stag.Code.run] runs in a program compiled with
     [runtime_codegen], each into a module linked against the program. *)

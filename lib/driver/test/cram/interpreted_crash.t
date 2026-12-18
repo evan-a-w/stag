@@ -19,7 +19,7 @@ only one file.
   File "lib/c.stag", line 3, characters 16-29:
   3 | let%expect_test "c overflows" =
                       ^^^^^^^^^^^^^
-  Error: Expect test "c overflows" failed: Stack overflow
+  Error: Expect test "c overflows" failed: Stack overflow (exited with code 2)
   Output since the last [%expect]:
     before
   --- lib/c.stag
@@ -45,7 +45,7 @@ only one file.
   File "lib/c.stag", line 3, characters 16-29:
   3 | let%expect_test "c overflows" =
                       ^^^^^^^^^^^^^
-  Error: Expect test "c overflows" failed: Stack overflow
+  Error: Expect test "c overflows" failed: Stack overflow (exited with code 2)
   Output since the last [%expect]:
     before
   --- lib/c.stag

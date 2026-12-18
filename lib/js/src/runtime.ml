@@ -879,7 +879,7 @@ function $runTests(main, tests) {
       $run(tests[i]());
     } catch (e) {
       if (e instanceof $Exn) {
-        $testMarker("exn " + i + " " + $formatExnBrief(e));
+        $testMarker("exn " + i + " - - " + $formatExnBrief(e));
         continue;
       }
       /* The engine failed (as a native runner crashes): said without its

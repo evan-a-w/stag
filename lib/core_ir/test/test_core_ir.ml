@@ -2000,7 +2000,7 @@ let%bench "sqn" n in [5] = sq n
                     ; body = bench.body
                     }))))
         |> Or_error.ok_exn
-        |> fst)
+        |> fun (program, _, _) -> program)
   in
   Or_error.ok_exn (Core_ir.Verify.check_program prog);
   List.iter [ "bench_body_0"; "bench_body_1"; "bench_body_2" ] ~f:(fun name ->

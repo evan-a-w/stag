@@ -48,6 +48,8 @@ module type S = sig
       by default. *)
   val set_argv : t -> string list -> unit
 
+  val with_input : t -> In_channel.t -> f:(unit -> 'a) @ local -> 'a
+
   (** Runs [f] with prims printing to [output], then restores the previous. *)
   val with_output : t -> (string -> unit) -> f:(unit -> 'a) @ local -> 'a
 

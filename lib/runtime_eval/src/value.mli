@@ -6,6 +6,8 @@ open! Import
 
 type t
 
+val describe_exception : t -> Stag_eval.Runtime_error.Uncaught.t
+
 include Interpreter_intf.Value with type t := t
 
 (** Captures a value from [src] of concrete [ty] and [layout], rooting any live

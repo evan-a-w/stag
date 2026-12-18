@@ -1,14 +1,43 @@
 open! Import
 
+module Uncaught = struct
+  module Payload = struct
+    type t =
+      | Empty
+      | Text of string
+      | Integer of int64
+      | Unreported
+    [@@deriving bin_io, compare, equal, sexp_of]
+  end
+
+  type t =
+    { name : Canonical_name.t option
+    ; payload : Payload.t
+    ; diagnostic : string
+    }
+  [@@deriving bin_io, compare, equal, sexp_of]
+
+  let compatible a b =
+    match a.name, b.name with
+    | Some x, Some y ->
+      Canonical_name.equal x y
+      &&
+        (match a.payload, b.payload with
+        | Unreported, _ | _, Unreported -> true
+        | x, y -> Payload.equal x y)
+    | _ -> false
+  ;;
+end
+
 module Raised = struct
   module Kind = struct
     type 'value t =
       { id : 'value Type_equal.Id.t
-      ; to_string_for_message : 'value -> string
+      ; describe : 'value -> Uncaught.t
       }
 
-    let create ~name ~sexp_of ~to_string_for_message =
-      { id = Type_equal.Id.create ~name sexp_of; to_string_for_message }
+    let create ~name ~sexp_of ~describe =
+      { id = Type_equal.Id.create ~name sexp_of; describe }
     ;;
   end
 
@@ -16,7 +45,8 @@ module Raised = struct
 
   let create kind value = T (kind, value)
   let sexp_of_t (T (kind, value)) = Type_equal.Id.to_sexp kind.id value
-  let to_string_for_message (T (kind, value)) = kind.to_string_for_message value
+  let describe (T (kind, value)) = kind.describe value
+  let to_string_for_message t = (describe t).diagnostic
 
   let value (type value) (T (kind', value)) (kind : value Kind.t) : value option
     =
@@ -81,7 +111,7 @@ module Report = struct
   module Kind = struct
     type t =
       | Message of string
-      | Uncaught of string
+      | Uncaught of Uncaught.t
       | Reached_error
       | Exited of int
       | Abstract_type of Sexp.t
@@ -99,10 +129,11 @@ module Report = struct
          | "", Exit_code code -> sprintf "Exited with code %d" code
          | "", Signal signal ->
            sprintf "Crashed: killed by %s" (Signal.to_string signal)
-         | stderr, Exit_code code -> sprintf "%s (exited with code %d)" stderr code
+         | stderr, Exit_code code ->
+           sprintf "%s (exited with code %d)" stderr code
          | stderr, Signal signal ->
            sprintf "%s (killed by %s)" stderr (Signal.to_string signal))
-      | Uncaught exn -> "Uncaught exception " ^ exn
+      | Uncaught exn -> "Uncaught exception " ^ exn.diagnostic
       | Reached_error -> "Reached code that did not check"
       | Exited code -> sprintf "Exited with code %d" code
       | Abstract_type detail -> Sexp.to_string_hum detail
@@ -124,7 +155,7 @@ let report { loc; kind } : Report.t =
   ; kind =
       (match kind with
        | Message message -> Message message
-       | Raised exn -> Uncaught (Raised.to_string_for_message exn)
+       | Raised exn -> Uncaught (Raised.describe exn)
        | Reached_error -> Reached_error
        | Exited code -> Exited code
        | Abstract_type { name = _; detail } -> Abstract_type detail

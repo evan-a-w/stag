@@ -11,6 +11,7 @@ module Program : sig
     { prog : string
     ; use_path : bool (** [prog] is a command found in [PATH]. *)
     ; args : string list
+    ; exceptions : Core_ir.Lower.Harness.Exceptions.t
     ; expect_points : string Located.t array
     (** Each [[%expect]], by the index its marker names. *)
     }

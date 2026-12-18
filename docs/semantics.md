@@ -959,7 +959,11 @@ them to agree.
   of stdout and stderr then, to a descriptor the host passes
   (`STAG_HOST_FD`), or a bench server (see `c_runtime/stag_harness.c`).
   `stag test -js` runs a JavaScript program (`Stag_js.Compile.emit_test_runner`)
-  writing the same markers.
+  writing the same markers. Native exception markers carry the runtime ID,
+  an optional payload and the diagnostic. The host resolves static IDs to
+  canonical names using the table produced by lowering. Differential tests
+  compare those names and any payload both runners can report. A missing
+  identity counts as a difference.
 
 ## GC
 

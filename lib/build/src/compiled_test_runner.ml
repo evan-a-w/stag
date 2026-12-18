@@ -7,7 +7,7 @@ module Marker = struct
       | Start of int
       | Expect of int
       | End of int
-      | Exn of int * string
+      | Exn of int * Runtime_error.Uncaught.t
       | Unknown
       | Exit (** The program's own [exit]: it is exiting. *)
       | Done
@@ -20,7 +20,48 @@ module Marker = struct
     ; kind : Kind.t
     }
 
-  let parse line =
+  let parse_exception exceptions message : Runtime_error.Uncaught.t option =
+    let open Runtime_error.Uncaught in
+    let%bind.Option id, rest = String.lsplit2 message ~on:' ' in
+    let%bind.Option field, diagnostic = String.lsplit2 rest ~on:' ' in
+    let%bind.Option name =
+      if String.equal id "-"
+      then Some None
+      else
+        Option.map (Int.of_string_opt id) ~f:(fun id ->
+          Option.map (Map.find exceptions id) ~f:fst)
+    in
+    let%map.Option payload =
+      match field with
+      | "e" -> Some Payload.Empty
+      | "-" -> Some Unreported
+      | _ when String.is_prefix field ~prefix:"i" ->
+        Option.try_with (fun () ->
+          Payload.Integer (Int64.of_string (String.drop_prefix field 1)))
+      | _
+        when String.is_prefix field ~prefix:"s" && String.length field mod 2 = 1
+        ->
+        Option.try_with (fun () ->
+          Payload.Text
+            (String.init
+               (String.length field / 2)
+               ~f:(fun i ->
+                 Char.of_int_exn
+                   (Int.of_string
+                      ("0x" ^ String.sub field ~pos:(1 + (2 * i)) ~len:2)))))
+      | _ -> None
+    in
+    let diagnostic =
+      match payload with
+      | Integer i -> diagnostic ^ " " ^ Int64.to_string i
+      | Unreported when Option.is_some name ->
+        diagnostic ^ " (payload not reported)"
+      | Empty | Text _ | Unreported -> diagnostic
+    in
+    { name; payload; diagnostic }
+  ;;
+
+  let parse exceptions line =
     let fail () = Or_error.error_s [%message "malformed marker" line] in
     match String.lsplit2 line ~on:' ' with
     | None -> fail ()
@@ -43,8 +84,9 @@ module Marker = struct
            | "end" -> Option.map (index ()) ~f:(fun i -> Kind.End i)
            | "exn" ->
              let%bind.Option i, message = String.lsplit2 rest ~on:' ' in
-             let%map.Option i = Int.of_string_opt i in
-             Kind.Exn (i, message)
+             let%bind.Option i = Int.of_string_opt i in
+             let%map.Option exn = parse_exception exceptions message in
+             Kind.Exn (i, exn)
            | _ -> None
          in
          (match Int.of_string_opt stdout, Int.of_string_opt stderr, kind with
@@ -58,11 +100,12 @@ module Program = struct
     { prog : string
     ; use_path : bool
     ; args : string list
+    ; exceptions : Core_ir.Lower.Harness.Exceptions.t
     ; expect_points : string Located.t array
     }
 
-  let of_binary ({ path; expect_points } : Compiled_binary.t) =
-    { prog = path; use_path = false; args = []; expect_points }
+  let of_binary ({ path; exceptions; expect_points } : Compiled_binary.t) =
+    { prog = path; use_path = false; args = []; exceptions; expect_points }
   ;;
 end
 
@@ -114,7 +157,18 @@ let run
         ~prog:program.prog
         ~use_path:program.use_path
         ~args:program.args
-        ~env:[]
+        ~env:
+          [ ( "STAG_TEST_EXN_FIELDS"
+            , String.init
+                (Option.value_map
+                   (Map.max_elt program.exceptions)
+                   ~default:0
+                   ~f:(fun (id, _) -> id + 1))
+                ~f:(fun i ->
+                  match Map.find program.exceptions i with
+                  | Some (_, `Integer) -> 'i'
+                  | _ -> '-') )
+          ]
         ~stdout:(Output_file.path stdout_file)
         ~stderr:(Output_file.path stderr_file)
         ()
@@ -148,7 +202,9 @@ let run
                 ~status
                 ~stderr:(Output_file.slice stderr_file ~pos:0 ~stop:None)))
       | `Line line ->
-        let%bind.Or_error { stdout; stderr = _; kind } = Marker.parse line in
+        let%bind.Or_error { stdout; stderr = _; kind } =
+          Marker.parse program.exceptions line
+        in
         (match kind with
          | Ready ->
            if first
@@ -204,7 +260,9 @@ let run
         Ok (Outcome.Stopped_at position)
       | `Eof -> stopped position ~test ~running ~exiting
       | `Line line ->
-        let%bind.Or_error { stdout; stderr; kind } = Marker.parse line in
+        let%bind.Or_error { stdout; stderr; kind } =
+          Marker.parse program.exceptions line
+        in
         (match kind, running with
          | Start i, None when i = index ->
            run_test
@@ -240,8 +298,8 @@ let run
            output_to r (Some stdout);
            finish r (Error (error (Uncaught exn)));
            run_tests (position + 1)
-         | (Ready | Start _ | Expect _ | End _ | Exn _ | Unknown | Exit | Done), _
-           -> malformed line)
+         | ( (Ready | Start _ | Expect _ | End _ | Exn _ | Unknown | Exit | Done)
+           , _ ) -> malformed line)
     and stopped position ~test ~running ~exiting =
       let status = Runner_process.wait process in
       let r =

@@ -206,7 +206,7 @@ A toplevel that fails fails the run once, as with -j 1.
   > X
   $ stag-build test -compiled -j 4
   toplevel, printed once
-  Error: Uncaught exception Lib.F.Early
+  Error: Uncaught exception Lib.F.Early (exited with code 2)
   [1]
 
 -j must be positive.
@@ -214,4 +214,4 @@ A toplevel that fails fails the run once, as with -j 1.
   $ stag-build test -j 0 2>&1 | head -3
   Error parsing command line:
   
-    (Failure "-j must be from 1 to 256")
+    (Failure "-j must be at least 1")

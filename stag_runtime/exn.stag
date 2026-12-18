@@ -247,6 +247,40 @@ let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
          ())
 
 (* The exception, as [E "payload"], without a newline. *)
+let exn_bytes (exn_block : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  let h = Header.load exn_block in
+  let has_single_ptr =
+    match Int.equal (Header.kind h) Header.kind_inline_bitmap with
+    | false -> false
+    | true ->
+      (match Int.equal (Header.inline_size_words h) 2 with
+       | false -> false
+       | true -> Int.equal (Header.inline_bitmap_bits h) 2)
+  in
+  (match has_single_ptr with
+   | false -> Unsafe.Raw_ptr.null
+   | true ->
+     let payload = Header.load_ptr exn_block 1 in
+     (match Header.is_non_pointer payload with
+      | true -> Unsafe.Raw_ptr.null
+      | false ->
+        let valid_base =
+          match Unsafe.Raw_ptr.equal payload (Header.empty_bytes ()) with
+          | true -> true
+          | false ->
+            (match Unsafe.Raw_ptr.equal (Heap.block_start payload) payload with
+             | true -> true
+             | false -> Heap.is_registered_static_block payload)
+        in
+        (match valid_base with
+         | false -> Unsafe.Raw_ptr.null
+         | true ->
+           let ph = Header.load payload in
+           (match Int.equal (Header.kind ph) Header.kind_bytes with
+            | false -> Unsafe.Raw_ptr.null
+            | true ->
+              payload))))
+
 let fprint_exn (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
   let invalid =
     match Unsafe.Raw_ptr.is_null exn_block with
@@ -258,39 +292,12 @@ let fprint_exn (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
    | false ->
      let id = exn_id exn_block in
      fprint_exn_name err id;
-     let h = Header.load exn_block in
-     let has_single_ptr =
-       match Int.equal (Header.kind h) Header.kind_inline_bitmap with
-       | false -> false
-       | true ->
-         (match Int.equal (Header.inline_size_words h) 2 with
-          | false -> false
-          | true -> Int.equal (Header.inline_bitmap_bits h) 2)
-     in
-     (match has_single_ptr with
-      | false -> ()
-      | true ->
-        let payload = Header.load_ptr exn_block 1 in
-        (match Header.is_non_pointer payload with
-         | true -> ()
-         | false ->
-           let valid_base =
-             match Unsafe.Raw_ptr.equal payload (Header.empty_bytes ()) with
-             | true -> true
-             | false ->
-               (match Unsafe.Raw_ptr.equal (Heap.block_start payload) payload with
-                | true -> true
-                | false -> Heap.is_registered_static_block payload)
-           in
-           (match valid_base with
-            | false -> ()
-            | true ->
-              let ph = Header.load payload in
-              (match Int.equal (Header.kind ph) Header.kind_bytes with
-               | false -> ()
-               | true ->
-                 let _ = Os.c_fputc 32 err in
-                 Cstr.fprint_escaped_bytes err payload (Header.bytes_len ph))))))
+     let payload = exn_bytes exn_block in
+     (match Unsafe.Raw_ptr.is_null payload with
+      | true -> ()
+      | false ->
+        let _ = Os.c_fputc 32 err in
+        Cstr.fprint_escaped_bytes err payload (Header.bytes_len (Header.load payload))))
 
 let fprint_uncaught (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
   .~(Cstr.fwrite_lit .< err >. "Uncaught exception ");
