@@ -261,7 +261,7 @@ type t =
   ; mutable next_self_id : int
   ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
   ; frames : Frames.t
-  ; polymorphic_reaches : Typed.Ident.t list Typed.Ident.Table.t
+  ; polymorphic_locals : Polymorphic_local.t Typed.Ident.Table.t
   ; compiling_module_types : Canonical_name.Hash_set.t
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
   ; compiling_seals : Typecheck_error.t Queue.t Module_path.Table.t
@@ -878,7 +878,7 @@ let create
       ; next_self_id = 0
       ; compiled_module_types = Canonical_name.Table.create ()
       ; frames
-      ; polymorphic_reaches = Typed.Ident.Table.create ()
+      ; polymorphic_locals = Typed.Ident.Table.create ()
       ; compiling_module_types = Canonical_name.Hash_set.create ()
       ; compiled_seals = Module_path.Table.create ()
       ; compiling_seals = Module_path.Table.create ()

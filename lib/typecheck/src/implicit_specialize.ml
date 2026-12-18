@@ -355,8 +355,8 @@ let resolve_at_site ?entry scope ~slot ~loc ctx ob =
         | Some entry ->
           Implicit_resolve.resolve_explicit_implicit_entry ctx ~entry ob
       in
-      Option.iter scope.coroutine_reached ~f:(fun reached ->
-        Frame_members.Reached.add reached value);
+      List.iter scope.chosen_into ~f:(fun chosen ->
+        Frame_members.add_chosen chosen value);
       value, Implicit_evidence.Decision.Selected proof)
     ~replay:(fun ~specialized decision ->
       let proof =

@@ -144,9 +144,10 @@ type t =
   (** At the code: those of its module, changed by enclosing [warning]
       attributes. *)
   ; yield_target : Yield_target.t
-  ; coroutine_reached : Frame_members.Reached.t option
-  (** Of the innermost coroutine literal whose body the code is in: what the
-      implicit arguments chosen in it reach. *)
+  ; chosen_into : Chosen_modules.t list
+  (** Of the code the code is in whose implicit arguments are collected (the
+      coroutine literals and the definitions of locals around it): each gets
+      what is chosen here. *)
   ; check_modes : bool
   (** [false] only in [check_run_code], where static checking has already
       verified modes and run-time elaboration only needs types for lowering. *)

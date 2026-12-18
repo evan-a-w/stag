@@ -252,3 +252,52 @@ let _ = print_endline (Int.to_string (twice { id = 1 }))
     );
   [%expect {| 32 |}]
 ;;
+
+let%expect_test "a frame holds the members a generalised local it reaches \
+                 refers to or chooses"
+  =
+  diff_source
+    ~js:true
+    (prelude
+     ^ {|
+let by_name {C : Copy with type t = counted} (x : counted) =
+  let k tag (z : counted) = let _ = tag in let w = C.copy z in w.id in
+  fun (_ : unit) => (yield 0; let a = k 1 x in let b = k "s" x in Int.add a b)
+let by_choice {C : Copy with type t = counted} (x : counted) =
+  let k tag (z : counted) = let _ = tag in let w = copy z in w.id in
+  fun (_ : unit) => (yield 0; let a = k 1 x in let b = k "s" x in Int.add a b)
+let neither {C : Copy with type t = counted} (x : counted) =
+  let k tag (z : counted) = let _ = tag in z.id in
+  fun (_ : unit) => (yield 0; let a = k 1 x in let b = k "s" x in Int.add a b)
+let _ =
+  let c = { id = 1 } in
+  show "by name holds more than neither"
+    (Int.lt (size_of_val (neither c)) (size_of_val (by_name c)));
+  show "by choice holds more than neither"
+    (Int.lt (size_of_val (neither c)) (size_of_val (by_choice c)));
+  finish (by_name c);
+  finish (by_choice c);
+  finish (neither c);
+  let base = 5 in
+  let implicit module Local : Copy with type t = counted = struct
+    type t = counted
+    let free (_ : t @ local) = ()
+    let copy (x : t) = { id = Int.add x.id base }
+  end in
+  finish (by_name c);
+  finish (by_choice c);
+  finish (neither c)
+|}
+    );
+  [%expect
+    {|
+    by name holds more than neither: yes
+    by choice holds more than neither: yes
+    22
+    22
+    2
+    12
+    12
+    2
+    |}]
+;;

@@ -14,20 +14,21 @@ type t = string list list list [@@deriving equal, sexp_of]
     another's choices. *)
 val every : Instance_param.t list -> t
 
-(** The modules chosen as implicit arguments in the body of a literal. *)
-module Reached : sig
-  type t
+(** Adds the modules [resolved] is made of. *)
+val add_chosen : Chosen_modules.t -> Implicit_resolve.Resolved.t -> unit
 
-  val create : unit -> t
-  val add : t -> Implicit_resolve.Resolved.t -> unit
-end
-
-(** Of a generic check: the members of [params] that [body] refers to (as what
-    its nested literals hold, once they decide it), and those of the modules
-    [reached] (all of a parameter chosen whole). *)
+(** Of a generic check: the members of [params] that the frame reaches. A local
+    one if it is among [captures], what the literal captures but its instances
+    ([Suspension_plan.captures]); another if [body] or the definitions of the
+    generalised locals it reaches ([polymorphic]) refer to it (as what nested
+    literals hold, once they decide it). And those of the modules they chose as
+    implicit arguments ([chosen], and each local's: all of a parameter chosen
+    whole). *)
 val decide
   :  Program_env.t
   -> Instance_param.t list
   -> body:Typed.Expr.t
-  -> reached:Reached.t
+  -> captures:Typed.Ident.t list
+  -> chosen:Chosen_modules.t
+  -> polymorphic:Polymorphic_local.t list
   -> t

@@ -249,9 +249,8 @@ type t = private
   ; frames : Frames.t
   (** What each frame type of the program stands for, shared with [interpreter],
       which lays frames out. *)
-  ; polymorphic_reaches : Typed.Ident.t list Typed.Ident.Table.t
-  (** Of each generalised local in scope, what its definition refers to
-      ([Suspension_plan.definition_reaches]). *)
+  ; polymorphic_locals : Polymorphic_local.t Typed.Ident.Table.t
+  (** Of each generalised local in scope. *)
   ; compiling_module_types : Canonical_name.Hash_set.t
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
   ; compiling_seals : Typecheck_error.t Queue.t Module_path.Table.t

@@ -1360,7 +1360,7 @@ and check_toplevel_in
           ; expansion = false
           ; warnings = Module_scope.warnings toplevel.module_
           ; yield_target = Outside
-          ; coroutine_reached = None
+          ; chosen_into = []
           ; check_modes = true
           }
         in
@@ -3508,12 +3508,14 @@ and let_type_k
   =
   let modes = Scope.modes scope in
   let node = expr_node ~loc in
+  let chosen = Chosen_modules.create () in
   let inner =
     { scope with
       rank = scope.rank + 1
     ; uses = Local_uses.enter scope.uses
     ; pending_splices = Pending_splices.create ()
     ; pending_implicits = Pending_implicits.create ()
+    ; chosen_into = chosen :: scope.chosen_into
     }
   in
   let is_function = not (List.is_empty args) in
@@ -3645,13 +3647,18 @@ and let_type_k
       ~owner:(Program_env.owner scope.program)
       ~f:(fun info -> { info with polymorphic = true });
     Hashtbl.set
-      scope.program.polymorphic_reaches
+      scope.program.polymorphic_locals
       ~key:ident
-      ~data:(Suspension_plan.definition_reaches ~ident ~args body));
+      ~data:
+        { Polymorphic_local.reaches =
+            Suspension_plan.definition_reaches ~ident ~args body
+        ; definition = body
+        ; chosen
+        });
   (* Its scope is what [k] checks: past it, nothing refers to it. *)
   let in_scope f =
     Exn.protect ~f ~finally:(fun () ->
-      Hashtbl.remove scope.program.polymorphic_reaches ident)
+      Hashtbl.remove scope.program.polymorphic_locals ident)
   in
   match
     ( k_row_implicit_fun
@@ -8144,7 +8151,7 @@ and coroutine_type
      instance); the others are the enclosing definition's. *)
   let body_implicits = Pending_implicits.create () in
   let members_at = Implicit_specialize.frame_members_at scope ~loc in
-  let reached = Frame_members.Reached.create () in
+  let chosen = Chosen_modules.create () in
   let held_members : Frame_members.t =
     match members_at with
     | Replayed members -> members
@@ -8157,7 +8164,7 @@ and coroutine_type
           yield_target = Coroutine ctx
         ; params = { Scope.Param.ty = arg_ty; mode = arg_mode } :: scope.params
         ; pending_implicits = body_implicits
-        ; coroutine_reached = Some reached
+        ; chosen_into = chosen :: scope.chosen_into
         }
       in
       let modes = Scope.modes inner in
@@ -8273,9 +8280,21 @@ and coroutine_type
                  { captures = List.map late ~f:Typed.Ident.to_string }))
          : Error_sink.Reported.t));
   let reaches =
-    Suspension_plan.reached
-      ~captures:body_captures
-      ~reaches:(Hashtbl.find scope.program.polymorphic_reaches)
+    Suspension_plan.reached ~captures:body_captures ~reaches:(fun ident ->
+      Option.map
+        (Hashtbl.find scope.program.polymorphic_locals ident)
+        ~f:(fun (local : Polymorphic_local.t) -> local.reaches))
+  in
+  (* The generalised locals in scope the body may reach, whose instances it
+     makes: kept for its frame's members, decided once they are out of scope. *)
+  let polymorphic =
+    List.filter_map (body_captures @ reaches) ~f:(fun ident ->
+      Option.some_if (Suspension_plan.is_polymorphic ident) ident
+      |> Option.bind ~f:(fun ident ->
+        Option.map
+          (Hashtbl.find scope.program.polymorphic_locals ident)
+          ~f:(fun local -> ident, local)))
+    |> Typed.Ident.Map.of_alist_exn
   in
   let instances_of, instance_lets = instance_slots scope instance_uses in
   let plan_holding instances =
@@ -8396,12 +8415,24 @@ and coroutine_type
        then
          record_frame_info scope plan ~frame_args ~copy:of_checked_literal ~loc;
        Scope.add_pending_check scope (fun () ->
+         (* What the body captures once the literals nested in it have decided
+            what they hold. *)
+         let captures = captures_of body in
+         let reached =
+           Suspension_plan.reached ~captures ~reaches:(fun ident ->
+             Option.map
+               (Map.find polymorphic ident)
+               ~f:(fun (local : Polymorphic_local.t) -> local.reaches))
+         in
          let members =
            Frame_members.decide
              scope.program
              scope.instance_params
              ~body
-             ~reached
+             ~captures:(captures @ reached)
+             ~chosen
+             ~polymorphic:
+               (List.filter_map (captures @ reached) ~f:(Map.find polymorphic))
          in
          Program_env.record_frame_members scope.program key members;
          let held (param, path) =
