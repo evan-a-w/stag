@@ -1,5 +1,14 @@
 open! Import
 
+module Evidence_site = struct
+  type t =
+    { template : Canonical_name.t
+    ; site : int list
+    ; signature : Type_key.Moded.t [@hash.ignore]
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
 module Sealed_modality = struct
   type t =
     { stage : Mode.Stage.t
@@ -56,6 +65,7 @@ end
 type t =
   { path : Module_path.t
   ; local_id : int option
+  ; evidence_site : Evidence_site.t option
   ; types : Canonical_name.t String.Map.t
   ; constructors : (Canonical_name.t * int) String.Map.t
   ; fields : (Canonical_name.t * int) String.Map.t
@@ -72,6 +82,7 @@ type t =
 let empty ~path ?local_id () =
   { path
   ; local_id
+  ; evidence_site = None
   ; types = String.Map.empty
   ; constructors = String.Map.empty
   ; fields = String.Map.empty

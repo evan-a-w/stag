@@ -3,6 +3,15 @@ open! Import
 (** Lexically scoped modules bound by [let module M = ... in body] or inline
     [(module struct ... end)]. *)
 
+module Evidence_site : sig
+  type t =
+    { template : Canonical_name.t
+    ; site : int list
+    ; signature : Type_key.Moded.t [@hash.ignore]
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
 module Sealed_modality : sig
   type t =
     { stage : Mode.Stage.t
@@ -59,6 +68,7 @@ end
 type t =
   { path : Module_path.t
   ; local_id : int option
+  ; evidence_site : Evidence_site.t option
   ; types : Canonical_name.t String.Map.t
   ; constructors : (Canonical_name.t * int) String.Map.t
   ; fields : (Canonical_name.t * int) String.Map.t
