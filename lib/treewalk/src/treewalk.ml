@@ -1856,6 +1856,11 @@ and step t ~env ~level ~type_subst (expr : Typed.Expr.t) : Next.t =
           exclave_ apply t f arg_val ~arg_ty:arg.ty ~type_subst ~loc:expr.loc))
   | Annotated (expr, _) | Marked (_, expr) ->
     exclave_ Eval { env; level; type_subst; expr }
+  | Coroutine _ ->
+    (match Typed.Expr.bind_held_instances expr with
+     | Some expr -> exclave_ Eval { env; level; type_subst; expr }
+     | None ->
+       exclave_ Next.of_local_result (step_value t ~env ~level ~type_subst expr))
   | Settled_splice settled ->
     (* Transparent, not a step of its own. *)
     exclave_
@@ -1904,7 +1909,8 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   : Value.t Eval_result.t @ local
   = exclave_
   match expr.desc with
-  | Coroutine { id; arg; body; unboxed_closure; reached; instances; _ } ->
+  | Coroutine { id; arg; body; unboxed_closure; reached; instances; held; _ }
+    ->
     let plan =
       coroutine_plan
         t
@@ -1915,7 +1921,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
         ~arg
         ~body
         ~reached
-        ~instances
+        ~instances:(Typed.Expr.Instance_slot.held_idents_exn instances held)
         ~unboxed_closure
     in
     let captures =

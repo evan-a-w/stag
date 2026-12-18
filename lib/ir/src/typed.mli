@@ -536,12 +536,7 @@ module Expr : sig
 
     val of_settled : 'e -> 'e t
 
-    (** Of an expression [e] decided only once checking is further along (a
-        coroutine literal's, as what its frame holds): [e] until then, replaced
-        by [settle], as if settled to each in turn. *)
-    val provisional : 'e -> 'e t
-
-    (** Raises if [t] is settled (but for [provisional]). *)
+    (** Raises if [t] is settled. *)
     val settle : 'e t -> 'e -> unit
 
     (** What [t] is settled to, else the code it splices. *)
@@ -549,6 +544,34 @@ module Expr : sig
 
     (** Raises if [t] is not settled: after checking, every one is. *)
     val settled_exn : 'e t -> 'e
+  end
+
+  (** A value of an implicit argument of the functions around a coroutine
+      literal that its frame may hold ([Desc.Coroutine]'s [instances]): the
+      local [ident], bound by the literal to [value] where that is [Some] (made
+      where the literal is), else a local of its context. *)
+  module Instance_slot : sig
+    type 'e t =
+      { member : Held_members.Member.t
+      ; ident : Ident.t
+      ; value : 'e option
+      }
+    [@@deriving sexp_of]
+
+    (** Those of [slots] the frame may hold: every one until [held] is decided
+        ([Held_instances.may_hold]). What walks a literal's children sees these,
+        so over-approximates what it refers to until then. *)
+    val may_hold : 'e t list -> Held_instances.t -> 'e t list
+
+    (** Those of [slots] the frame holds: raises if [held] is not decided, as
+        every literal an engine runs is. *)
+    val held_exn : 'e t list -> Held_instances.t -> 'e t list
+
+    (** The idents of [held_exn]. *)
+    val held_idents_exn : 'e t list -> Held_instances.t -> Ident.t list
+
+    (** The idents of those of [slots] the literal binds. *)
+    val bound : 'e t list -> Ident.t list
   end
 
   module Desc : sig
@@ -713,12 +736,15 @@ module Expr : sig
               polymorphic locals it captures (as their bodies do, at any depth):
               its frame holds them, as their instances in it are made apart from
               where it is. *)
-          ; instances : Ident.t list
-          (** Locals holding the values of the implicit arguments of the
-              functions around it (members without type variables of their own),
-              which its frame holds first, by reference, in every check of the
-              functions (generic or specialised), so that its frame's layout
-              does not depend on the arguments. *)
+          ; instances : 'e Instance_slot.t list
+          (** The values of the implicit arguments of the functions around it
+              (members without type variables of their own) its frame may hold:
+              those [held] decides it does, first, by reference, alike in every
+              check of the functions (generic or specialised), so that its
+              frame's layout does not depend on the arguments. Its children are
+              the [value]s of those it may hold, then [body], in which those
+              values' idents are bound. *)
+          ; held : Held_instances.t
           }
       (** [fun p => e], of type [TCoroutine], its frame [TFrame (Literal id)]:
           an unboxed value holding what [body] captures. *)
@@ -841,6 +867,12 @@ module Expr : sig
 
   (** The children of [t], in order. *)
   val sub_exprs : t -> t list
+
+  (** Of a [Coroutine] binding values of instances ([Instance_slot]'s [value]):
+      the [Let]s binding those its frame holds around the literal binding none,
+      which is what an engine runs; [None] of any other expression. Raises if
+      what the frame holds is not decided. *)
+  val bind_held_instances : t -> t option
 
   (** Whether [t] has an [Error] node or pattern: what failed to check. *)
   val has_error : t -> bool

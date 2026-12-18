@@ -8298,24 +8298,34 @@ and coroutine_type
           ~f:(fun local -> ident, local)))
     |> Typed.Ident.Map.of_alist_exn
   in
-  let instances_of, instance_lets = instance_slots scope instance_uses in
-  let plan_holding instances =
+  let slots = instance_slots scope instance_uses in
+  let held =
+    match members_at with
+    | Replayed _ | Unrecorded -> Held_instances.decided held_members
+    | Decided_at _ -> Held_instances.undecided ()
+  in
+  let plan_holding slots =
     Suspension_plan.create
       ~id
       ~arg:pattern
       ~body
       ~reached:reaches
-      ~instances
+      ~instances:
+        (List.map slots ~f:(fun (slot : _ Typed.Expr.Instance_slot.t) ->
+           slot.ident))
       ~unboxed_closure
       ~stamps:scope.program.stamps
       ~level:scope.level
   in
+  (* Until it is decided what the frame holds, it may hold every candidate. *)
   let plan =
     if Option.is_none (Program_env.reported_since scope.program ~since:mark)
-    then Some (plan_holding (List.map instances_of ~f:snd))
+    then Some (plan_holding slots)
     else None
   in
-  let instances = List.map instances_of ~f:snd in
+  let instances =
+    List.map slots ~f:(fun (slot : _ Typed.Expr.Instance_slot.t) -> slot.ident)
+  in
   (* A generalized local's generic variables are its own, instantiated where it
      is used, not the frame's; a value of an implicit argument is held by
      reference, whatever its type. *)
@@ -8356,53 +8366,21 @@ and coroutine_type
       ; modes = coroutine_modes
       }
   in
-  (* The literal holding [held] of [instances_of], within the [let]s binding
-     them. *)
-  let literal held =
-    let instances =
-      List.filter_map instances_of ~f:(fun (member, ident) ->
-        Option.some_if (held member) ident)
-    in
-    let node =
-      expr_node
-        ~loc
-        (Coroutine
-           { id
-           ; arg = pattern
-           ; arg_annot = { arg_annot with ty = arg_annot_ty }
-           ; ret_annot
-           ; unboxed_closure
-           ; body
-           ; reached = reaches
-           ; instances
-           })
-        ty
-    in
-    List.fold_right instance_lets ~init:node ~f:(fun (ident, value) in_ ->
-      if List.mem instances ident ~equal:Typed.Ident.equal
-      then
-        expr_node
-          ~loc
-          (Let
-             { ident
-             ; args = []
-             ; annots = []
-             ; result_annot = None
-             ; mode = None
-             ; generalized = false
-             ; yielding = false
-             ; body = value
-             ; in_
-             })
-          in_.ty
-      else in_)
-  in
-  let holds_every _ = true in
-  let decided =
-    match plan, members_at with
-    | Some _, Decided_at _ ->
-      Some (Typed.Expr.Settled_splice.provisional (literal holds_every))
-    | (None | Some _), (Unrecorded | Replayed _ | Decided_at _) -> None
+  let literal =
+    expr_node
+      ~loc
+      (Coroutine
+         { id
+         ; arg = pattern
+         ; arg_annot = { arg_annot with ty = arg_annot_ty }
+         ; ret_annot
+         ; unboxed_closure
+         ; body
+         ; reached = reaches
+         ; instances = slots
+         ; held
+         })
+      ty
   in
   Option.iter plan ~f:(fun plan ->
     check_suspensions scope plan;
@@ -8410,9 +8388,9 @@ and coroutine_type
      | Unrecorded | Replayed _ ->
        record_frame_info scope plan ~frame_args ~copy:of_checked_literal ~loc
      | Decided_at key ->
-       (* Until the body's implicit arguments are chosen, the frame holds every
-          member, as the body's own uses of it see it (a [Copy] of it, which
-          only this check, never run, uses); then what it decides. *)
+       (* Until the body's implicit arguments are chosen, the frame may hold
+          every candidate, as the body's own uses of it see it (a [Copy] of it,
+          in this check, which is never run); then what it decides. *)
        if not of_checked_literal
        then
          record_frame_info scope plan ~frame_args ~copy:of_checked_literal ~loc;
@@ -8437,19 +8415,10 @@ and coroutine_type
                (List.filter_map (captures @ reached) ~f:(Map.find polymorphic))
          in
          Program_env.record_frame_members scope.program key members;
-         let held (param, path) =
-           List.mem
-             (Held_members.find_exn members param)
-             path
-             ~equal:[%equal: string list]
-         in
-         Option.iter decided ~f:(fun decided ->
-           Typed.Expr.Settled_splice.settle decided (literal held));
+         Held_instances.decide held members;
          record_frame_info
            scope
-           (plan_holding
-              (List.filter_map instances_of ~f:(fun (member, ident) ->
-                 Option.some_if (held member) ident)))
+           (plan_holding (Typed.Expr.Instance_slot.held_exn slots held))
            ~frame_args
            ~copy:of_checked_literal
            ~loc));
@@ -8483,9 +8452,7 @@ and coroutine_type
                 }))
          ~arg:pattern
          ~body));
-  match decided with
-  | Some decided -> expr_node ~loc (Settled_splice decided) ty
-  | None -> literal holds_every
+  literal
 
 (* [lower], the type of a specialisation of code to implicit arguments, is a
    subtype of [upper], the code's type at the call. The frame of a coroutine
@@ -8676,15 +8643,15 @@ and instance_uses t (inner : Scope.t) ~loc ~(held : Frame_members.t) =
            ignore (Scope.report inner error : Error_sink.Reported.t);
            None)))
 
-(* The locals a coroutine's frame holds for [instance_uses], and the [let]s
-   binding those that are not locals already, outermost first. *)
+(* The slots of a coroutine's frame for [instance_uses]: a local, or a fresh
+   one the literal binds to the use. *)
 and instance_slots (scope : Scope.t) uses =
-  List.fold_right
+  List.map
     uses
-    ~init:([], [])
-    ~f:(fun (member, name, (expr : Typed.Expr.t)) (idents, lets) ->
+    ~f:(fun (member, name, (expr : Typed.Expr.t))
+      : Typed.Expr.t Typed.Expr.Instance_slot.t ->
       match expr.desc with
-      | Var (Bound (Local ident), []) -> (member, ident) :: idents, lets
+      | Var (Bound (Local ident), []) -> { member; ident; value = None }
       | _ ->
         let ident =
           Program_env.bind
@@ -8693,7 +8660,7 @@ and instance_slots (scope : Scope.t) uses =
             expr.ty
             ~level:scope.level
         in
-        (member, ident) :: idents, (ident, expr) :: lets)
+        { member; ident; value = Some expr })
 
 (* Settles the obligations of a coroutine's body whose types are known, before
    its frame is laid out; forwards the others to [scope]'s. *)

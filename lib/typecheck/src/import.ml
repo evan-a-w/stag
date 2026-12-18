@@ -69,4 +69,6 @@ module Traverse = Stag_syntax.Traverse
 module Type_table = Stag_types.Type_table
 module Frames = Stag_types.Frames
 module Frame_decl = Stag_types.Frame_decl
+module Held_members = Stag_types.Held_members
+module Held_instances = Stag_types.Held_instances
 module Frame_witness = Stag_types.Frame_witness

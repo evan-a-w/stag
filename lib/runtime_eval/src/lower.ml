@@ -501,6 +501,13 @@ module Local_uses = struct
           Hashtbl.set bind_depth ~key:arg ~data:child_depth);
         let bound = List.fold args ~init:bound ~f:Set.add in
         scan ~bound ~subst_ident ~closure_depth:child_depth body
+      | Coroutine _ when Option.is_some (Typed.Expr.bind_held_instances expr)
+        ->
+        scan
+          ~bound
+          ~subst_ident
+          ~closure_depth
+          (Option.value_exn (Typed.Expr.bind_held_instances expr))
       | Coroutine { arg; body; _ } ->
         let child_depth = closure_depth + 1 in
         let args = Typed.Pattern.idents arg in
@@ -5649,7 +5656,8 @@ and resume_by_type t (ctx : Frame_ctx.t) coroutine_ty =
        | None ->
          let%bind plan =
            match literal.expr.desc with
-           | Coroutine { id; arg; body; reached; instances; unboxed_closure; _ }
+           | Coroutine
+               { id; arg; body; reached; instances; held; unboxed_closure; _ }
              ->
              Ok
                (coroutine_plan
@@ -5659,7 +5667,8 @@ and resume_by_type t (ctx : Frame_ctx.t) coroutine_ty =
                   ~arg
                   ~body
                   ~reached
-                  ~instances
+                  ~instances:
+                    (Typed.Expr.Instance_slot.held_idents_exn instances held)
                   ~unboxed_closure
                   ~level:literal.level)
            | _ ->
@@ -7620,7 +7629,15 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Expect expected -> Ok (Compiled.Expr.Expect expected)
   | External { symbol; kind } ->
     Ok (Compiled.Expr.External_val { symbol; kind; loc = expr.loc })
-  | Coroutine { id; arg; body; unboxed_closure; reached; instances; _ } ->
+  | Coroutine _ when Option.is_some (Typed.Expr.bind_held_instances expr) ->
+    lower_expr
+      t
+      ctx
+      env
+      (Option.value_exn (Typed.Expr.bind_held_instances expr))
+      ~tail
+  | Coroutine { id; arg; body; unboxed_closure; reached; instances; held; _ }
+    ->
     lower_coroutine
       t
       ctx
@@ -7630,7 +7647,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       ~arg
       ~body
       ~reached
-      ~instances
+      ~instances:(Typed.Expr.Instance_slot.held_idents_exn instances held)
       ~unboxed_closure
   | Coroutine_frame { op; frame; captures; live } ->
     lower_coroutine_frame t ctx env expr ~op ~frame ~captures ~live

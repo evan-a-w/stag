@@ -12,7 +12,14 @@ module Param : sig
   [@@deriving equal, sexp_of]
 end
 
+(** A member of a parameter, by its path in the parameter's signature. *)
+module Member : sig
+  type t = Param.t * string list [@@deriving equal, sexp_of]
+end
+
 type t = (Param.t * string list list) list [@@deriving equal, sexp_of]
+
+val mem : t -> Member.t -> bool
 
 (** Raises if [t] decides nothing of [param]: every check of the code binds the
     same parameters. *)

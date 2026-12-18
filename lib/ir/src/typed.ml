@@ -686,7 +686,6 @@ module Expr = struct
   module Settled_splice = struct
     type 'e state =
       | Unsettled of 'e
-      | Provisional of 'e
       | Settled of 'e
     [@@deriving sexp_of]
 
@@ -694,24 +693,50 @@ module Expr = struct
 
     let create ~code = { state = Unsettled code }
     let of_settled e = { state = Settled e }
-    let provisional e = { state = Provisional e }
 
     let settle t e =
       match t.state with
-      | Unsettled _ | Provisional _ -> t.state <- Settled e
+      | Unsettled _ -> t.state <- Settled e
       | Settled _ -> raise_s [%message "Settled_splice.settle: already settled"]
     ;;
 
     let get t =
       match t.state with
       | Unsettled code -> `Unsettled code
-      | Provisional e | Settled e -> `Settled e
+      | Settled e -> `Settled e
     ;;
 
     let settled_exn t =
       match t.state with
-      | Provisional e | Settled e -> e
+      | Settled e -> e
       | Unsettled _ -> raise_s [%message "Settled_splice: not settled"]
+    ;;
+  end
+
+  module Instance_slot = struct
+    type 'e t =
+      { member : Held_members.Member.t
+      ; ident : Ident.t
+      ; value : 'e option
+      }
+    [@@deriving sexp_of]
+
+    let may_hold slots held =
+      List.filter slots ~f:(fun slot -> Held_instances.may_hold held slot.member)
+    ;;
+
+    let held_exn slots held =
+      List.filter slots ~f:(fun slot ->
+        Held_instances.holds_exn held slot.member)
+    ;;
+
+    let held_idents_exn slots held =
+      List.map (held_exn slots held) ~f:(fun slot -> slot.ident)
+    ;;
+
+    let bound slots =
+      List.filter_map slots ~f:(fun slot ->
+        Option.map slot.value ~f:(fun _ -> slot.ident))
     ;;
   end
 
@@ -845,7 +870,8 @@ module Expr = struct
           ; unboxed_closure : bool [@sexp.bool]
           ; body : 'e
           ; reached : Ident.t list [@sexp.list]
-          ; instances : Ident.t list [@sexp.list]
+          ; instances : 'e Instance_slot.t list [@sexp.list]
+          ; held : Held_instances.t
           }
       | Yield of 'e
       | Coroutine_frame of
@@ -996,10 +1022,23 @@ module Expr = struct
           in
           M.return (Desc.Fun { fun_ with body })
         | Coroutine coroutine ->
-          let%bindl_fun body =
-            f (Child.binding (Pattern.idents coroutine.arg)) coroutine.body
+          let held = Instance_slot.may_hold coroutine.instances coroutine.held in
+          let%bindl_fun instances =
+            all coroutine.instances ~f:(fun (slot : _ Instance_slot.t) ->
+              match slot.value with
+              | Some value
+                when Held_instances.may_hold coroutine.held slot.member ->
+                let%bindl_fun value = same value in
+                M.return { slot with value = Some value }
+              | Some _ | None -> M.return slot)
           in
-          M.return (Desc.Coroutine { coroutine with body })
+          let%bindl_fun body =
+            f
+              (Child.binding
+                 (Pattern.idents coroutine.arg @ Instance_slot.bound held))
+              coroutine.body
+          in
+          M.return (Desc.Coroutine { coroutine with instances; body })
         | Yield e ->
           let%bindl_fun e = same e in
           M.return (Desc.Yield e)
@@ -1030,10 +1069,6 @@ module Expr = struct
         | Marked (marker, e) ->
           let%bindl_fun e = same e in
           M.return (Desc.Marked (marker, e))
-        | Settled_splice ({ state = Provisional _ } as settled) ->
-          (* Settled later, in place: a map before then keeps the place, as what
-             it settles to replaces what is there now. *)
-          M.return (Desc.Settled_splice settled)
         | Settled_splice settled ->
           let%bindl_fun e = same (Settled_splice.settled_exn settled) in
           M.return (Desc.Settled_splice (Settled_splice.of_settled e))
@@ -1232,6 +1267,13 @@ module Expr = struct
         Coroutine
           { coroutine with
             arg = Pattern.map_types coroutine.arg ~owner ~f
+          ; instances =
+              List.map coroutine.instances ~f:(fun slot ->
+                match slot.value with
+                | None -> slot
+                | Some value ->
+                  map_ident slot.ident;
+                  { slot with value = Some (sub value) })
           ; body = sub coroutine.body
           }
       | Yield e -> Yield (sub e)
@@ -1255,8 +1297,6 @@ module Expr = struct
           }
       | Annotated (e, annot) -> Annotated (sub e, annot)
       | Marked (m, e) -> Marked (m, sub e)
-      | Settled_splice { state = Provisional _ } ->
-        raise_s [%message "map_types: a provisional expression not settled"]
       | Settled_splice settled ->
         (match Settled_splice.get settled with
          | `Settled e -> Settled_splice (Settled_splice.of_settled (sub e))
@@ -1416,6 +1456,45 @@ module Expr = struct
     | _ -> t
   ;;
 
+  let bind_held_instances t =
+    match t.desc with
+    | Coroutine coroutine
+      when List.exists coroutine.instances ~f:(fun slot ->
+             Option.is_some slot.value) ->
+      let held = Instance_slot.held_exn coroutine.instances coroutine.held in
+      let literal =
+        { t with
+          desc =
+            Coroutine
+              { coroutine with
+                instances =
+                  List.map held ~f:(fun slot -> { slot with value = None })
+              }
+        }
+      in
+      Some
+        (List.fold_right held ~init:literal ~f:(fun slot in_ ->
+           match slot.value with
+           | None -> in_
+           | Some body ->
+             { in_ with
+               desc =
+                 Let
+                   { ident = slot.ident
+                   ; args = []
+                   ; annots = []
+                   ; result_annot = None
+                   ; mode = None
+                   ; generalized = false
+                   ; yielding = false
+                   ; body
+                   ; in_
+                   }
+             ; made = Made.none
+             }))
+    | _ -> None
+  ;;
+
   let sub_exprs t =
     List.rev (fold_children t ~init:[] ~f:(fun acc _ e -> e :: acc))
   ;;
@@ -1509,9 +1588,14 @@ module Expr = struct
     | Match { cases; exception_cases; scrutinee = _ } ->
       case_patterns cases;
       case_patterns exception_cases [@nontail]
-    | Coroutine { arg; reached; instances; _ } ->
+    | Coroutine { arg; reached; instances; held; _ } ->
       List.iter reached ~f:(fun ident -> f (Ref.Binder (Local ident)));
-      List.iter instances ~f:(fun ident -> f (Ref.Binder (Local ident)));
+      List.iter
+        (Instance_slot.may_hold instances held)
+        ~f:(fun (slot : _ Instance_slot.t) ->
+          match slot.value with
+          | None -> f (Ref.Binder (Local slot.ident))
+          | Some _ -> ());
       pattern arg [@nontail]
     | _ -> ()
   ;;
