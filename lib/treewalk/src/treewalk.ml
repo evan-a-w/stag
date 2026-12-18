@@ -2819,6 +2819,9 @@ and coroutine_frame_op
             else (
               let instance = Queue.dequeue_exn instances in
               match slot.value with
+              | _
+                when Frame_decl.Held.Storage.equal held.(index).storage Pending
+                -> Ok (ident, slot)
               | Null ->
                 Or_error.error_s
                   [%message

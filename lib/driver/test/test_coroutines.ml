@@ -558,6 +558,66 @@ let _ =
     |}]
 ;;
 
+let%expect_test "a suspended recursive initialiser prevents automatic Copy" =
+  run
+    {|
+let f _ =
+  let mut co = fun (_ : int) =>
+    let p = ((yield 1), fun (n : int) -> match n with 0 -> 0 | _ -> (match p with (x, h) -> Int.add x (h (Int.sub n 1)))) in
+    (match p with (_, h) -> h 2)
+  in
+  copy co
+|};
+  [%expect
+    {|
+    File "a.stag", line 7, characters 2-6:
+    7 |   copy co
+          ^^^^
+    Error: No implicit `Copy` for (int =[int]=> int)[<coroutine at a.stag:3:15-5:32>]: the coroutine can suspend while initialising a recursive value whose closures share its unfinished cell
+    |}]
+;;
+
+let%expect_test "a destructor cannot invoke a closure over an unfinished cell" =
+  let check h =
+    run
+      (sprintf
+         {|
+type thunk = { run : int -> int }
+type pair = { h : thunk; x : int }
+implicit module Thunk : Free with type t = thunk = struct
+  type t = thunk
+  let free (t : t @ local) = print_endline (Int.to_string (t.run 1))
+end
+let make = fun (i : int) =>
+  let p = { h = %s; x = yield 1 } in
+  p.h.run 3
+let _ =
+  let mut c = make in
+  (match resume (&c) 0 with Yield _ -> () | Return _ -> ());
+  free c
+|}
+         h)
+  in
+  check "{ run = fun (n : int) -> Int.add n p.x }";
+  [%expect
+    {|
+    File "a.stag", line 14, characters 2-6:
+    14 |   free c
+           ^^^^
+    Error: No implicit `Free` for (int =[int]=> int)[<coroutine at a.stag:8:11-10:11>]: freeing a value held by the coroutine could access an unfinished recursive cell
+    |}];
+  check
+    "(match i with 0 -> { run = fun (n : int) -> Int.add n p.x } | _ -> let _ \
+     = yield 0 in { run = fun n -> n })";
+  [%expect
+    {|
+    File "a.stag", line 14, characters 2-6:
+    14 |   free c
+           ^^^^
+    Error: No implicit `Free` for (int =[int]=> int)[<coroutine at a.stag:8:11-10:11>]: freeing a value held by the coroutine could access an unfinished recursive cell
+    |}]
+;;
+
 let%expect_test "frames without Copy" =
   run
     {|

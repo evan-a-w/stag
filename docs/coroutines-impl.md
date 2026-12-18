@@ -218,6 +218,26 @@ dereference `p.*`, an address `&c`, a literal — applied to a written argument:
 
 Any other callee is ordinary application.
 
+### Recursive initialisers
+
+A recursive value can suspend while building closures that refer to it.
+From declaration until initialisation, the frame holds a `Pending` cell.
+It owns no value to free. Once initialised the same cell has ordinary
+`Cell` storage at subsequent suspensions. Automatic `Copy` is unavailable
+for a frame that can hold a pending cell because existing closures would
+still point at the original cell.
+
+Cancellation can also reach the unfinished cell through a destructor
+that calls a saved closure. The plan follows dependencies from the cell
+through local bindings, pattern bindings and block arguments. For any
+such value held across a suspension while the cell is pending, automatic
+frame `Free` requires a trivial `Free` operation.
+
+A shallow assignment shares the cell and its initialisation guard. The first
+resume to finish the initialiser publishes its value. A later attempt to
+initialise the same cell raises `Coroutine_done` after evaluating the
+initialiser, preserving the value already seen by its closures.
+
 ## `Free` and `Copy` of frames (`Implicit_synth`)
 
 A literal's frame (`TFrame (Literal id)`) gets `Free`/`Copy` when everything it

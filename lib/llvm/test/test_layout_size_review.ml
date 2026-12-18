@@ -919,6 +919,62 @@ let _ = drive (captured 4); drive (before 5); drive (during 6); drive (after 7)
     |}]
 ;;
 
+let%expect_test "unfinished recursive cells are single-assignment and own no \
+                 value"
+  =
+  diff_source
+    ~js:true
+    {|type pair = { h : int -> int; x : int }
+let show (n : int) = print_endline (Int.to_string n)
+implicit module Pair : Free with type t = pair = struct
+  type t = pair
+  let free (v : t @ local) = print_endline "free"; show v.x
+end
+implicit module Guard : Free with type t = bool = struct
+  type t = bool
+  let free (_ : t @ local) = print_endline "unexpected guard"
+end
+implicit module Placeholder : Free with type t = unit = struct
+  type t = unit
+  let free (_ : t @ local) = print_endline "unexpected placeholder"
+end
+let make = fun (_ : int) =>
+  let p = { h = (fun (n : int) -> match n with 0 -> 0 | _ -> Int.add p.x (p.h (Int.sub n 1))); x = yield 1 } in
+  yield (p.h 2);
+  p.h 3
+let step (c : ptr[_] @ local) n =
+  match resume c n with
+  | Yield x -> show x
+  | Return x -> show x
+  | exception Coroutine_done -> print_endline "done"
+let _ =
+  let mut first = make in
+  step (&first) 0;
+  free first;
+  let mut a = make in
+  step (&a) 0;
+  let mut b = a in
+  step (&a) 3;
+  step (&b) 7;
+  step (&a) 0;
+  let mut c = make in
+  step (&c) 0;
+  step (&c) 5;
+  free c
+|};
+  [%expect {|
+    1
+    1
+    6
+    done
+    9
+    1
+    10
+    free
+    5
+  |}]
+;;
+
 let%expect_test "self_referencing_values" =
   diff_source
     ~test_o2:false

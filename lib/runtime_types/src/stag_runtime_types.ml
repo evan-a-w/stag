@@ -688,7 +688,7 @@ and frame t context ~id ~args =
         | Instance ->
           let%map.Result repr = shape t context ty in
           Repr.Frame.Held.Instance repr
-        | Cell -> Ok Repr.Frame.Held.Cell
+        | Cell | Pending -> Ok Repr.Frame.Held.Cell
         | Static -> Ok Repr.Frame.Held.Static)
     in
     Repr.Frame
@@ -709,7 +709,7 @@ and literal_held t ~ids literal ~args =
   | Some decl ->
     let%map.Result bindings = bind_frame ~ids decl ~args in
     ( decl
-    , List.map decl.held ~f:(fun ({ ty; storage } : Frame_decl.Held.t) ->
+    , List.map decl.held ~f:(fun ({ ty; storage; _ } : Frame_decl.Held.t) ->
         storage, subst_ty ~bindings ~ids ~resolving:Int.Set.empty ty) )
 
 (* The variables of the literal's frame arguments, by what [args] have in their
@@ -796,7 +796,7 @@ let frame_parts t coroutine =
           List.map (Frame_decl.cases decl) ~f:(fun (_, indices) ->
             List.filter_map indices ~f:(fun index ->
               match held.(index) with
-              | Cell, ty -> Some (Type.ptr ty)
+              | (Cell | Pending), ty -> Some (Type.ptr ty)
               | (Value | Instance), ty -> Some ty
               | Static, _ -> None))
         | _ -> Error Error.Not_a_coroutine

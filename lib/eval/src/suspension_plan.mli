@@ -111,6 +111,10 @@ module Suspension : sig
         temporaries and cells the rest of the body (with the handlers in force
         there) refers to, but for the literal's captures, which the frame holds
         anyway. *)
+    ; pending : Typed.Ident.Set.t
+    (** Unfinished recursive cells and their initialisation guards. *)
+    ; dependent : Typed.Ident.Set.t
+    (** Live values which may refer to unfinished cells. *)
     }
   [@@deriving sexp_of]
 end

@@ -13,6 +13,7 @@ module Held : sig
       (** A pointer to a shared cell. This includes captured [let mut]s and
           recursive values whose initialisers suspend
           ([Suspension_plan.is_shared_cell]). *)
+      | Pending (** An unfinished recursive cell or its initialisation guard. *)
       | Static
       (** A polymorphic local, which each use instantiates anew: the frame holds
           nothing of it. *)
@@ -27,11 +28,16 @@ module Held : sig
   type t =
     { ty : Type.ty
     ; storage : Storage.t
+    ; depends_on_pending : bool
+    (** Whether a destructor could reach an unfinished recursive cell. *)
     }
   [@@deriving sexp_of]
 
   (** Whether the frame holds it: it is not [Static]. *)
   val is_stored : t -> bool
+
+  (** Whether the frame derives a [Free] or [Copy] operation for this value. *)
+  val owns_value : t -> bool
 end
 
 (** Which held values each state of the frame holds, by index into [held]. *)
@@ -64,9 +70,9 @@ type t =
 val stored_layout : t -> Layout.t
 
 (** Whether frames of [a] and [b] are laid out alike: as many arguments, and in
-    each case the same storage for each value in the frame ([Static] ones are
-    not). The types they hold are then the same at the same arguments, as every
-    variable of them is among the arguments. *)
+    each case the same storage and pending dependencies for each value in the
+    frame ([Static] ones are not). The types they hold are then the same at the
+    same arguments, as every variable of them is among the arguments. *)
 val same_shape : t -> t -> bool
 
 (** The cases of the frame's union, in order: [Start] holds the captures, the

@@ -20,15 +20,9 @@ let held_at (t : t) fresh ~args =
       | Row var -> Int.max acc (Type.Var.rank_exn var)
       | Presence var -> Int.max acc (Type.Var.rank_exn var))
   in
-  (* A [Static] value is not in the frame, and an [Instance] is shared: there is
-     nothing of them to copy or free. Leaving them out, a [Copy] of the frame
-     does not depend on which instances it holds, which its code decides only
-     after such a [Copy] can be chosen. *)
   let indices, held =
     List.filter_mapi t.held ~f:(fun index (held : Frame_decl.Held.t) ->
-      match held.storage with
-      | Value | Cell -> Some (index, held.ty)
-      | Static | Instance -> None)
+      Option.some_if (Frame_decl.Held.owns_value held) (index, held.ty))
     |> List.unzip
   in
   match

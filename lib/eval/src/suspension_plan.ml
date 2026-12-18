@@ -117,6 +117,8 @@ module Suspension = struct
     ; resume : Block_id.t
     ; loc : Loc.t
     ; live : Typed.Ident.t list
+    ; pending : Typed.Ident.Set.t
+    ; dependent : Typed.Ident.Set.t
     }
   [@@deriving sexp_of]
 end
@@ -240,6 +242,7 @@ module Builder = struct
     ; stamps : Stamp_counter.t
     ; level : int
     ; instances : Typed.Ident.Hash_set.t
+    ; guards : Typed.Ident.t Typed.Ident.Table.t
     ; definitions : Definition.t Typed.Ident.Table.t
         (* What makes each immutable local the coroutine binds. *)
     ; outside : Typed.Ident.Set.t (* The locals it captures from outside. *)
@@ -269,6 +272,7 @@ module Builder = struct
     ; stamps
     ; level
     ; instances = Typed.Ident.Hash_set.create ()
+    ; guards = Typed.Ident.Table.create ()
     ; definitions = Typed.Ident.Table.create ()
     ; outside
     }
@@ -478,6 +482,43 @@ let bind_temp (b : Builder.t) (e : Typed.Expr.t) =
   var ident ~loc:e.loc
 ;;
 
+(* A shallow copy shares the pending cell. Claim it only after the initialiser
+   returns, so reentrant evaluation cannot overwrite a value already published
+   by another resume. *)
+let claim_cell guard ~loc =
+  let set =
+    expr
+      ~loc
+      Type.unit
+      (Assign (Bound (Local guard), [], expr ~loc Type.bool (Lit (Bool true))))
+  in
+  let done_ =
+    expr
+      ~loc
+      Type.exn
+      (Dynamic_exn_construct
+         { source = Static Prelude_name.coroutine_done
+         ; modalities = []
+         ; args = []
+         })
+  in
+  let raise_ =
+    expr ~loc (Type.arrow Type.exn Type.unit) (Var (Intrinsic Raise, []))
+  in
+  let pat desc : Typed.Pattern.t = { desc; ty = Type.bool; loc } in
+  expr
+    ~loc
+    Type.unit
+    (Match
+       { scrutinee = var guard ~loc
+       ; cases =
+           [ pat (Lit (Bool false)), set
+           ; pat Any, expr ~loc Type.unit (App (raise_, done_))
+           ]
+       ; exception_cases = []
+       })
+;;
+
 (* [e] as an expression of the current block, with what of it suspends split
    into blocks before it: [None] if control does not reach its end (a tail call
    of a yielding function's own group). If [stable], it is bound to a temporary
@@ -587,8 +628,24 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
        | Let { ident; args = []; body; in_; _ }
          when suspends ctx body && Typed.Expr.refers_to_itself ~ident body ->
          (* Closures built on either side of a suspension capture the same cell. *)
+         let guard =
+           Builder.fresh
+             b
+             ~name:"$initialised"
+             ~ty:Type.bool
+             ~mode:(var ident ~loc:e.loc).made.at
+         in
+         Hashtbl.add_exn b.guards ~key:ident ~data:guard;
          Builder.emit b (Declare ident);
+         Builder.emit
+           b
+           (Let_mut
+              { ident = guard
+              ; value = expr ~loc:e.loc Type.bool (Lit (Bool false))
+              });
          let%bind value = split b ctx ~kind:Value ~stable:false body in
+         let value = bind_temp b value in
+         Builder.emit b (Drop (claim_cell guard ~loc:e.loc));
          Builder.emit b (Initialise { ident; value });
          split b ctx ~kind ~stable in_
        | Let { ident; args; body; in_; generalized; _ } ->
@@ -1155,7 +1212,43 @@ let liveness (blocks : Block.t array) =
         changed := true)
     done
   done;
-  live_in
+  live_in, uses_of
+;;
+
+(* Follow dependencies through temporaries and block parameters. A join may
+   receive a closure on only one incoming edge. Init_check.eager_uses rejects
+   escapes through mutable writes before the recursive value is initialised. *)
+let pending_dependents (blocks : Block.t array) uses_of =
+  let edges = Typed.Ident.Table.create () in
+  let add ident sources =
+    Set.iter sources ~f:(fun source ->
+      Hashtbl.add_multi edges ~key:source ~data:ident)
+  in
+  Array.iteri blocks ~f:(fun i block ->
+    let stmts, term = uses_of.(i) in
+    List.iter2_exn block.stmts stmts ~f:(fun stmt (binds, sources) ->
+      match stmt with
+      | Initialise { ident; _ } -> add ident sources
+      | _ -> Option.iter binds ~f:(fun ident -> add ident sources));
+    match block.terminator with
+    | Jump { target; args } ->
+      List.iter2_exn blocks.(target).params args ~f:(fun ident arg ->
+        add ident (uses ~reaches:(Fn.const None) arg))
+    | Match _ ->
+      List.iter (Terminator.successors block.terminator) ~f:(fun (_, binds) ->
+        List.iter binds ~f:(fun ident -> add ident term))
+    | Suspend _ | Return _ -> ());
+  fun pending ->
+    let rec visit seen ident =
+      if Set.mem seen ident
+      then seen
+      else
+        List.fold
+          (Hashtbl.find_multi edges ident)
+          ~init:(Set.add seen ident)
+          ~f:visit
+    in
+    Set.fold pending ~init:Typed.Ident.Set.empty ~f:visit
 ;;
 
 (* Each binder of [blocks] by where it is bound: its block, then its place in
@@ -1288,7 +1381,8 @@ let create
   in
   List.iter instances ~f:(Hash_set.add b.instances);
   let captured = Typed.Ident.Set.of_list captures in
-  let live_in = liveness blocks in
+  let live_in, uses_of = liveness blocks in
+  let dependents = lazy (pending_dependents blocks uses_of) in
   let order = binding_order blocks in
   let suspensions =
     Array.to_list blocks
@@ -1313,7 +1407,22 @@ let create
         |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
         |> List.map ~f:snd
       in
-      { Suspension.index; resume; loc; live })
+      let pending =
+        List.concat_map live ~f:(fun ident ->
+          match Hashtbl.find b.guards ident with
+          | Some guard when Set.mem live_in.(resume) guard -> [ ident; guard ]
+          | Some _ | None -> [])
+        |> Typed.Ident.Set.of_list
+      in
+      let dependent =
+        if Set.is_empty pending
+        then Typed.Ident.Set.empty
+        else
+          Set.inter
+            (Typed.Ident.Set.of_list live)
+            (Set.diff ((Lazy.force dependents) pending) pending)
+      in
+      { Suspension.index; resume; loc; live; pending; dependent })
   in
   { coroutine_id = id
   ; unboxed_closure
@@ -1321,7 +1430,10 @@ let create
   ; blocks
   ; captures
   ; suspensions
-  ; shared_cells = shared_cells blocks
+  ; shared_cells =
+      Set.union
+        (shared_cells blocks)
+        (Typed.Ident.Set.of_list (Hashtbl.data b.guards))
   ; instances = Typed.Ident.Set.of_hash_set b.instances
   }
 ;;

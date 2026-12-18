@@ -5362,7 +5362,7 @@ and lower_coroutine
     List.filter_map captures ~f:(fun (ident, index) ->
       match held.(index).storage with
       | Static -> Some (ident, static_binding t env ident ~loc:expr.loc)
-      | Value | Cell | Instance -> None)
+      | Value | Cell | Pending | Instance -> None)
     |> List.map ~f:(fun (ident, binding) ->
       Or_error.map binding ~f:(fun binding -> ident, binding))
     |> Or_error.all
@@ -5379,7 +5379,7 @@ and lower_coroutine
       let ident = Hashtbl.find_exn by_held index in
       let%map value =
         match held.(index).storage with
-        | Cell -> cell_ptr env ident ~loc:expr.loc
+        | Cell | Pending -> cell_ptr env ident ~loc:expr.loc
         | Value | Static | Instance ->
           lower_expr
             t
@@ -5536,12 +5536,14 @@ and lower_coroutine_frame
               let (held : Frame_decl.Held.t) = held.(held_index) in
               let%bind content_ty, content_layout =
                 match held.storage with
-                | Value | Static | Instance -> Ok (Type.unit, place.layout)
+                | Value | Static | Instance | Pending ->
+                  Ok (Type.unit, place.layout)
                 | Cell -> layout_of_ty t ctx.subst held.ty
               in
               let content =
                 match held.storage with
-                | Value | Static | Instance -> Compiled.Expr.Local slot
+                | Value | Static | Instance | Pending ->
+                  Compiled.Expr.Local slot
                 | Cell ->
                   Deref
                     { ptr = Local slot
@@ -5572,7 +5574,7 @@ and lower_coroutine_frame
               match op, held.storage with
               | Free, _ ->
                 Option.to_list applied, (place, Compiled.Expr.Local slot)
-              | Copy, (Value | Static | Instance) ->
+              | Copy, (Value | Static | Instance | Pending) ->
                 ( []
                 , ( place
                   , Option.value applied ~default:(Compiled.Expr.Local slot) ) )
@@ -5865,7 +5867,8 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
     let%map ty, layout = layout_of_ty t ctx.subst info.ty in
     let binding : Binding.t =
       match storage with
-      | Cell -> Local { slot = alloc Slot.ptr_layout; cell = Mut_cell; ty }
+      | Cell | Pending ->
+        Local { slot = alloc Slot.ptr_layout; cell = Mut_cell; ty }
       | Value | Static | Instance ->
         let slot = alloc layout in
         if Local_uses.is_addressed local_uses ident
@@ -5885,7 +5888,8 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
     List.fold_result captures ~init:() ~f:(fun () (ident, index) ->
       match held.(index).storage with
       | Static -> Ok ()
-      | (Value | Cell | Instance) as storage -> bind_value ident ~storage)
+      | (Value | Cell | Pending | Instance) as storage ->
+        bind_value ident ~storage)
   in
   let blocks = Suspension_plan.blocks plan in
   let%bind () =
@@ -5966,7 +5970,8 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
     let%bind binding = binding_of env ident in
     match binding, held.(held_index).storage with
     | Local { slot; cell = Value | Imm_cell _; _ }, _
-    | Local { slot; cell = Mut_cell; _ }, Cell -> Ok (Compiled.Expr.Local slot)
+    | Local { slot; cell = Mut_cell; _ }, (Cell | Pending) ->
+      Ok (Compiled.Expr.Local slot)
     | Local { slot; cell = Mut_cell; ty }, (Value | Static) ->
       let%map content_layout = layout_of_concrete_ty t ty in
       Compiled.Expr.Deref
@@ -5997,7 +6002,7 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
     in
     match binding, held.(held_index).storage with
     | Local { slot; cell = Value; _ }, _
-    | Local { slot; cell = Mut_cell; _ }, Cell ->
+    | Local { slot; cell = Mut_cell; _ }, (Cell | Pending) ->
       Ok (Compiled.Pattern.Bind slot, Fn.id)
     | Local { slot; cell = Imm_cell cell_slot; ty }, _ ->
       Ok
@@ -6133,7 +6138,8 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
         (* A frame that holds it says whether it holds the cell or its value. *)
         let%bind cell : Compiled.Placement.t Lazy.t option Or_error.t =
           match Hashtbl.find held_storage ident with
-          | Some Cell -> Ok (Some (Lazy.from_val Compiled.Placement.Heap))
+          | Some (Cell | Pending) ->
+            Ok (Some (Lazy.from_val Compiled.Placement.Heap))
           | Some Value -> Ok (region ())
           | Some (Static | Instance) ->
             Or_error.error_s
