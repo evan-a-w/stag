@@ -366,6 +366,15 @@ Because `(a =[y]=> r)['k]` has a compiler-generated frame layout:
 ## Interactions with Compilation, Modes, Staging, and Row Polymorphism
 
 - **Zero-cost monomorphisation:** Functions taking `{M : S}` compile identically to functor specialisations; the monomorphisation key includes the resolved implicit module's canonical identity. Static calls incur zero dictionary-passing overhead.
+- Recursive calls can construct a fresh local instance on each invocation.
+  For example, a local `Copy` method can capture the current recursion depth.
+  The compiler can reuse the code for the same declaration in the same
+  template when its closed signature, including modes, matches. Each call
+  supplies its own methods as hidden arguments, so a coroutine returned by
+  that call keeps the right closures. This applies to explicitly constrained
+  local implicit structures with immutable monomorphic values and manifest
+  types without parameters. Other local instances keep their exact identity
+  in the specialisation key. The limit on growing specialisations still applies.
 - **First-class modules (`(module S)`):**
   - Package signatures reject `val`s with unresolved `{X : T}` parameters (same rule as polymorphic `val`s in `Package_sig`).
   - Passing local modules (including `let implicit module` and unpacked `(val p)` modules) specialises inline cleanly across Treewalk, Runtime_eval, and LLVM.

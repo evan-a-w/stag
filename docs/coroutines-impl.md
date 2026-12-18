@@ -272,6 +272,10 @@ Each checked literal has its own write-once
 Until that decision, walks see every candidate slot so the frame extension
 retains all the variables it might need. Engines use
 `Typed.Expr.bind_held_instances` to bind just the chosen values.
+In a recursive group the body may be available while its implicit calls
+still depend on another member of the group. Specialisation waits for the
+pending checks to finish. If the caller's component has been absorbed in
+the meantime, the active member takes responsibility for any new checks.
 The generic check records the decision with its implicit choices
 (`Program_env.record_frame_members`), and each specialisation replays it
 (`Implicit_specialize.frame_members_at`), so the layout doesn't depend on the
