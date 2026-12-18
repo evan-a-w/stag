@@ -544,28 +544,62 @@ let%expect_test "stag, stag-build and the server agree on the prelude a \
         stag/proj/app/stag
         stag/proj/lib/stag
         stag/stdlib/prelude/prelude.stag
+        stag/stdlib/core/bitset.stag
+        stag/stdlib/core/bitset.stagi
         stag/stdlib/core/bool.stag
         stag/stdlib/core/bool.stagi
+        stag/stdlib/core/buffer.stag
+        stag/stdlib/core/buffer.stagi
+        stag/stdlib/core/bytes.stag
+        stag/stdlib/core/bytes.stagi
         stag/stdlib/core/char.stag
         stag/stdlib/core/char.stagi
         stag/stdlib/core/copy.stag
         stag/stdlib/core/copy.stagi
         stag/stdlib/core/copy_free_derive.stag
         stag/stdlib/core/copy_free_derive.stagi
+        stag/stdlib/core/deque.stag
+        stag/stdlib/core/deque.stagi
+        stag/stdlib/core/doubly_linked.stag
+        stag/stdlib/core/doubly_linked.stagi
         stag/stdlib/core/free.stag
         stag/stdlib/core/free.stagi
+        stag/stdlib/core/graph.stag
+        stag/stdlib/core/graph.stagi
+        stag/stdlib/core/hash_set.stag
+        stag/stdlib/core/hash_set.stagi
+        stag/stdlib/core/hashtbl.stag
+        stag/stdlib/core/hashtbl.stagi
+        stag/stdlib/core/heap.stag
+        stag/stdlib/core/heap.stagi
         stag/stdlib/core/int.stag
         stag/stdlib/core/int.stagi
+        stag/stdlib/core/intern.stag
+        stag/stdlib/core/intern.stagi
         stag/stdlib/core/list.stag
         stag/stdlib/core/list.stagi
         stag/stdlib/core/lru.stag
         stag/stdlib/core/lru.stagi
         stag/stdlib/core/map.stag
         stag/stdlib/core/map.stagi
+        stag/stdlib/core/memo.stag
+        stag/stdlib/core/memo.stagi
+        stag/stdlib/core/multimap.stag
+        stag/stdlib/core/multimap.stagi
+        stag/stdlib/core/nonempty_list.stag
+        stag/stdlib/core/nonempty_list.stagi
         stag/stdlib/core/option.stag
         stag/stdlib/core/option.stagi
+        stag/stdlib/core/ordered_map.stag
+        stag/stdlib/core/ordered_map.stagi
+        stag/stdlib/core/queue.stag
+        stag/stdlib/core/queue.stagi
         stag/stdlib/core/result.stag
         stag/stdlib/core/result.stagi
+        stag/stdlib/core/seq.stag
+        stag/stdlib/core/seq.stagi
+        stag/stdlib/core/set.stag
+        stag/stdlib/core/set.stagi
         stag/stdlib/core/sexp.stag
         stag/stdlib/core/sexp.stagi
         stag/stdlib/core/sexp_derive.stag
@@ -574,8 +608,18 @@ let%expect_test "stag, stag-build and the server agree on the prelude a \
         stag/stdlib/core/sexp_parser.stagi
         stag/stdlib/core/sexp_printer.stag
         stag/stdlib/core/sexp_printer.stagi
+        stag/stdlib/core/stack.stag
+        stag/stdlib/core/stack.stagi
         stag/stdlib/core/string.stag
         stag/stdlib/core/string.stagi
+        stag/stdlib/core/trie.stag
+        stag/stdlib/core/trie.stagi
+        stag/stdlib/core/union_find.stag
+        stag/stdlib/core/union_find.stagi
+        stag/stdlib/core/vec.stag
+        stag/stdlib/core/vec.stagi
+        stag/stdlib/core/worklist.stag
+        stag/stdlib/core/worklist.stagi
         |}];
       let stanza = "(executable (name app) (libraries lib))" in
       Out_channel.write_all

@@ -16,8 +16,8 @@ let%expect_test "hover, definition and declaration in the prelude's sources" =
     at client list "let length" ~offset:4 ~f:Client.print_declaration;
     [%expect
       {|
-      61:12 61:12-61:27 ```stag raise : exn -> 'a ```
-      61:22 61:12-61:27 ```stag raise : exn -> 'a ```
+      68:12 68:12-68:27 ```stag raise : exn -> 'a ```
+      68:22 68:12-68:27 ```stag raise : exn -> 'a ```
       15:36 15:32-15:40 ```stag Core.Int.succ : int -> int ```
       15:36 -> stag/stdlib/core/int.stag 22:4-22:8
       15:36 -> stag/stdlib/core/int.stagi 21:4-21:8
