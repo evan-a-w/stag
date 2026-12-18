@@ -50,6 +50,11 @@ val index_sites
   -> Syntax.Expr.t
   -> Syntax.Expr.t * (Syntax.Expr.t -> int list option)
 
+val index_module_sites
+  :  parent:int list
+  -> Syntax.Toplevel.t list
+  -> Syntax.Toplevel.t list * (Syntax.Expr.t -> int list option)
+
 val replay_functor_body_implicit
   :  ?specialized:bool
   -> Implicit_resolve.Context.t

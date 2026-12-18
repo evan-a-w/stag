@@ -1464,7 +1464,7 @@ let record_choice table key resolved =
       match prev with
       | None -> Same resolved
       | Some (Same prev) ->
-        if Implicit_evidence.Decision.equal_modulo_self prev resolved
+        if Implicit_evidence.Decision.equal prev resolved
         then Same prev
         else Varies
       | Some Varies -> Varies)

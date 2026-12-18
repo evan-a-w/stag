@@ -190,12 +190,10 @@ and specialize_toplevel_static
           ~module_:
             (Module_scope.with_viewer_of ~viewer:viewpoint template.module_
              |> Module_scope.with_argument_view
-                  (Type_env.argument_view
-                     program.type_env
-                     ~viewpoint
-                     ~inside:template.module_
-                     (arg_paths @ List.map row_args ~f:(fun (_, _, _, p) -> p)))
-            )
+                  { seen_from = viewpoint
+                  ; args =
+                      arg_paths @ List.map row_args ~f:(fun (_, _, _, p) -> p)
+                  })
           ~kind:template.kind
           ~annot:template.annot
           ~mode:template.mode
@@ -223,7 +221,7 @@ and specialize_toplevel_static
 
 (* Enumerate syntax once, independently of bidirectional checking, retries and
    settlement order. Physical identity is local to this index only. *)
-let index_sites ?(parent = []) root =
+let index_tree ~parent visit root =
   let sites = Loc.Table.create () in
   let next = ref 0 in
   let visitor =
@@ -241,11 +239,22 @@ let index_sites ?(parent = []) root =
           expr)
     }
   in
-  let root = Traverse.Root.expr visitor () root in
+  let root = visit visitor root in
   ( root
   , fun (expr : Syntax.Expr.t) ->
       let%bind.Option nodes = Hashtbl.find sites expr.loc in
       List.Assoc.find nodes expr ~equal:phys_equal )
+;;
+
+let index_sites ?(parent = []) root =
+  index_tree ~parent (fun visitor -> Traverse.Root.expr visitor ()) root
+;;
+
+let index_module_sites ~parent body =
+  index_tree
+    ~parent
+    (fun visitor items -> List.map items ~f:(Traverse.Root.toplevel visitor ()))
+    body
 ;;
 
 let replay_functor_body_implicit

@@ -1296,13 +1296,6 @@ on cache hits. Neither capability should depend on recognising a function
 by name. Specify aliasing across suspension, observable allocation identity,
 exceptions and nondeterminism before using this mode to justify replay.
 
-### Gaps left by the review of `fix/incr-prereqs`
-
-- `Implicit_evidence.Decision.equal_modulo_self` renumbers self ids by first
-  occurrence, so decisions naming different parameters can compare equal.
-  Self-rooted paths in a decision should name the parameter they belong to
-  (its binder level and slot), so that plain equality is right.
-
 ## 4. Running generated code at run time
 
 `Stag.Code.run` works in compiled binaries built with `-runtime-codegen`, by

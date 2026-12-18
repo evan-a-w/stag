@@ -54,6 +54,7 @@ module State : sig
             variable is referred to by symbol. *)
         ; held : Binding.t option (** Of the values a mutable one holds. *)
         ; mutable body : Typed.Expr.t option
+        ; pending_implicits : (Pending_implicits.t[@sexp.opaque])
         ; mutable partials : Typed.Allocation.Id.t list
         (** As [Typed.Toplevel.partials]. *)
         ; mutable recursive : bool

@@ -44,6 +44,54 @@ let check src =
   |> Option.iter ~f:(fun _ -> print_endline "accepted")
 ;;
 
+let%expect_test "recursive specialisation checks its generic coroutine frame" =
+  check
+    {|
+module type Tag = sig val tag : int end
+module I = struct let tag = 1 end
+let f {C : Tag} (n : int) =
+  let co = fun (_ : unit) => (yield 0; C.tag) in
+  (match n with 0 -> () | _ -> g ());
+  co
+let g (_ : unit) =
+  let mut co = f {I} 0 in
+  let _ = resume (&co) () in ()
+|};
+  [%expect {| accepted |}]
+;;
+
+let%expect_test "a local module shadows a functor even with a static argument" =
+  check
+    {|
+module type S = sig val x : int end
+module F (X : S) = struct let y = X.x end
+module A = struct let x = 1 end
+let f (_ : unit) =
+  let module F = struct let z = 2 end in
+  let module B = F(A) in ()
+let g (_ : unit) =
+  let module A = struct let x = 3 end in
+  let module F = struct let z = 4 end in
+  let module B = F(A) in ()
+|};
+  [%expect {|
+    ERROR: F is not a functor
+    ERROR: F is not a functor |}]
+;;
+
+let%expect_test "recursive local functor application terminates" =
+  check
+    {|
+module type S = sig val x : int end
+module F (X : S) = struct let y = let module Y = F(X) in X.x end
+let f (_ : unit) =
+  let module A = struct let x = 23 end in
+  let module B = F(A) in ()
+|};
+  [%expect
+    {| ERROR: Recursive functor application is not supported inside a local module |}]
+;;
+
 let%expect_test "a local argument cannot invent required implicit members" =
   check
     {|
@@ -314,6 +362,34 @@ let replay_context () : Resolve.Context.t =
   ; rank = 1
   ; fallback = Resolve.Fallback.none
   }
+;;
+
+let%expect_test "functor checks choosing different parameters disagree" =
+  let { Resolve.Context.program; viewpoint; _ } = replay_context () in
+  let key : Program_env.Functor_body_implicit_key.t =
+    { body_module = Module_scope.path viewpoint
+    ; binding_name = "f"
+    ; loc = Loc.none
+    ; site = [ 0 ]
+    ; slot = Parameter 0
+    }
+  in
+  let choose id =
+    Program_env.record_functor_body_implicit
+      program
+      key
+      (Selected (Candidate (Static (Module_path.self id []), [])));
+    match Program_env.find_functor_body_implicit program key with
+    | Some _ -> print_endline "consistent"
+    | None -> print_endline "varies"
+  in
+  choose 1;
+  choose 1;
+  choose 2;
+  [%expect {|
+    consistent
+    consistent
+    varies |}]
 ;;
 
 let%expect_test "missing evidence, wrong signature, missing member and late \

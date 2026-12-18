@@ -39,6 +39,7 @@ let toplevel_scope
   ; local_implicit_funs = String.Map.empty
   ; local_spec_memo = Scope.Local_spec_key.Table.create ()
   ; local_struct = None
+  ; expanding_functors = Module_path.Set.empty
   ; implicit_instance = None
   ; quote = None
   ; module_
