@@ -5583,61 +5583,95 @@ and instantiate_and_defer_implicit
   let inst_ty, row_slots =
     Scheme.instantiate_with_rows ~at:loc t ~rank:scope.rank scheme
   in
+  (* A back edge reaches the template before its result is known. Sharing its
+     variables would expose any parameter types inferred later without
+     substituting the caller's arguments. Keep the caller's variables at
+     component rank until the template's checks have fixed its frames. *)
+  let inst_ty, awaiting =
+    match callee with
+    | `Toplevel
+        ( { state = In_progress { body = None; pending_implicits; index; _ }; _ }
+        , _
+        , _
+        , _ )
+      when index < scope.scc.id ->
+      let delayed = Int.Table.create () in
+      let inst_ty =
+        Type.map_ty
+          { ty =
+              (fun v ->
+                snd
+                  (Hashtbl.find_or_add delayed v.id ~default:(fun () ->
+                     ( Type.TVar v
+                     , Type.TVar (Fresh.var t ~rank:Scc_frame.toplevel_rank) ))))
+          ; row = (fun r -> RVar r)
+          ; presence = (fun p -> PVar p)
+          ; keeps = (fun _ -> false)
+          ; id = (fun () -> Fresh.id t)
+          ; mode = Fn.id
+          }
+          inst_ty
+      in
+      inst_ty, Some (pending_implicits, delayed)
+    | _ -> inst_ty, None
+  in
   let applications = Queue.create () in
+  let substitute ?on_rewritten_link body ((param : Type.implicit_sig), targets) =
+    let param_path = Module_path.self param.self [] in
+    let cn_to_ty = Canonical_name.Table.create () in
+    List.iter targets ~f:(fun (name, ty) ->
+      Hashtbl.set cn_to_ty ~key:(Canonical_name.create param_path name) ~data:ty);
+    if Hashtbl.is_empty cn_to_ty
+    then body
+    else
+      Compiled_sig.rewrite_ty_cons
+        ?on_rewritten_link
+        t
+        ~needs_rewrite:(Hashtbl.mem cn_to_ty)
+        ~rewrite_con:(fun cn args ->
+          match Hashtbl.find cn_to_ty cn, args with
+          | Some repl, [] -> `Replace repl
+          | _ -> `Unchanged)
+        body
+  in
+  let abstract_applications
+    ?on_rewritten_link
+    (params : (Type.implicit_sig * _) list)
+    ty
+    =
+    let slot (name : Canonical_name.t) =
+      List.findi params ~f:(fun _ (param, _) ->
+        Module_path.Root.equal name.module_.root (Self param.self))
+    in
+    (* Unlike nullary resolution targets, applications of abstract constructors
+       can only be interpreted once the module is chosen. *)
+    Compiled_sig.rewrite_ty_cons
+      ?on_rewritten_link
+      t
+      ~needs_rewrite:(fun name -> Option.is_some (slot name))
+      ~rewrite_con:(fun name args ->
+        match args, slot name with
+        | _ :: _, Some (i, (param, _)) ->
+          let result = Scope.fresh_ty t scope in
+          Queue.enqueue applications (i, param.param, name, args, result);
+          `Replace result
+        | _ -> `Unchanged)
+      ty
+  in
   let rec peel ?on_rewritten_link ty acc =
     match Type.canonical_ty ty with
     | TImplicit { param; body } ->
-      let param_path = Module_path.self param.self [] in
-      let cn_to_ty = Canonical_name.Table.create () in
       let targets =
-        List.map param.sig_types ~f:(fun (tname, rhs_opt) ->
-          let cn = Canonical_name.create param_path tname in
-          let target_ty =
-            match rhs_opt with
-            | Some rhs -> rhs
-            | None -> Scope.fresh_ty t scope
-          in
-          Hashtbl.set cn_to_ty ~key:cn ~data:target_ty;
-          tname, target_ty)
+        List.map param.sig_types ~f:(fun (name, rhs) ->
+          ( name
+          , Option.value_or_thunk rhs ~default:(fun () ->
+              Scope.fresh_ty t scope) ))
       in
-      let body =
-        if Hashtbl.is_empty cn_to_ty
-        then body
-        else
-          Compiled_sig.rewrite_ty_cons
-            ?on_rewritten_link
-            t
-            ~needs_rewrite:(Hashtbl.mem cn_to_ty)
-            ~rewrite_con:(fun cn args ->
-              match Hashtbl.find cn_to_ty cn, args with
-              | Some repl, [] -> `Replace repl
-              | _ -> `Unchanged)
-            body
-      in
+      let body = substitute ?on_rewritten_link body (param, targets) in
       peel ?on_rewritten_link body ((param, targets) :: acc)
     | _ ->
       let params = List.rev acc in
-      let slot (name : Canonical_name.t) =
-        List.findi params ~f:(fun _ (param, _) ->
-          Module_path.Root.equal name.module_.root (Self param.self))
-      in
-      (* Unlike nullary resolution targets, applications of abstract
-         constructors can only be interpreted once the module is chosen. *)
-      let ty =
-        Compiled_sig.rewrite_ty_cons
-          ?on_rewritten_link
-          t
-          ~needs_rewrite:(fun name -> Option.is_some (slot name))
-          ~rewrite_con:(fun name args ->
-            match args, slot name with
-            | _ :: _, Some (i, (param, _)) ->
-              let result = Scope.fresh_ty t scope in
-              Queue.enqueue applications (i, param.param, name, args, result);
-              `Replace result
-            | _ -> `Unchanged)
-          ty
-      in
-      params, ty
+      params, abstract_applications ?on_rewritten_link params ty
   in
   let params_and_targets, call_ty = peel inst_ty [] in
   let expected_count = List.length params_and_targets in
@@ -5705,12 +5739,17 @@ and instantiate_and_defer_implicit
             (Queue.to_list applications)
             ~f:(fun (_, _, name, _, result) -> name.name, result)
       in
-      let settle ~escaping_ids =
+      let settle ~escaping_tys =
+        let escaping_ids =
+          lazy
+            (Option.map escaping_tys ~f:(fun tys ->
+               Scheme.reachable_ids ~rank:0 tys))
+        in
         let is_non_escaping_open_var (rv : (Type.row, Type.bound) Type.Var.t) =
           match rv.state with
           | Unbound 0 -> true
           | Unbound _ ->
-            Option.exists escaping_ids ~f:(fun ids ->
+            Option.exists (Lazy.force escaping_ids) ~f:(fun ids ->
               not (Hash_set.mem ids rv.id))
           | Generic | Link _ -> false
         in
@@ -6211,7 +6250,8 @@ and instantiate_and_defer_implicit
                   if List.is_empty seals
                   then spec_expr
                   else { spec_expr with ty = call_ty })
-                else if Option.is_some unfinished_owner
+                else if Option.is_some awaiting
+                        || Option.is_some unfinished_owner
                 then
                   (* An instance of a frame still being inferred: static once
                      its component finishes, when the hole is filled. Inline,
@@ -6335,11 +6375,33 @@ and instantiate_and_defer_implicit
           in
           Typed.Expr.Settled_splice.settle settled (specialise ())
       in
+      let settle ~escaping_tys =
+        match awaiting with
+        | None -> settle ~escaping_tys
+        | Some (owner, delayed) ->
+          let pending_implicits = Pending_implicits.create () in
+          Pending_implicits.depend_on
+            scope.pending_implicits
+            ~outer:pending_implicits;
+          Pending_implicits.after owner (fun () ->
+            Hashtbl.iter delayed ~f:(fun (original, target) ->
+              let ty =
+                List.fold params_and_targets ~init:original ~f:(fun ty param ->
+                  substitute ty param)
+                |> abstract_applications params_and_targets
+              in
+              ignore (Scope.unifies t scope ~ty1:ty ~ty2:target ~loc : bool));
+            settle ~escaping_tys;
+            Scope.settle_pending ?escaping_tys { scope with pending_implicits })
+      in
       Scope.add_pending_implicit
         scope
-        { min_unbound_rank =
+        { defer_to_rank =
             (fun () ->
-              Implicit_resolve.min_unbound_rank (all_deferred_targets ()))
+              match awaiting with
+              | Some _ -> Some Scc_frame.toplevel_rank
+              | None ->
+                Implicit_resolve.min_unbound_rank (all_deferred_targets ()))
         ; targets = (fun () -> List.map (all_deferred_targets ()) ~f:snd)
         ; settle
         };
@@ -8666,7 +8728,9 @@ and subtypes_specialisation
     then (
       Pending_implicits.add_check pending_implicits (fun () ->
         Queue.iter literals ~f:(check_literal pending_implicits));
-      Pending_implicits.forward scope.pending_implicits ~outer:pending_implicits);
+      Pending_implicits.depend_on
+        scope.pending_implicits
+        ~outer:pending_implicits);
     result
   | _ ->
     Queue.iter literals ~f:(check_literal scope.pending_implicits);
@@ -8800,8 +8864,8 @@ and settle_body_implicits (scope : Scope.t) body_implicits =
     match Pending_implicits.dequeue body_implicits with
     | None -> ()
     | Some (item : Pending_implicits.Item.t) ->
-      (match item.min_unbound_rank () with
-       | None -> item.settle ~escaping_ids:None
+      (match item.defer_to_rank () with
+       | None -> item.settle ~escaping_tys:None
        | Some _ -> Pending_implicits.add scope.pending_implicits item);
       loop ()
   in

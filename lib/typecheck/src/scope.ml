@@ -199,9 +199,6 @@ let add_pending_check t check =
 ;;
 
 let settle_pending ?bubble_to ?escaping_tys t =
-  let escaping_ids =
-    Option.map escaping_tys ~f:(fun tys -> Scheme.reachable_ids ~rank:0 tys)
-  in
   let rec loop () =
     Pending_splices.settle t.pending_splices;
     match Pending_implicits.dequeue t.pending_implicits with
@@ -213,14 +210,14 @@ let settle_pending ?bubble_to ?escaping_tys t =
            ~outer:outer.pending_implicits
        | None -> Pending_implicits.run_checks t.pending_implicits)
     | Some p ->
-      (match bubble_to, p.min_unbound_rank () with
+      (match bubble_to, p.defer_to_rank () with
        | Some outer, Some r when r <= outer.rank ->
          (* Settled outside the [let], it may still determine its targets' inner
             variables (as [Fn_mut]'s [ret] from its [t]): they are not
             generalized at the [let], which has no constraint to quantify. *)
          List.iter (p.targets ()) ~f:(Unify.lower_ty ~rank:outer.rank);
          Pending_implicits.add outer.pending_implicits p
-       | _ -> p.settle ~escaping_ids);
+       | _ -> p.settle ~escaping_tys);
       loop ()
   in
   loop ()

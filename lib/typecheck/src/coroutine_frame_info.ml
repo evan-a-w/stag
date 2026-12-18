@@ -11,6 +11,9 @@ let captures_cell ({ held; layout; _ } : t) =
 (* The copy is of the highest rank of [args]' variables, and is what is bound:
    matching it to [args] lowers none of theirs. *)
 let held_at (t : t) fresh ~args =
+  (* A recursive caller can request the instance before its component closes the
+     declaration over the implicit parameters. *)
+  let t = Frame_decl.abstract_self_types t ~id:(fun () -> Fresh.id fresh) in
   let rank =
     List.fold (Scheme.free_vars args) ~init:0 ~f:(fun acc -> function
       | Scheme.Reached.Ty var -> Int.max acc (Type.Var.rank_exn var)

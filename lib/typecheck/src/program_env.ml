@@ -946,6 +946,41 @@ let set_import t import =
 
 let import_module t path = ignore (Imports.import t.imports path : bool)
 
+module Replay_slice = struct
+  type t =
+    { templates : (Implicit_body_key.t * Implicit_evidence.Decision.t) list
+    ; functors :
+        (Functor_body_implicit_key.t * Functor_body_implicit_val.t) list
+    ; frames : (Body_site.t * Held_members.t) list
+    }
+end
+
+let replay_slice t ~own =
+  let template (key : Implicit_body_key.t) = own key.template.module_ in
+  let functor_body (key : Functor_body_implicit_key.t) = own key.body_module in
+  let frame = function
+    | Body_site.Template key -> template key
+    | Functor_body key -> functor_body key
+  in
+  let slice table belongs =
+    Hashtbl.fold table ~init:[] ~f:(fun ~key ~data acc ->
+      if belongs key then (key, data) :: acc else acc)
+  in
+  { Replay_slice.templates = slice t.implicit_body_choices template
+  ; functors = slice t.functor_body_implicits functor_body
+  ; frames = slice t.frame_members frame
+  }
+;;
+
+let add_replay_slice t (slice : Replay_slice.t) =
+  let add table entries =
+    List.iter entries ~f:(fun (key, data) -> Hashtbl.add_exn table ~key ~data)
+  in
+  add t.implicit_body_choices slice.templates;
+  add t.functor_body_implicits slice.functors;
+  add t.frame_members slice.frames
+;;
+
 let add_unit
   t
   ~name
@@ -954,6 +989,7 @@ let add_unit
   ~toplevels
   ~types
   ~implicits
+  ~replay
   ~type_decls
   ~sccs
   ~mutable_idents
@@ -961,6 +997,7 @@ let add_unit
   =
   Type_env.add_slice t.type_env types;
   Implicit_entry.Store.add_slice t.implicit_store implicits;
+  add_replay_slice t replay;
   List.iter type_decls ~f:(fun (name, decl) ->
     Interpreter.add_type_decl t.interpreter ~name ~decl);
   List.iter toplevels ~f:(fun (name, (toplevel : Toplevel_binding.t)) ->

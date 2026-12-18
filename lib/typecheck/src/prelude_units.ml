@@ -38,6 +38,7 @@ module Checked_unit = struct
     ; toplevels : (Canonical_name.t * Toplevel_binding.t) list
     ; types : Type_env.Slice.t
     ; implicits : Implicit_entry.Slice.t
+    ; replay : Program_env.Replay_slice.t
     ; made : Module_scope.Made.t
     (** The instances its check made in its modules, which [types] declares. *)
     ; type_decls : (Canonical_name.t * Signature.Type_decl.t) list
@@ -235,6 +236,7 @@ let rec add (env : Program_env.t) (unit : Checked_unit.t) ~made ~added =
       ~toplevels:unit.toplevels
       ~types:unit.types
       ~implicits:unit.implicits
+      ~replay:unit.replay
       ~type_decls:unit.type_decls
       ~sccs:unit.sccs
       ~mutable_idents:unit.mutable_idents
@@ -314,6 +316,7 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
   ; toplevels
   ; types
   ; implicits
+  ; replay = Program_env.replay_slice env ~own:own_path
   ; made = Module_scope.Made.owned made ~own:own_path
   ; type_decls
   ; sccs =

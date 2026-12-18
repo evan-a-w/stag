@@ -507,6 +507,14 @@ val set_import : t -> (Module_path.t -> bool) -> unit
 (** Triggers lazy import of the prelude unit owning [path], if any. *)
 val import_module : t -> Module_path.t -> unit
 
+module Replay_slice : sig
+  type t
+end
+
+(** The decisions of generic checks owned by this unit, for specialisations
+    checked by importers. *)
+val replay_slice : t -> own:(Module_path.t -> bool) -> Replay_slice.t
+
 (** Adds a unit of the prelude, as checked in a [t] of its own: its toplevels,
     finished, its declarations, its components, and its errors, and tells
     [interpreter] of its types and components. *)
@@ -518,6 +526,7 @@ val add_unit
   -> toplevels:(Canonical_name.t * Toplevel_binding.t) list
   -> types:Type_env.Slice.t
   -> implicits:Implicit_entry.Slice.t
+  -> replay:Replay_slice.t
   -> type_decls:(Canonical_name.t * Signature.Type_decl.t) list
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> mutable_idents:Typed.Ident.t list
