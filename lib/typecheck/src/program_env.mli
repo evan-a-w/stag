@@ -133,6 +133,16 @@ module Implicit_body_key : sig
   include Hashable.S_plain with type t := t
 end
 
+(** A site of the code of a toplevel ([Template]) or of a functor's body. *)
+module Body_site : sig
+  type t =
+    | Template of Implicit_body_key.t
+    | Functor_body of Functor_body_implicit_key.t
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
 module Functor_body_implicit_val : sig
   type resolved = Implicit_evidence.Decision.t [@@deriving equal, sexp_of]
 
@@ -292,6 +302,10 @@ type t = private
       Implicit_evidence.Decision.t Implicit_body_key.Table.t
   (** What the generic check of a toplevel's code chose for its implicit
       arguments, which its specialisations replay. *)
+  ; frame_members : string list list list Body_site.Table.t
+  (** At the [Frame_members] slot of each coroutine literal: the members of the
+      implicit parameters around it its frame holds ([Frame_members.t]), as the
+      generic check of its code decided. *)
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
   ; emission_owners : Canonical_name.t option Stack.t
   ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t
@@ -763,6 +777,12 @@ val find_implicit_body_choice
   :  t
   -> Implicit_body_key.t
   -> Functor_body_implicit_val.resolved option
+
+(** Records the [Frame_members.t] the generic check of the code at [key]
+    decided. *)
+val record_frame_members : t -> Body_site.t -> string list list list -> unit
+
+val find_frame_members : t -> Body_site.t -> string list list list option
 
 (** Runs [f] with [owner] as the active emission owner ([Some cn] while checking
     a specialization or synthesized toplevel, [None] while checking a regular

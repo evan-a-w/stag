@@ -66,6 +66,7 @@ let toplevel_scope
   ; expansion = false
   ; warnings = Module_scope.warnings module_
   ; yield_target = Outside
+  ; coroutine_reached = None
   ; check_modes
   }
 ;;

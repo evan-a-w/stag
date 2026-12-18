@@ -344,6 +344,8 @@ let resolve_at_site ?entry scope ~slot ~loc ctx ob =
         | Some entry ->
           Implicit_resolve.resolve_explicit_implicit_entry ctx ~entry ob
       in
+      Option.iter scope.coroutine_reached ~f:(fun reached ->
+        Frame_members.Reached.add reached value);
       value, Implicit_evidence.Decision.Selected proof)
     ~replay:(fun ~specialized decision ->
       let proof =
@@ -352,6 +354,42 @@ let resolve_at_site ?entry scope ~slot ~loc ctx ob =
         | Some (Introduce _) | None -> None
       in
       replay_functor_body_implicit ~specialized ctx ob proof)
+;;
+
+module Frame_members_at = struct
+  type t =
+    | Unrecorded
+    | Replayed of Frame_members.t
+    | Decided_at of Program_env.Body_site.t
+end
+
+let frame_members_at (scope : Scope.t) ~loc : Frame_members_at.t =
+  match scope.functor_body_sites, scope.functor_body_site with
+  | None, _ | Some _, None -> Unrecorded
+  | Some _, Some _ when List.is_empty scope.instance_params -> Unrecorded
+  | Some _, Some site ->
+    let key, replaying =
+      match scope.implicit_choices with
+      | Some { template; replay } ->
+        ( Program_env.Body_site.Template
+            { template; loc; site; slot = Frame_members }
+        , replay )
+      | None ->
+        ( Functor_body
+            { body_module = Module_scope.body_relative_module scope.module_
+            ; binding_name = scope.functor_body_binding
+            ; loc
+            ; site
+            ; slot = Frame_members
+            }
+        , Module_scope.in_instance scope.module_ )
+    in
+    if not replaying
+    then Decided_at key
+    else (
+      match Program_env.find_frame_members scope.program key with
+      | Some members -> Replayed members
+      | None -> Unrecorded)
 ;;
 
 let should_introduce scope ctx (ob : Implicit_resolve.Obligation.t) ~sig_name =

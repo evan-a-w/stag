@@ -536,7 +536,12 @@ module Expr : sig
 
     val of_settled : 'e -> 'e t
 
-    (** Raises if [t] is settled. *)
+    (** Of an expression [e] decided only once checking is further along (a
+        coroutine literal's, as what its frame holds): [e] until then, replaced
+        by [settle], as if settled to each in turn. *)
+    val provisional : 'e -> 'e t
+
+    (** Raises if [t] is settled (but for [provisional]). *)
     val settle : 'e t -> 'e -> unit
 
     (** What [t] is settled to, else the code it splices. *)

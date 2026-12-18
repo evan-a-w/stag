@@ -235,12 +235,22 @@ the checker doesn't enforce (docs/uniqueness.md is the planned design). Treewalk
 backends run the same table.
 
 A literal in a function with implicit parameters holds, first, the values of
-the implicit arguments (each `val` of the parameter's signature without type
-variables of its own: `Instance_param`), by reference (`Instance` storage), in
-every check of the function: the generic one, a static specialisation (where
-each is bound by a `let` around the literal) and an inline one with a local
-instance (where the frame holds the instance's own local). Its layout so
-doesn't depend on the argument. A call's specialisation gives out frames of
+the implicit arguments its body reaches (of each `val` of the parameter's
+signature without type variables of its own, `Instance_param`: those it names,
+as `C.copy`, and all of those of a parameter or module of it chosen as an
+implicit argument in it), by reference (`Instance` storage), alike in every
+check of the function: the generic one, a static specialisation (where each is
+bound by a `let` around the literal) and an inline one with a local instance
+(where the frame holds the instance's own local). The generic check decides
+which (`Frame_members.decide`) once its body's implicit arguments are chosen,
+in a pending check: until then the literal is a provisional
+`Settled_splice` holding every member, settled to the one holding what it
+decides. It records the decision with its implicit choices
+(`Program_env.record_frame_members`), and each specialisation replays it
+(`Implicit_specialize.frame_members_at`), so the layout doesn't depend on the
+argument. A `Copy` or `Free` of a frame leaves out what it holds by reference
+(`Coroutine_frame_info.held_at`), so choosing one doesn't depend on the
+decision either. A call's specialisation gives out frames of
 its own literal where the function's type has the generic check's literal (or
 a sealed frame standing for it): `subtypes_specialisation` checks the two are
 laid out alike (`Frame_decl.same_shape`) and hold the same types once each

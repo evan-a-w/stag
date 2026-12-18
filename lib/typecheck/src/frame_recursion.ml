@@ -205,27 +205,31 @@ let instance_types fresh ~frames (pending : Pending.t) =
     if generic
     then (
       let refs =
-        List.filter_map (self_types fresh pending.plan) ~f:(fun (name, applied) ->
-          Option.bind (Option.some_if (not applied) ()) ~f:(fun () ->
-          List.find_mapi
-            pending.instances
-            ~f:(fun param (instance : Instance.t) ->
-              Option.map
-                (strip_prefix
-                   name.module_.segments
-                   ~prefix:instance.argument.segments)
-                ~f:(fun segments ->
-                  { Frames.Instance_type.param; segments; name = name.name })
-              |> Option.bind ~f:(fun ref ->
-                Option.some_if
-                  (Module_path.Root.equal
-                     name.module_.root
-                     instance.argument.root)
-                  ref))))
+        List.filter_map
+          (self_types fresh pending.plan)
+          ~f:(fun (name, applied) ->
+            Option.bind (Option.some_if (not applied) ()) ~f:(fun () ->
+              List.find_mapi
+                pending.instances
+                ~f:(fun param (instance : Instance.t) ->
+                  Option.map
+                    (strip_prefix
+                       name.module_.segments
+                       ~prefix:instance.argument.segments)
+                    ~f:(fun segments ->
+                      { Frames.Instance_type.param; segments; name = name.name })
+                  |> Option.bind ~f:(fun ref ->
+                    Option.some_if
+                      (Module_path.Root.equal
+                         name.module_.root
+                         instance.argument.root)
+                      ref))))
       in
-      if not (Frames.instance_types frames id |> Option.exists ~f:(function
-        | Frames.Instance_types.Constructors_held -> true
-        | Held _ -> false))
+      if not
+           (Frames.instance_types frames id
+            |> Option.exists ~f:(function
+              | Frames.Instance_types.Constructors_held -> true
+              | Held _ -> false))
       then Frames.record_instance_types frames id (Held refs);
       refs)
     else (
@@ -281,7 +285,7 @@ let holds_frame type_env fresh ~frames ~id ty =
           | Some info ->
             (match Coroutine_frame_info.held_at info fresh ~args with
              | Some held ->
-               List.exists held ~f:(fun ty ->
+               List.exists held ~f:(fun (_, ty) ->
                  go_in ~within:(literal :: within) ty)
              | None -> false))
       | TFrame { id = Sealed _; args } ->
@@ -333,8 +337,8 @@ let check type_env fresh ~frames ({ plan; _ } : Pending.t) ~report =
       | Some _ | None -> ()))
 ;;
 
-(* The type constructors with parameters of the implicit parameters of the
-   code around [pending] that its generic check's frame holds values of: a frame
+(* The type constructors with parameters of the implicit parameters of the code
+   around [pending] that its generic check's frame holds values of: a frame
    variable can't stand for one, so the frame is no one layout. *)
 let held_instance_constructors fresh (pending : Pending.t) =
   if not

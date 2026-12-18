@@ -18,12 +18,15 @@ let held_at (t : t) fresh ~args =
       | Presence var -> Int.max acc (Type.Var.rank_exn var))
   in
   (* A [Static] value is not in the frame, and an [Instance] is shared: there is
-     nothing of them to copy or free, as of a [unit]. *)
-  let held =
-    List.map t.held ~f:(fun (held : Frame_decl.Held.t) ->
+     nothing of them to copy or free. Leaving them out, a [Copy] of the frame
+     does not depend on which instances it holds, which its code decides only
+     after such a [Copy] can be chosen. *)
+  let indices, held =
+    List.filter_mapi t.held ~f:(fun index (held : Frame_decl.Held.t) ->
       match held.storage with
-      | Value | Cell -> held.ty
-      | Static | Instance -> Type.unit)
+      | Value | Cell -> Some (index, held.ty)
+      | Static | Instance -> None)
+    |> List.unzip
   in
   match
     Scheme.instantiate fresh ~rank (TTuple (t.args @ held)) |> Type.canonical_ty
@@ -38,7 +41,7 @@ let held_at (t : t) fresh ~args =
             List.fold_result pairs ~init:() ~f:(fun () (ty1, ty2) ->
               Unify.unify_ty fresh ~ty1 ~ty2))
         with
-        | Ok () -> Some held
+        | Ok () -> Some (List.zip_exn indices held)
         | Error (_ : Unification_error.t) -> None))
   | _ -> None
 ;;

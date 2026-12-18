@@ -66,6 +66,22 @@ val resolve_at_site
   -> Implicit_resolve.Obligation.t
   -> (Implicit_resolve.Resolved.t, Typecheck_error.t) Result.t
 
+(** Where the [Frame_members.t] of the coroutine literal at [loc], checked in
+    [scope], comes from. *)
+module Frame_members_at : sig
+  type t =
+    | Unrecorded
+    (** Code with no implicit parameters around it, or whose checks don't replay
+        one another's (or whose generic check recorded none): the frame holds
+        every member. *)
+    | Replayed of Frame_members.t (** As the generic check decided. *)
+    | Decided_at of Program_env.Body_site.t
+    (** This is the generic check, which decides it once the body's implicit
+        arguments are chosen, and records it at the site. *)
+end
+
+val frame_members_at : Scope.t -> loc:Loc.t -> Frame_members_at.t
+
 val should_introduce
   :  Scope.t
   -> Implicit_resolve.Context.t

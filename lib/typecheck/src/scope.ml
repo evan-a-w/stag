@@ -130,6 +130,7 @@ type t =
   ; expansion : bool
   ; warnings : Warning.Settings.t
   ; yield_target : Yield_target.t
+  ; coroutine_reached : Frame_members.Reached.t option
   ; check_modes : bool
   }
 

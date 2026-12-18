@@ -9,7 +9,8 @@ type t = Frame_decl.t
     copy could not be independent. *)
 val captures_cell : t -> bool
 
-(** For an instance of the frame, with [args]: the types it holds there, [unit]
-    of a [Static] value, which it does not hold. A frame of other [args] (which
-    no instance has) changes no variable. *)
-val held_at : t -> Fresh.t -> args:Type.ty list -> Type.ty list option
+(** For an instance of the frame, with [args]: the types of the values it holds
+    by value there (not those of [Static] values, nor [Instance]s), with their
+    indices in [held]. A frame of other [args] (which no instance has) changes
+    no variable. *)
+val held_at : t -> Fresh.t -> args:Type.ty list -> (int * Type.ty) list option

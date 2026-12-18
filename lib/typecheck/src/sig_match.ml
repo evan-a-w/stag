@@ -504,9 +504,9 @@ let check_value_type
          (Signature_value_returns_function { name; suggested; defined_at }))
   | true ->
     (* A literal whose frame holds its implicit parameters' abstract types is
-       laid out per argument, so it can't be the one frame a seal names: that
-       is reported on its own, and the rest of [got] checked against the
-       signature with those positions given as [got] has them. *)
+       laid out per argument, so it can't be the one frame a seal names: that is
+       reported on its own, and the rest of [got] checked against the signature
+       with those positions given as [got] has them. *)
     let holding =
       List.filter_map
         (Frame_seal.Opened.literals_at_sealed opened ~got)

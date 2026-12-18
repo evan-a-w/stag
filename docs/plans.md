@@ -1306,26 +1306,6 @@ on cache hits. Neither capability should depend on recognising a function
 by name. Specify aliasing across suspension, observable allocation identity,
 exceptions and nondeterminism before using this mode to justify replay.
 
-### Gap: frames hold every member of the implicit parameters around them
-
-A coroutine literal inside a function with implicit parameters holds every
-value member of each parameter (`instance_uses`), whether its body uses it or
-not. Holding only the members the body uses can't be decided where the frame
-is laid out today: in the generic check, the body's implicit arguments whose
-types involve the function's type variables are still unsettled splices there
-(they settle when the toplevel generalises), while a specialisation settles
-them before its frame is laid out. Deciding by what each check's body refers
-to then lays the generic's frame and its specialisations' out differently, and
-`subtypes_specialisation` rejects the call (`Specialised_coroutine_layout`).
-
-Design: lay out the instance part of a literal's plan once its generic
-check's body implicits have settled (a pending check, as
-`Coroutine_late_capture` is), record the members it holds alongside the
-toplevel's `Implicit_choices`, and have specialisations replay that record
-rather than decide from their own body, so every check of the code holds the
-same members by construction. The first attempt (deciding structurally per
-check) is in the history of `fix/incr-prereqs`.
-
 ### Gap: a frame holding a type constructor of an implicit parameter
 
 A coroutine holding a value of `K.t[...]` (a type with parameters of an

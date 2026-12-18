@@ -171,6 +171,18 @@ module Implicit_body_key = struct
   include Hashable.Make_plain (T)
 end
 
+module Body_site = struct
+  module T = struct
+    type t =
+      | Template of Implicit_body_key.t
+      | Functor_body of Functor_body_implicit_key.t
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 module Functor_body_implicit_val = struct
   type resolved = Implicit_evidence.Decision.t [@@deriving equal, sexp_of]
 
@@ -291,6 +303,7 @@ type t =
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
   ; implicit_body_choices :
       Implicit_evidence.Decision.t Implicit_body_key.Table.t
+  ; frame_members : string list list list Body_site.Table.t
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
   ; emission_owners : Canonical_name.t option Stack.t
   ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t
@@ -897,6 +910,7 @@ let create
       ; sig_macros = Loc.Table.create ()
       ; functor_body_implicits = Functor_body_implicit_key.Table.create ()
       ; implicit_body_choices = Implicit_body_key.Table.create ()
+      ; frame_members = Body_site.Table.create ()
       ; emission_deps = Canonical_name.Table.create ()
       ; emission_owners = Stack.create ()
       ; collecting_emission_deps = Stack.create ()
@@ -1475,6 +1489,13 @@ let record_implicit_body_choice t key resolved =
 ;;
 
 let find_implicit_body_choice t key = Hashtbl.find t.implicit_body_choices key
+
+(* As [record_implicit_body_choice]: a recheck supersedes an earlier check. *)
+let record_frame_members t key members =
+  Hashtbl.set t.frame_members ~key ~data:members
+;;
+
+let find_frame_members t key = Hashtbl.find t.frame_members key
 
 let with_emission_owner t owner ~f =
   Stack.push t.emission_owners owner;

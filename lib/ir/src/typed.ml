@@ -686,6 +686,7 @@ module Expr = struct
   module Settled_splice = struct
     type 'e state =
       | Unsettled of 'e
+      | Provisional of 'e
       | Settled of 'e
     [@@deriving sexp_of]
 
@@ -693,22 +694,23 @@ module Expr = struct
 
     let create ~code = { state = Unsettled code }
     let of_settled e = { state = Settled e }
+    let provisional e = { state = Provisional e }
 
     let settle t e =
       match t.state with
-      | Unsettled _ -> t.state <- Settled e
+      | Unsettled _ | Provisional _ -> t.state <- Settled e
       | Settled _ -> raise_s [%message "Settled_splice.settle: already settled"]
     ;;
 
     let get t =
       match t.state with
       | Unsettled code -> `Unsettled code
-      | Settled e -> `Settled e
+      | Provisional e | Settled e -> `Settled e
     ;;
 
     let settled_exn t =
       match t.state with
-      | Settled e -> e
+      | Provisional e | Settled e -> e
       | Unsettled _ -> raise_s [%message "Settled_splice: not settled"]
     ;;
   end
@@ -1028,6 +1030,10 @@ module Expr = struct
         | Marked (marker, e) ->
           let%bindl_fun e = same e in
           M.return (Desc.Marked (marker, e))
+        | Settled_splice ({ state = Provisional _ } as settled) ->
+          (* Settled later, in place: a map before then keeps the place, as what
+             it settles to replaces what is there now. *)
+          M.return (Desc.Settled_splice settled)
         | Settled_splice settled ->
           let%bindl_fun e = same (Settled_splice.settled_exn settled) in
           M.return (Desc.Settled_splice (Settled_splice.of_settled e))
@@ -1249,6 +1255,8 @@ module Expr = struct
           }
       | Annotated (e, annot) -> Annotated (sub e, annot)
       | Marked (m, e) -> Marked (m, sub e)
+      | Settled_splice { state = Provisional _ } ->
+        raise_s [%message "map_types: a provisional expression not settled"]
       | Settled_splice settled ->
         (match Settled_splice.get settled with
          | `Settled e -> Settled_splice (Settled_splice.of_settled (sub e))
