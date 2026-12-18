@@ -10,6 +10,6 @@ type t = Frame_decl.t
 val captures_cell : t -> bool
 
 (** For an instance of the frame, with [args]: the types it holds there, [unit]
-    of a [Static] value, which it does not hold. A frame of other [args] (which
-    no instance has) changes no variable. *)
+    as a placeholder for each slot without an owned value. A frame of other
+    [args] (which no instance has) changes no variable. *)
 val held_at : t -> Fresh.t -> args:Type.ty list -> Type.ty list option

@@ -5,6 +5,7 @@ module Held = struct
     type t =
       | Value
       | Cell
+      | Pending
       | Static
       | Instance
     [@@deriving sexp_of, compare, equal]
@@ -13,12 +14,19 @@ module Held = struct
   type t =
     { ty : Type.ty
     ; storage : Storage.t
+    ; depends_on_pending : bool
     }
   [@@deriving sexp_of]
 
+  let owns_value t =
+    match t.storage with
+    | Value | Cell -> true
+    | Static | Instance | Pending -> false
+  ;;
+
   let is_stored t =
     match t.storage with
-    | Value | Cell | Instance -> true
+    | Value | Cell | Pending | Instance -> true
     | Static -> false
   ;;
 end
@@ -75,13 +83,18 @@ let stored_layout { held; layout = { captures; live }; _ } =
 let stored t =
   let held = Array.of_list t.held in
   List.map (cases t) ~f:(fun (case, indices) ->
-    case, List.map indices ~f:(fun index -> held.(index).storage))
+    ( case
+    , List.map indices ~f:(fun index ->
+        held.(index).storage, held.(index).depends_on_pending) ))
 ;;
 
 let same_shape a b =
   List.length a.args = List.length b.args
   && List.equal
-       (Tuple2.equal ~eq1:Case.equal ~eq2:(List.equal Held.Storage.equal))
+       (Tuple2.equal
+          ~eq1:Case.equal
+          ~eq2:
+            (List.equal (Tuple2.equal ~eq1:Held.Storage.equal ~eq2:Bool.equal)))
        (stored a)
        (stored b)
 ;;

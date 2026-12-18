@@ -17,13 +17,10 @@ let held_at (t : t) fresh ~args =
       | Row var -> Int.max acc (Type.Var.rank_exn var)
       | Presence var -> Int.max acc (Type.Var.rank_exn var))
   in
-  (* A [Static] value is not in the frame, and an [Instance] is shared: there is
-     nothing of them to copy or free, as of a [unit]. *)
+  (* Keep the frame indices while instantiating only the owned types. *)
   let held =
     List.map t.held ~f:(fun (held : Frame_decl.Held.t) ->
-      match held.storage with
-      | Value | Cell -> held.ty
-      | Static | Instance -> Type.unit)
+      if Frame_decl.Held.owns_value held then held.ty else Type.unit)
   in
   match
     Scheme.instantiate fresh ~rank (TTuple (t.args @ held)) |> Type.canonical_ty

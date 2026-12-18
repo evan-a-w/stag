@@ -8634,9 +8634,16 @@ and record_frame_info (scope : Scope.t) plan ~frame_args ~copy ~loc =
     | Some entry -> Option.is_some entry.held
     | None -> false
   in
-  let index = Typed.Ident.Table.create () in
+  let ready = Typed.Ident.Table.create () in
+  let unfinished = Typed.Ident.Table.create () in
+  let dependent =
+    Set.union_list
+      (module Typed.Ident)
+      (List.map (Suspension_plan.suspensions plan) ~f:(fun s -> s.dependent))
+  in
   let held = Queue.create () in
-  let slot ~captured ident =
+  let slot ~captured ~pending ident =
+    let index = if pending then unfinished else ready in
     Hashtbl.find_or_add index ident ~default:(fun () ->
       let ty =
         match Typed.Ident.find_info ident with
@@ -8648,7 +8655,9 @@ and record_frame_info (scope : Scope.t) plan ~frame_args ~copy ~loc =
                 (ident : Typed.Ident.t)]
       in
       let storage : Frame_decl.Held.Storage.t =
-        if Suspension_plan.is_instance plan ident
+        if pending
+        then Pending
+        else if Suspension_plan.is_instance plan ident
         then Instance
         else if Suspension_plan.is_polymorphic ident
         then Static
@@ -8657,14 +8666,21 @@ and record_frame_info (scope : Scope.t) plan ~frame_args ~copy ~loc =
         then Cell
         else Value
       in
-      Queue.enqueue held { Frame_decl.Held.ty; storage };
+      Queue.enqueue
+        held
+        { Frame_decl.Held.ty
+        ; storage
+        ; depends_on_pending = Set.mem dependent ident
+        };
       Queue.length held - 1)
   in
   let layout =
-    { Frame_decl.Layout.captures = List.map captures ~f:(slot ~captured:true)
+    { Frame_decl.Layout.captures =
+        List.map captures ~f:(slot ~captured:true ~pending:false)
     ; live =
         List.map (Suspension_plan.suspensions plan) ~f:(fun s ->
-          List.map s.live ~f:(slot ~captured:false))
+          List.map s.live ~f:(fun ident ->
+            slot ~captured:false ~pending:(Set.mem s.pending ident) ident))
     }
   in
   let id = Suspension_plan.coroutine_id plan in

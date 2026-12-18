@@ -343,7 +343,13 @@ let create_fallback
          in
          (* Capture the complete derivation before erasing trivial operations or
             collapsing an open row to its tail constraint. *)
-         let derive ?(fields = false) shape items ~build =
+         let derive
+           ?(fields = false)
+           ?(unsafe = Fn.const false)
+           shape
+           items
+           ~build
+           =
            let supplied =
              List.map items ~f:(fun (label, where, ty) ->
                match
@@ -384,7 +390,12 @@ let create_fallback
                    -> None
                  | r -> Some r)
              in
-             mk_synth ~shape ~children kind target_ty (build ops)
+             if unsafe ops
+             then
+               `Refused
+                 "freeing a value held by the coroutine could access an \
+                  unfinished recursive cell"
+             else mk_synth ~shape ~children kind target_ty (build ops)
          in
          (* A sealed frame is abstract to its users. If its signature says it
             allows [kind], its instance is its implementation's, given those of
@@ -422,6 +433,15 @@ let create_fallback
               | None -> `Refused "the coroutine's frame is not known yet"
               | Some info ->
                 (match kind, Coroutine_frame_info.captures_cell info with
+                 | Copy, _
+                   when List.exists
+                          info.held
+                          ~f:(fun (held : Frame_decl.Held.t) ->
+                            Frame_decl.Held.Storage.equal held.storage Pending)
+                   ->
+                   `Refused
+                     "the coroutine can suspend while initialising a recursive \
+                      value whose closures share its unfinished cell"
                  | Copy, true ->
                    `Refused
                      "the coroutine captures a `let mut` from outside, whose \
@@ -430,14 +450,32 @@ let create_fallback
                    (match Coroutine_frame_info.held_at info fresh ~args with
                     | None -> `Refused "the coroutine's frame does not fit"
                     | Some held ->
+                      let owned =
+                        List.zip_exn info.held held
+                        |> List.filter_mapi ~f:(fun i (slot, ty) ->
+                          Option.some_if
+                            (Frame_decl.Held.owns_value slot)
+                            (i, ty))
+                      in
+                      let slots = Array.of_list info.held in
                       derive
+                        ~unsafe:(fun ops ->
+                          List.exists2_exn owned ops ~f:(fun (i, _) op ->
+                            slots.(i).depends_on_pending && Option.is_some op))
                         Tuple
-                        (List.mapi held ~f:(fun i ty ->
+                        (List.map owned ~f:(fun (i, ty) ->
                            None, sprintf "what the frame holds (%d)" (i + 1), ty))
                         ~build:(fun ops ->
+                          let instances =
+                            Array.create ~len:(List.length held) None
+                          in
+                          List.iter2_exn owned ops ~f:(fun (i, _) op ->
+                            instances.(i) <- op);
                           Coroutine_frame
                             { layout = Frame_decl.stored_layout info
-                            ; held = List.zip_exn held ops
+                            ; held =
+                                List.mapi held ~f:(fun i ty ->
+                                  ty, instances.(i))
                             }))))
            | _ -> `Refused "the coroutine's frame is not known here"
          in
