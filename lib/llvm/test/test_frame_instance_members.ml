@@ -29,6 +29,78 @@ let finish (co : (unit =[int]=> int)['k]) =
 |}
 ;;
 
+let%expect_test "recursive evidence is supplied by the invocation that created \
+                 it"
+  =
+  diff_source
+    ~js:true
+    (prelude
+     ^ {|
+let f {C : Copy with type t = counted} (x : counted) (n : int) =
+  (match n with
+   | 0 -> ()
+   | _ ->
+     let implicit module L : Copy with type t = counted = struct
+       type t = counted
+       let free (_ : t @ local) = ()
+       let copy (x : t) = { id = Int.add x.id n }
+     end in
+     let mut co = f x (match n with 2 -> 1 | _ -> 0) in
+     let _ = resume (&co) () in
+     let mut co2 = copy co in
+     let a = match resume (&co) () with Return v -> v | Yield v -> v in
+     let b = match resume (&co2) () with Return v -> v | Yield v -> v in
+     free co2;
+     print_endline (Int.to_string (Int.add a b)));
+  fun (_ : unit) => (yield 0; C.free x; x.id)
+let _ =
+  let mut co = f { id = 1 } 3 in
+  let _ = resume (&co) () in
+  let mut co2 = copy co in
+  let a = match resume (&co) () with Return v -> v | Yield v -> v in
+  let b = match resume (&co2) () with Return v -> v | Yield v -> v in
+  free co2;
+  print_endline (Int.to_string (Int.add a b));
+  finish (f { id = 1 } 2)
+|}
+    );
+  [%expect {|
+    5
+    12
+    3
+    4
+    1
+  |}]
+;;
+
+let%expect_test "each recursive call passes its own copy closure" =
+  diff_source
+    ~js:true
+    (prelude
+     ^ {|
+let f {C : Copy with type t = counted} (x : counted) (n : int) =
+  let y = C.copy x in
+  print_endline (Int.to_string y.id);
+  match n with
+  | 0 -> ()
+  | _ ->
+    let implicit module L : Copy with type t = counted = struct
+      type t = counted
+      let free (_ : t @ local) = ()
+      let copy (x : t) = { id = Int.add x.id n }
+    end in
+    f x (Int.sub n 1)
+let _ = f { id = 1 } 3
+|}
+    );
+  [%expect {|
+    11
+    4
+    3
+    2
+  |}]
+;;
+
 let%expect_test "a frame holds only the members its body reaches" =
   diff_source
     ~js:true

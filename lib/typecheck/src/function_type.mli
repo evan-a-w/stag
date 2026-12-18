@@ -44,7 +44,8 @@ val params : t -> Param.t list
     body are arguments of the same function. An unannotated result is the join
     of what is used at it with [~result:`Join] (a mutable value's). *)
 val create
-  :  ?merge:bool
+  :  ?evidence:(Typed.Ident.t * Type.ty * Mode.Var.t) list
+  -> ?merge:bool
   -> ?result:[ `Fresh | `Join ]
   -> ?c_export:bool
   -> Fresh.t

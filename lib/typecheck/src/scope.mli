@@ -81,7 +81,11 @@ end
 module Local_spec_key : sig
   type t =
     { id : int
-    ; args : Implicit_resolve.Resolved.Key.t list
+    ; args :
+        [ `Exact of Implicit_resolve.Resolved.Key.t
+        | `Evidence of Local_module.Evidence_site.t
+        ]
+          list
     ; row_keys : Type_key.row list
     ; row_args :
         (int * string * Canonical_name.t * Implicit_resolve.Resolved.Key.t) list

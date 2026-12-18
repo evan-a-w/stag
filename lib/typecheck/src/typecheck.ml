@@ -427,6 +427,157 @@ let max_local_rank_of_type_table (table : Type_table.t) =
   !max_rank
 ;;
 
+(* A recursive code key can forget a fresh module path only when every
+   invocation supplies the values behind that path. Keep the order used to apply
+   the function and the order of its hidden parameters together. *)
+module Inline_evidence = struct
+  module Member = struct
+    type t =
+      { member : string
+      ; entry : Env.Entry.t
+      ; sealed_modality : Local_module.Sealed_modality.t option
+      }
+  end
+
+  type t =
+    { site : Local_module.Evidence_site.t
+    ; name : string
+    ; lm : Local_module.t
+    ; members : Member.t list
+    }
+
+  let of_resolved = function
+    | Implicit_resolve.Resolved.Local { lm; name; _ } ->
+      let%bind.Option site = lm.evidence_site in
+      let%map.Option members =
+        Map.to_alist lm.values
+        |> List.map ~f:(function
+          | ( member
+            , Local_module.Value_binding.Local
+                { mut_ = false; entry; sealed_modality } ) ->
+            Some { Member.member; entry; sealed_modality }
+          | _ -> None)
+        |> Option.all
+      in
+      { site; name; lm; members }
+    | _ -> None
+  ;;
+
+  let bind (base : Scope.t) ~loc evidence_args arg_infos =
+    let params = Queue.create () in
+    let arg_infos =
+      List.map2_exn evidence_args arg_infos ~f:(fun r ((lm, _) as info) ->
+        match r with
+        | Some { name; members; _ } ->
+          let values =
+            List.map
+              members
+              ~f:(fun { Member.member = key; entry = v; sealed_modality } ->
+                let scheme = v.scheme in
+                let ident =
+                  Program_env.bind
+                    base.program
+                    (Source.Binder.Name (Located.create ~loc key))
+                    scheme
+                    ~level:base.level
+                in
+                let arg_mode = Scope.arrow_mode base in
+                Queue.enqueue params (ident, scheme, arg_mode);
+                let mode =
+                  Mode_rules.Function.param
+                    (Scope.modes base)
+                    ~arg_mode
+                    ~name:key
+                    ~loc
+                in
+                let entry = Scope.entry base ~ident ~scheme ~mode in
+                ( key
+                , Local_module.Value_binding.Local
+                    { entry; mut_ = false; sealed_modality } ))
+            |> String.Map.of_alist_exn
+          in
+          let lm = { lm with Local_module.values } in
+          lm, Implicit_resolve.Local_implicit.Local_struct { name; lm }
+        | None -> info)
+    in
+    Queue.to_list params, arg_infos
+  ;;
+
+  let use t (caller_scope : Scope.t) ~loc ~at name entry =
+    match
+      Uses.resolution_type
+        t
+        caller_scope
+        ~at
+        ~name
+        ~loc
+        (Resolution.of_entry caller_scope ~name:(Local name) (Some entry))
+    with
+    | Ok (ty, var) -> expr_node ~loc (Var (var, [])) ty
+    | Error err -> expr_fail caller_scope ~loc err
+  ;;
+
+  let apply t (caller_scope : Scope.t) ~loc ~at actuals callee =
+    let call =
+      List.fold
+        actuals
+        ~init:(callee, false)
+        ~f:(fun (callee, curried) { Member.member; entry; _ } ->
+          let app at =
+            let arg_mode = Scope.arrow_mode caller_scope in
+            let res_mode = Scope.arrow_mode caller_scope in
+            let curry = Scope.arrow_mode caller_scope in
+            let arg_ty = Scope.fresh_ty t caller_scope in
+            let res_ty = Scope.fresh_ty t caller_scope in
+            let f, x, _ =
+              Mode_rules.apply
+                (Scope.modes caller_scope)
+                at
+                ~loc
+                ~curried
+                ~arg_mode
+                ~res_mode
+                ~curry
+                ~arg_ty
+                ~res_ty
+                ~callee:(fun at ->
+                  let (f : Typed.Expr.t) = callee at in
+                  ignore
+                    (Scope.unifies
+                       t
+                       caller_scope
+                       ~loc
+                       ~ty1:f.ty
+                       ~ty2:
+                         (TArrow
+                            ( arg_ty
+                            , res_ty
+                            , { arg = Var arg_mode
+                              ; res = Var res_mode
+                              ; curry = Var curry
+                              } ))
+                     : bool);
+                  f, None)
+                ~arg:(fun at ->
+                  let x = use t caller_scope ~loc ~at member entry in
+                  ignore
+                    (Scope.subtypes
+                       t
+                       caller_scope
+                       ~lower:x.ty
+                       ~upper:arg_ty
+                       ~loc
+                     : bool);
+                  x)
+            in
+            expr_node ~loc (App (f, x)) res_ty
+          in
+          app, true)
+    in
+    fst call at
+  ;;
+end
+
 let rec var_type t scope ~at ~path ~loc =
   let%map.Result ty, var_ref, (_ : Syntax.Decl_name.View.t list) =
     named_var_type t scope ~at ~path ~loc
@@ -1744,7 +1895,14 @@ and check_external
    closure of a partial application holds what the function captures and the
    arguments given so far. With the sites of those, as
    [Typed.Expr.Made.partials]. *)
-and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
+and check_body
+  ?(entered = false)
+  t
+  (scope : Scope.t)
+  ~closure
+  ~(fn : Function_type.t)
+  ~loc
+  =
   let partials =
     Mode_rules.Function.partial_applications
       (Scope.modes scope)
@@ -1755,7 +1913,7 @@ and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
   in
   let fn_params = Function_type.params fn in
   let scope =
-    { (Scope.enter_closure t scope closure) with
+    { (if entered then scope else Scope.enter_closure t scope closure) with
       yield_target =
         (* A [fun] in a function's body is one function with it, but a [->]
            function for [yield] all the same. *)
@@ -5314,10 +5472,27 @@ and specialize_inline_expr
   ~(resolved_args : Implicit_resolve.Resolved.t list)
   : Typed.Expr.t
   =
+  let evidence_args =
+    let recursive =
+      (not nonrec_) && Option.is_some memo_id && not (List.is_empty args)
+    in
+    List.map resolved_args ~f:(fun r ->
+      if recursive then Inline_evidence.of_resolved r else None)
+  in
+  let actuals =
+    List.concat_map evidence_args ~f:(function
+      | None -> []
+      | Some evidence -> evidence.members)
+  in
+  let apply = Inline_evidence.apply t caller_scope ~at ~loc actuals in
   let memo_key =
     Option.map memo_id ~f:(fun id ->
       { Scope.Local_spec_key.id
-      ; args = List.map resolved_args ~f:Implicit_resolve.Resolved.key
+      ; args =
+          List.map2_exn resolved_args evidence_args ~f:(fun r arg ->
+            match arg with
+            | Some evidence -> `Evidence evidence.site
+            | None -> `Exact (Implicit_resolve.Resolved.key r))
       ; row_keys
       ; row_args =
           (match bound_row_scheme with
@@ -5333,18 +5508,12 @@ and specialize_inline_expr
   in
   match Option.bind memo_key ~f:(Hashtbl.find caller_scope.local_spec_memo) with
   | Some (entry, modules) ->
-    bind_applications modules;
-    (match
-       Uses.resolution_type
-         t
-         caller_scope
-         ~at
-         ~name
-         ~loc
-         (Resolution.of_entry caller_scope ~name:(Local name) (Some entry))
-     with
-     | Ok (ty, var_ref) -> expr_node ~loc (Var (var_ref, [])) ty
-     | Error err -> expr_fail caller_scope ~loc err)
+    bind_applications
+      (List.map2_exn evidence_args modules ~f:(fun r lm ->
+         match r with
+         | Some evidence -> evidence.lm
+         | None -> lm));
+    apply (fun at -> Inline_evidence.use t caller_scope ~loc ~at name entry)
   | None ->
     Program_env.with_specialize_depth caller_scope.program ~f:(fun depth ->
       if depth > Implicit_specialize.max_specialize_depth
@@ -5435,86 +5604,98 @@ and specialize_inline_expr
             (* As a toplevel's body is checked from its module. *)
             Type_env.with_viewpoint spec_base.program.type_env spec_module
             @@ fun () ->
-            let spec_scope =
-              bind_specialised_implicits_into_scope
-                t
-                spec_base
-                implicit_params
-                arg_infos
-            in
-            let fn_annot = if whole_annot then None else annot in
-            let res_expr =
-              match args with
-              | [] ->
-                let body_expr =
-                  match fn_annot with
-                  | Some a ->
-                    (match Scope.elaborate_resolved spec_scope a with
-                     | Ok (ty, _) -> check_expr t spec_scope ~at ~expr:body ~ty
-                     | Error err ->
-                       ignore
-                         (Scope.report spec_scope err : Error_sink.Reported.t);
-                       expr_type t spec_scope ~at ~expr:body)
-                  | None -> expr_type t spec_scope ~at ~expr:body
-                in
-                Scope.settle_pending
-                  ~bubble_to:caller_scope
-                  ~escaping_tys:[ body_expr.ty ]
-                  spec_scope;
-                body_expr
-              | _ :: _ ->
-                let modes = Scope.modes spec_scope in
-                let fn =
-                  Function_type.create
-                    t
-                    spec_scope
-                    ~args
-                    ~annot:fn_annot
-                    ~res_mode:mode_annot
-                    ~body
-                    ~loc
-                in
-                let { Function_type.args = fn_args; annots; ty; _ } = fn in
-                Option.iter
-                  bound_row_scheme
-                  ~f:(fun { scheme = concrete_ty; _ } ->
-                    ignore
-                      (Unify.unify_ty t ~ty1:ty ~ty2:concrete_ty
-                       : (unit, _) Result.t));
-                if nonrec_ || Option.is_none memo_key
-                then (
-                  let (checked_body, partials), made =
-                    Mode_rules.Alloc.closure modes at ~loc (fun closure ->
-                      check_body t spec_scope ~closure ~fn ~loc)
+            let build closure =
+              let entered = Option.is_some closure in
+              let base =
+                Option.value_map
+                  closure
+                  ~default:spec_base
+                  ~f:(Scope.enter_closure t spec_base)
+              in
+              let params, arg_infos =
+                Inline_evidence.bind base ~loc evidence_args arg_infos
+              in
+              let spec_scope =
+                bind_specialised_implicits_into_scope
+                  t
+                  base
+                  implicit_params
+                  arg_infos
+              in
+              let fn_annot = if whole_annot then None else annot in
+              let res_expr =
+                match args with
+                | [] ->
+                  let body_expr =
+                    match fn_annot with
+                    | Some a ->
+                      (match Scope.elaborate_resolved spec_scope a with
+                       | Ok (ty, _) ->
+                         check_expr t spec_scope ~at ~expr:body ~ty
+                       | Error err ->
+                         ignore
+                           (Scope.report spec_scope err : Error_sink.Reported.t);
+                         expr_type t spec_scope ~at ~expr:body)
+                    | None -> expr_type t spec_scope ~at ~expr:body
                   in
                   Scope.settle_pending
                     ~bubble_to:caller_scope
-                    ~escaping_tys:[ ty ]
+                    ~escaping_tys:[ body_expr.ty ]
                     spec_scope;
-                  expr_node
-                    ~loc
-                    ~made:{ Typed.Expr.Made.none with made; partials }
-                    (Fun
-                       { args =
-                           Nonempty_list.of_list_exn (List.map fn_args ~f:fst)
-                       ; annots
-                       ; body = checked_body
-                       })
-                    ty)
-                else (
-                  let key = Option.value_exn memo_key in
-                  let ident =
-                    Program_env.bind
-                      spec_scope.program
-                      (Source.Binder.Name (Located.create ~loc name))
-                      ty
-                      ~level:spec_scope.level
+                  body_expr
+                | _ :: _ ->
+                  let modes = Scope.modes spec_scope in
+                  let fn =
+                    Function_type.create
+                      ~evidence:params
+                      t
+                      spec_scope
+                      ~args
+                      ~annot:fn_annot
+                      ~res_mode:mode_annot
+                      ~body
+                      ~loc
                   in
-                  let (checked_body, partials), made =
-                    Mode_rules.Alloc.closure modes at ~loc (fun closure ->
+                  let { Function_type.args = fn_args; annots; ty; _ } = fn in
+                  Option.iter
+                    bound_row_scheme
+                    ~f:(fun { scheme = concrete_ty; _ } ->
+                      ignore
+                        (Unify.unify_ty t ~ty1:ty ~ty2:concrete_ty
+                         : (unit, _) Result.t));
+                  if nonrec_ || Option.is_none memo_key
+                  then (
+                    let (checked_body, partials), made =
+                      Mode_rules.Alloc.closure modes at ~loc (fun closure ->
+                        check_body t spec_scope ~closure ~fn ~loc)
+                    in
+                    Scope.settle_pending
+                      ~bubble_to:caller_scope
+                      ~escaping_tys:[ ty ]
+                      spec_scope;
+                    expr_node
+                      ~loc
+                      ~made:{ Typed.Expr.Made.none with made; partials }
+                      (Fun
+                         { args =
+                             Nonempty_list.of_list_exn (List.map fn_args ~f:fst)
+                         ; annots
+                         ; body = checked_body
+                         })
+                      ty)
+                  else (
+                    let key = Option.value_exn memo_key in
+                    let ident =
+                      Program_env.bind
+                        spec_scope.program
+                        (Source.Binder.Name (Located.create ~loc name))
+                        ty
+                        ~level:spec_scope.level
+                    in
+                    let check closure =
                       let entry =
                         Scope.entry
-                          spec_scope
+                          spec_base
                           ~defining:true
                           ~ident
                           ~scheme:ty
@@ -5526,35 +5707,55 @@ and specialize_inline_expr
                         ~data:(entry, modules);
                       Exn.protect
                         ~f:(fun () ->
-                          let res = check_body t spec_scope ~closure ~fn ~loc in
+                          let res =
+                            check_body ~entered t spec_scope ~closure ~fn ~loc
+                          in
                           Scope.settle_pending
                             ~bubble_to:caller_scope
                             ~escaping_tys:[ ty ]
                             spec_scope;
                           res)
                         ~finally:(fun () ->
-                          Hashtbl.remove spec_scope.local_spec_memo key))
-                  in
-                  let var_expr =
-                    expr_node ~loc (Var (Bound (Local ident), [])) ty
-                  in
-                  expr_node
-                    ~loc
-                    ~made:{ Typed.Expr.Made.none with made; partials }
-                    (Let
-                       { ident
-                       ; args = List.map fn_args ~f:fst
-                       ; annots
-                       ; result_annot = fn.result_annot
-                       ; mode = mode_annot
-                       ; generalized = false
-                       ; yielding = false
-                       ; body = checked_body
-                       ; in_ = var_expr
-                       })
-                    ty)
+                          Hashtbl.remove spec_scope.local_spec_memo key)
+                    in
+                    let (checked_body, partials), made =
+                      match closure with
+                      | None -> Mode_rules.Alloc.closure modes at ~loc check
+                      | Some closure -> check closure, None
+                    in
+                    let var_expr =
+                      apply (fun _ ->
+                        expr_node ~loc (Var (Bound (Local ident), [])) ty)
+                    in
+                    expr_node
+                      ~loc
+                      ~made:{ Typed.Expr.Made.none with made; partials }
+                      (Let
+                         { ident
+                         ; args = List.map fn_args ~f:fst
+                         ; annots
+                         ; result_annot = fn.result_annot
+                         ; mode = mode_annot
+                         ; generalized = false
+                         ; yielding = false
+                         ; body = checked_body
+                         ; in_ = var_expr
+                         })
+                      var_expr.ty)
+              in
+              res_expr
             in
-            res_expr))
+            if List.is_empty actuals
+            then build None
+            else (
+              let expr, made =
+                Mode_rules.Alloc.closure
+                  (Scope.modes caller_scope)
+                  at
+                  ~loc
+                  (fun closure -> build (Some closure))
+              in
+              { expr with made = { expr.made with made } })))
 
 and instantiate_and_defer_implicit
   t
