@@ -221,6 +221,9 @@ let stag_runtime_error (loc : C.ptr) (msg : C.ptr) : unit =
 let stag_exit (code : C.int64) : unit = Exn.stag_exit code
 [@@export "stag_exit"]
 
+let stag_exit_requested (_ : unit) : C.int64 = Exn.g_exit_requested
+[@@export "stag_exit_requested"]
+
 (* =========================================================================
  * Integer Primitives
  * ========================================================================= *)

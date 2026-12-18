@@ -461,6 +461,10 @@ STAG_NORETURN void stag_runtime_error(const char *loc, const char *msg) {
   stag_rt_runtime_error(stag_rt_default(), loc, msg);
 }
 
+/* Whether [stag_exit] is exiting the process: for [atexit] handlers to tell
+   the program's own exit from its runtime's fatal errors. */
+static int64_t g_exit_requested = 0;
+
 STAG_NORETURN void stag_exit(int64_t code) {
   if (code < 0 || code > 255) {
     int stdout_err = fflush(stdout);
@@ -482,5 +486,8 @@ STAG_NORETURN void stag_exit(int64_t code) {
   if (fflush(stderr) != 0) {
     _exit((int)code);
   }
+  g_exit_requested = 1;
   exit((int)code);
 }
+
+int64_t stag_exit_requested(void) { return g_exit_requested; }

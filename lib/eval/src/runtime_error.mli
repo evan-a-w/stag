@@ -68,6 +68,14 @@ val raise_exn : loc:Loc.t -> Raised.t -> t
     it can be sent to another process, and compared with what a compiled program
     reports. *)
 module Report : sig
+  (** How a process ended. *)
+  module Status : sig
+    type t =
+      | Exit_code of int
+      | Signal of Signal.t
+    [@@deriving bin_io, compare, equal, sexp_of]
+  end
+
   module Kind : sig
     type t =
       | Message of string
@@ -78,9 +86,13 @@ module Report : sig
       | Exited of int
       | Abstract_type of Sexp.t (** [Kind.Abstract_type]'s detail. *)
       | Exceeded of Limit.t
-      | Crashed of string
-      (** The process running the test stopped, eg. killed by a signal, with
-          what it said. *)
+      | Crashed of
+          { status : Status.t
+          ; stderr : string
+          (** What it wrote to stderr since the test started. *)
+          }
+      (** The process running the test ended in it, other than by the
+          program's [exit], eg. killed by a signal. *)
     [@@deriving bin_io, compare, equal, sexp_of]
 
     val message : t -> string

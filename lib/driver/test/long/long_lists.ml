@@ -148,19 +148,20 @@ let run () =
              ~expect:ignore
            |> Result.iter_error ~f:(fun error ->
              Worker_pool.Worker.send worker (Error error)))
-         ~on_message:(fun (i, _, _) message ->
+         ~on_message:(fun (i, _, _) message ~scratch_dir:_ ->
            Queue.enqueue messages.(i) message)
-         ~on_exit:(fun (_, part, _) ~status ~output ->
-           (match status with
-            | Ok () -> ()
-            | Error _ ->
+         ~on_exit:(fun (_, part, _) ending ~output ~scratch_dir:_ ->
+           (match ending with
+            | Exited (Ok ()) -> ()
+            | Exited (Error _) | Timed_out ->
               print_s
                 [%message
                   "a part's process failed"
                     (part : Part.t)
-                    (status : Core_unix.Exit_or_signal.t)
+                    (ending : Worker_pool.Ending.t)
                     output]);
-           []);
+           [])
+         ();
        List.iter parts ~f:(fun (i, part, _) ->
          print_s [%sexp (part : Part.t)];
          Queue.iter messages.(i) ~f:(function

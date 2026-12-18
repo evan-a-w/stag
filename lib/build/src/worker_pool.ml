@@ -1,11 +1,5 @@
 open! Import
 
-let max_jobs = 256
-
-(* [select] can't wait on descriptors from [FD_SETSIZE] (1024 on Linux and
-   macOS) on. *)
-let fd_setsize = 1024
-
 module Frame = struct
   type 'message t =
     | Message of 'message
@@ -80,39 +74,7 @@ module Reader = struct
   ;;
 end
 
-module Worker = struct
-  type 'message t =
-    { write : 'message Frame.t -> unit
-    ; scratch_dir : string
-    }
-
-  let send t message = t.write (Message message)
-  let scratch_dir t = t.scratch_dir
-  let adopt_group t pid = t.write (Adopt (Pid.to_int pid))
-  let release_group t pid = t.write (Release (Pid.to_int pid))
-end
-
-module Child = struct
-  type 'task t =
-    { task : 'task
-    ; pid : Pid.t
-    ; replies : Core_unix.File_descr.t
-    ; reader : Reader.t
-    ; scratch_dir : string
-    ; groups : Pid.Hash_set.t (* Adopted and not released. *)
-    }
-
-  let output_path t = t.scratch_dir ^/ "output"
-
-  let kill_groups t =
-    List.iter
-      (`Group t.pid
-       :: List.map (Hash_set.to_list t.groups) ~f:(fun pid -> `Group pid))
-      ~f:(fun target ->
-        try Signal_unix.send_i Signal.kill target with
-        | Core_unix.Unix_error _ -> ())
-  ;;
-end
+exception Interrupted of Signal.t [@@deriving sexp_of]
 
 let rec remove_tree path =
   match Core_unix.lstat path with
@@ -124,21 +86,111 @@ let rec remove_tree path =
   | exception Core_unix.Unix_error (ENOENT, _, _) -> ()
 ;;
 
-let interrupting = [ Signal.int; Signal.term; Signal.hup ]
+(* In a worker, the groups it adopted and its scratch directory, for
+   [abandon], which may run in a signal handler. *)
+let adopted : int list Atomic.t = Atomic.make []
+let own_scratch_dir : string option Atomic.t = Atomic.make None
 
-exception Interrupted of Signal.t
+let abandon () =
+  List.iter (Atomic.get adopted) ~f:(fun pid ->
+    try Signal_unix.send_i Signal.kill (`Group (Pid.of_int pid)) with
+    | Core_unix.Unix_error _ -> ());
+  Option.iter (Atomic.get own_scratch_dir) ~f:(fun dir ->
+    try remove_tree dir with
+    | Core_unix.Unix_error _ -> ());
+  (* Its own group, with what it started in it, and it. *)
+  Signal_unix.send_i Signal.kill (`My_group);
+  Core_unix.exit_immediately 2
+;;
+
+external term_with_parent : int -> int -> unit = "stag_build_term_with_parent"
+
+module Worker = struct
+  type 'message t =
+    { write : 'message Frame.t -> unit
+    ; scratch_dir : string
+    ; lifeline : Core_unix.File_descr.t
+    }
+
+  let send t message = t.write (Message message)
+  let scratch_dir t = t.scratch_dir
+  let lifeline t = t.lifeline
+
+  let adopt_group t pid =
+    Atomic.set adopted (Pid.to_int pid :: Atomic.get adopted);
+    t.write (Adopt (Pid.to_int pid))
+  ;;
+
+  let release_group t pid =
+    t.write (Release (Pid.to_int pid));
+    Atomic.set
+      adopted
+      (List.filter (Atomic.get adopted) ~f:(fun other ->
+         other <> Pid.to_int pid))
+  ;;
+
+  let abandon _ = abandon ()
+end
+
+module Ending = struct
+  type t =
+    | Exited of Core_unix.Exit_or_signal.t
+    | Timed_out
+  [@@deriving sexp_of]
+end
+
+module Child = struct
+  type 'task t =
+    { task : 'task
+    ; pid : Pid.t
+    ; replies : Core_unix.File_descr.t
+    ; lifeline : Core_unix.File_descr.t (* Its write end: ours alone. *)
+    ; reader : Reader.t
+    ; scratch_dir : string
+    ; groups : Pid.Hash_set.t (* Adopted and not released. *)
+    ; mutable timed_out : bool
+    }
+
+  let output_path t = t.scratch_dir ^/ "output"
+
+  let groups t =
+    `Group t.pid
+    :: List.map (Hash_set.to_list t.groups) ~f:(fun pid -> `Group pid)
+  ;;
+
+  let signal_groups t signal =
+    List.iter (groups t) ~f:(fun target ->
+      try Signal_unix.send_i signal target with
+      | Core_unix.Unix_error _ -> ())
+  ;;
+
+  let kill_groups t = signal_groups t Signal.kill
+end
+
+
+let interrupting = [ Signal.int; Signal.term; Signal.hup; Signal.quit ]
 
 (* Asynchronous exceptions, eg. [Stack_overflow], are caught too: else they
    would unwind to a handler in the code of the pool's process. *)
-let in_child ~work task ~write_frame ~scratch_dir ~replies ~mask =
+let in_child ~work task ~write_frame ~scratch_dir ~replies ~lifeline ~parent
+  ~previous ~mask
+  =
   let code =
     match
       Stdlib.Sys.with_async_exns (fun () ->
         let self = Core_unix.getpid () in
         Core_unix.setpgid ~of_:self ~to_:self;
-        List.iter interrupting ~f:(fun signal ->
-          Signal.Expert.set signal Default);
+        Atomic.set own_scratch_dir (Some scratch_dir);
+        List.iter previous ~f:(fun (signal, behavior) ->
+          Signal.Expert.set signal behavior);
+        Signal.Expert.set Signal.term (Handle (fun _ -> abandon ()));
+        term_with_parent
+          (Pid.to_int parent)
+          (Core_unix.File_descr.to_int lifeline);
         ignore (Signal_unix.sigprocmask `Set mask : Signal.t list);
+        let null = Core_unix.openfile "/dev/null" ~mode:[ O_RDONLY ] in
+        Core_unix.dup2 ~src:null ~dst:Core_unix.stdin ();
+        Core_unix.close null;
         let output =
           Core_unix.openfile
             (scratch_dir ^/ "output")
@@ -156,6 +208,7 @@ let in_child ~work task ~write_frame ~scratch_dir ~replies ~mask =
                 Out_channel.output_string channel (write_frame frame);
                 Out_channel.flush channel)
           ; scratch_dir
+          ; lifeline
           };
         0)
     with
@@ -175,14 +228,12 @@ let run
   (module M : Binable.S with type t = message)
   tasks
   ~work
+  ?(deadline = fun _ -> None)
   ~on_message
   ~on_exit
+  ()
   =
-  if jobs < 1 || jobs > max_jobs
-  then
-    raise_s
-      [%message
-        "Worker_pool.run: jobs out of range" (jobs : int) (max_jobs : int)];
+  if jobs < 1 then raise_s [%message "Worker_pool.run: jobs < 1" (jobs : int)];
   let module F = struct
     type t = M.t Frame.t [@@deriving bin_io]
   end
@@ -190,73 +241,103 @@ let run
   let write_frame frame = with_header (Binable.to_string (module F) frame) in
   let pending = ref tasks in
   let running = ref [] in
-  let mask = Signal_unix.sigprocmask `Block interrupting in
-  (* The handlers only note the signal, and wake the [select] waiting on [wake]:
-     raising from a handler would end the process. *)
+  let self = Core_unix.getpid () in
+  (* The handlers only note the signal, and wake the wait on [wake]: raising
+     from a handler would end the process. *)
   let interrupted = Atomic.make None in
+  let suspended = Atomic.make false in
   let wake, wake_w = Core_unix.pipe ~close_on_exec:true () in
   Core_unix.set_nonblock wake;
   Core_unix.set_nonblock wake_w;
-  let handlers =
-    List.map interrupting ~f:(fun signal ->
-      ( signal
-      , Signal.Expert.signal
-          signal
-          (Handle
-             (fun signal ->
-               Atomic.set interrupted (Some signal);
-               try
-                 ignore (Core_unix.single_write_substring wake_w ~buf:"!" : int)
-               with
-               | Core_unix.Unix_error _ -> ())) ))
+  let wake_up () =
+    try ignore (Core_unix.single_write_substring wake_w ~buf:"!" : int) with
+    | Core_unix.Unix_error _ -> ()
   in
-  let check_interrupted () =
-    Option.iter (Atomic.get interrupted) ~f:(fun signal ->
-      raise (Interrupted signal))
+  (* Signals ignored, eg. by [nohup], stay ignored. *)
+  let install signal handler =
+    match Signal.Expert.signal signal (Handle handler) with
+    | Ignore ->
+      Signal.Expert.set signal Ignore;
+      None
+    | previous -> Some (signal, previous)
   in
+  let previous =
+    List.filter_map interrupting ~f:(fun signal ->
+      install signal (fun signal ->
+        Atomic.set interrupted (Some signal);
+        wake_up ()))
+  in
+  let handle_tstp _ =
+    Atomic.set suspended true;
+    wake_up ()
+  in
+  let previous_tstp = install Signal.tstp handle_tstp in
+  let blocked = List.map previous ~f:fst in
+  let mask = Signal_unix.sigprocmask `Block blocked in
   (* Signals are blocked but while waiting, so that they interrupt only that. *)
   let interruptible f =
     Exn.protect
       ~f:(fun () ->
-        ignore (Signal_unix.sigprocmask `Unblock interrupting : Signal.t list);
+        ignore (Signal_unix.sigprocmask `Unblock blocked : Signal.t list);
         f ())
       ~finally:(fun () ->
-        ignore (Signal_unix.sigprocmask `Block interrupting : Signal.t list))
+        ignore (Signal_unix.sigprocmask `Block blocked : Signal.t list))
+  in
+  let suspend () =
+    Atomic.set suspended false;
+    List.iter !running ~f:(fun child -> Child.signal_groups child Signal.stop);
+    Signal.Expert.set Signal.tstp Default;
+    (* Stops this process, until it is continued. *)
+    Signal_unix.send_i Signal.tstp (`Pid self);
+    Signal.Expert.set Signal.tstp (Handle handle_tstp);
+    List.iter !running ~f:(fun child -> Child.signal_groups child Signal.cont)
+  in
+  let check_signals () =
+    Option.iter (Atomic.get interrupted) ~f:(fun signal ->
+      raise (Interrupted signal));
+    if Atomic.get suspended then suspend ()
   in
   let start task =
     Out_channel.flush stdout;
     Out_channel.flush stderr;
     let scratch_dir = Filename_unix.temp_dir "stag_worker" "" in
     let replies, replies_w = Core_unix.pipe ~close_on_exec:true () in
-    if Core_unix.File_descr.to_int replies >= fd_setsize
-    then (
-      Core_unix.close replies;
-      Core_unix.close replies_w;
-      remove_tree scratch_dir;
-      raise_s
-        [%message
-          "Worker_pool: too many open files to wait on another worker"
-            ~fd:(Core_unix.File_descr.to_int replies : int)]);
+    let lifeline_r, lifeline_w = Core_unix.pipe ~close_on_exec:true () in
     match Core_unix.fork () with
     | `In_the_child ->
-      Core_unix.close replies;
-      Core_unix.close wake;
-      Core_unix.close wake_w;
-      List.iter !running ~f:(fun (child : _ Child.t) ->
-        Core_unix.close child.replies);
+      List.iter
+        ([ replies; lifeline_w; wake; wake_w ]
+         @ List.concat_map !running ~f:(fun (child : _ Child.t) ->
+           [ child.replies; child.lifeline ]))
+        ~f:Core_unix.close;
       never_returns
-        (in_child ~work task ~write_frame ~scratch_dir ~replies:replies_w ~mask)
+        (in_child
+           ~work
+           task
+           ~write_frame
+           ~scratch_dir
+           ~replies:replies_w
+           ~lifeline:lifeline_r
+           ~parent:self
+           ~previous:
+             (Option.to_list previous_tstp
+              @ List.map previous ~f:(fun (signal, behavior) ->
+                signal, behavior))
+           ~mask)
     | `In_the_parent pid ->
       Core_unix.close replies_w;
+      Core_unix.close lifeline_r;
       (try Core_unix.setpgid ~of_:pid ~to_:pid with
        | Core_unix.Unix_error _ -> ());
       running
       := { Child.task
          ; pid
          ; replies
+         ; lifeline = lifeline_w
          ; reader = Reader.create ()
          ; scratch_dir
          ; groups = Pid.Hash_set.create ()
+         ; timed_out = false
          }
          :: !running
   in
@@ -267,33 +348,49 @@ let run
       | Release pid -> Hash_set.remove child.groups (Pid.of_int pid)
       | Message message -> on_message message)
   in
-  let reap (child : _ Child.t) =
+  (* Waits for it, once it closed its replies, killing what it left behind, eg.
+     if it crashed, while its pid still names its group. *)
+  let collect (child : _ Child.t) =
     running
     := List.filter !running ~f:(fun (other : _ Child.t) ->
          not (Pid.equal other.pid child.pid));
     Core_unix.close child.replies;
-    let status = Core_unix.waitpid child.pid in
-    (* Its processes left behind, eg. if it crashed. *)
+    Core_unix.close child.lifeline;
     Child.kill_groups child;
+    let status = Core_unix.waitpid child.pid in
     let output =
       try In_channel.read_all (Child.output_path child) with
       | Sys_error _ -> ""
     in
-    remove_tree child.scratch_dir;
-    status, output
+    let ending : Ending.t =
+      if child.timed_out then Timed_out else Exited status
+    in
+    ending, output
   in
   let read (child : _ Child.t) =
     match Reader.read child.reader child.replies with
-    | `Read -> take child ~on_message:(on_message child.task)
+    | `Read ->
+      take child ~on_message:(fun message ->
+        on_message child.task message ~scratch_dir:child.scratch_dir)
     | `Eof ->
-      let status, output = reap child in
-      pending := on_exit child.task ~status ~output @ !pending
+      let ending, output = collect child in
+      let next =
+        Exn.protect
+          ~f:(fun () ->
+            on_exit child.task ending ~output ~scratch_dir:child.scratch_dir)
+          ~finally:(fun () -> remove_tree child.scratch_dir)
+      in
+      pending := next @ !pending
   in
-  let select fds ~timeout =
-    (Core_unix.select ~restart:true ~read:fds ~write:[] ~except:[] ~timeout ())
-      .read
+  let rec drain_wake () =
+    match Core_unix.read wake ~buf:(Bytes.create 64) with
+    | 0 -> ()
+    | _ -> drain_wake ()
+    | exception Core_unix.Unix_error ((EAGAIN | EWOULDBLOCK | EINTR), _, _) ->
+      ()
   in
   let rec loop () =
+    check_signals ();
     match !pending with
     | task :: rest when List.length !running < jobs ->
       pending := rest;
@@ -301,15 +398,31 @@ let run
       loop ()
     | _ when List.is_empty !running -> ()
     | _ ->
+      let now = Time_ns.now () in
+      let timeout =
+        List.filter_map !running ~f:(fun (child : _ Child.t) ->
+          if child.timed_out
+          then None
+          else (
+            match deadline child.task with
+            | Some deadline when Time_ns.( <= ) deadline now ->
+              child.timed_out <- true;
+              Child.kill_groups child;
+              None
+            | Some deadline -> Some (Time_ns.diff deadline now)
+            | None -> None))
+        |> List.min_elt ~compare:Time_ns.Span.compare
+      in
       let ready =
         interruptible (fun () ->
-          select
+          Poll.readable
             (wake
              :: List.map !running ~f:(fun (child : _ Child.t) -> child.replies)
             )
-            ~timeout:`Never)
+            ~timeout)
       in
-      check_interrupted ();
+      drain_wake ();
+      check_signals ();
       List.iter ready ~f:(fun fd ->
         match
           List.find !running ~f:(fun (child : _ Child.t) ->
@@ -331,9 +444,9 @@ let run
       if (not (List.is_empty open_)) && Time_ns.Span.is_positive timeout
       then (
         let ready =
-          select
+          Poll.readable
             (List.map open_ ~f:(fun (child : _ Child.t) -> child.replies))
-            ~timeout:(`After timeout)
+            ~timeout:(Some timeout)
         in
         drain
           (List.filter open_ ~f:(fun (child : _ Child.t) ->
@@ -349,10 +462,12 @@ let run
              | exception Core_unix.Unix_error _ -> false)))
     in
     drain !running;
-    List.iter !running ~f:(fun child -> ignore (reap child : _ * string))
+    List.iter !running ~f:(fun (child : _ Child.t) ->
+      ignore (collect child : Ending.t * string);
+      remove_tree child.scratch_dir)
   in
   let restore () =
-    List.iter handlers ~f:(fun (signal, behavior) ->
+    List.iter (Option.to_list previous_tstp @ previous) ~f:(fun (signal, behavior) ->
       Signal.Expert.set signal behavior);
     Core_unix.close wake;
     Core_unix.close wake_w
@@ -366,8 +481,7 @@ let run
     abort ();
     restore ();
     (match exn with
-     | Interrupted signal ->
-       Signal_unix.send_i signal (`Pid (Core_unix.getpid ()))
+     | Interrupted signal -> Signal_unix.send_i signal (`Pid self)
      | _ -> ());
     (* Delivers the signal sent, if any, as this process would have without the
        pool. *)

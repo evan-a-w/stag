@@ -6,11 +6,15 @@ open! Import
 type t
 
 (** Who to tell of a runner's process group, eg. [Worker_pool.Worker]: told
-    before the runner runs anything, and once it is waited for. *)
+    before the runner runs anything, and once it is waited for. If [lifeline]
+    is readable while waiting for the runner, the owner's own supervisor is
+    gone, and [abandon] is called, which must kill the group. *)
 module Group_owner : sig
   type t =
     { adopt : Pid.t -> unit
     ; release : Pid.t -> unit
+    ; lifeline : Core_unix.File_descr.t
+    ; abandon : unit -> never_returns
     }
 end
 
@@ -52,11 +56,14 @@ val stop : t -> grace:Time_ns.Span.t -> Core_unix.Exit_or_signal.t
 (** Runs [f], then kills it and waits for it, however [f] returns. *)
 val protect : t -> f:(unit -> 'a) -> 'a
 
-(** Why it stopped, from how it exited and what it wrote to stderr since. *)
-val stopped
+(** The status of a process, as reported. *)
+val status_of : Core_unix.Exit_or_signal.t -> Runtime_error.Report.Status.t
+
+(** That it ended, with [status], having written [stderr]. *)
+val crashed
   :  status:Core_unix.Exit_or_signal.t
   -> stderr:string
   -> Runtime_error.Report.Kind.t
 
-(** [Runtime_error.Report.Kind.message (stopped ~status ~stderr)]. *)
+(** [Runtime_error.Report.Kind.message (crashed ~status ~stderr)]. *)
 val stop_message : status:Core_unix.Exit_or_signal.t -> stderr:string -> string

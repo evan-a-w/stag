@@ -7,6 +7,8 @@ module Group_owner = struct
   type t =
     { adopt : Pid.t -> unit
     ; release : Pid.t -> unit
+    ; lifeline : Core_unix.File_descr.t
+    ; abandon : unit -> never_returns
     }
 end
 
@@ -121,36 +123,35 @@ let take_line t =
   String.prefix contents i
 ;;
 
+(* Waits on its replies, and on the lifeline of its group's owner: once the
+   owner's own supervisor is gone, so is it, and the runner with it. *)
 let rec read_line t ~deadline =
   match take_line t with
   | Some line -> `Line line
   | None when t.eof -> `Eof
   | None ->
-    let timeout =
-      match deadline with
-      | None -> `Never
-      | Some deadline ->
-        `After
-          (Time_ns.Span.max
-             Time_ns.Span.zero
-             (Time_ns.diff deadline (Time_ns.now ())))
-    in
-    let ready =
-      Core_unix.select
-        ~restart:true
-        ~read:[ t.replies ]
-        ~write:[]
-        ~except:[]
-        ~timeout
-        ()
-    in
-    if List.is_empty ready.read
+    let now = Time_ns.now () in
+    if Option.exists deadline ~f:(fun deadline -> Time_ns.( >= ) now deadline)
     then `Timeout
     else (
-      let n = Core_unix.read t.replies ~buf:t.chunk in
-      if n = 0
-      then t.eof <- true
-      else Buffer.add_subbytes t.buffer t.chunk ~pos:0 ~len:n;
+      let lifeline =
+        Option.map t.group_owner ~f:(fun (owner : Group_owner.t) ->
+          owner.lifeline)
+      in
+      let ready =
+        Poll.readable
+          (t.replies :: Option.to_list lifeline)
+          ~timeout:(Option.map deadline ~f:(fun deadline -> Time_ns.diff deadline now))
+      in
+      let is_ready fd = List.mem ready fd ~equal:Core_unix.File_descr.equal in
+      Option.iter t.group_owner ~f:(fun owner ->
+        if is_ready owner.lifeline then never_returns (owner.abandon ()));
+      if is_ready t.replies
+      then (
+        let n = Core_unix.read t.replies ~buf:t.chunk in
+        if n = 0
+        then t.eof <- true
+        else Buffer.add_subbytes t.buffer t.chunk ~pos:0 ~len:n);
       read_line t ~deadline)
 ;;
 
@@ -214,17 +215,17 @@ let protect t ~f =
     ignore (wait t : Core_unix.Exit_or_signal.t))
 ;;
 
-let stopped ~(status : Core_unix.Exit_or_signal.t) ~stderr
-  : Runtime_error.Report.Kind.t
-  =
-  match String.strip stderr, status with
-  | "", Ok () -> Exited 0
-  | "", Error (`Exit_non_zero code) -> Exited code
-  | "", Error (`Signal signal) ->
-    Crashed (sprintf "Crashed: killed by %s" (Signal.to_string signal))
-  | stderr, _ -> Crashed stderr
+let status_of : Core_unix.Exit_or_signal.t -> Runtime_error.Report.Status.t =
+  function
+  | Ok () -> Exit_code 0
+  | Error (`Exit_non_zero code) -> Exit_code code
+  | Error (`Signal signal) -> Signal signal
+;;
+
+let crashed ~status ~stderr : Runtime_error.Report.Kind.t =
+  Crashed { status = status_of status; stderr }
 ;;
 
 let stop_message ~status ~stderr =
-  Runtime_error.Report.Kind.message (stopped ~status ~stderr)
+  Runtime_error.Report.Kind.message (crashed ~status ~stderr)
 ;;

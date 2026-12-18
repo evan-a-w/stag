@@ -571,6 +571,8 @@ STAG_NORETURN void stag_match_failure(const char *loc);
 STAG_NORETURN void stag_reached_error(const char *loc);
 STAG_NORETURN void stag_runtime_error(const char *loc, const char *msg);
 STAG_NORETURN void stag_exit(int64_t code);
+/* Whether [stag_exit] is exiting the process. */
+int64_t stag_exit_requested(void);
 
 /* Runtime Quotes, Splicing & Code Erasure (default global-instance) */
 void *stag_quote_build(const void *tmpl_bytes, uint64_t tmpl_len,

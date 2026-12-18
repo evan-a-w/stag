@@ -77,10 +77,6 @@ static void flush_all(void) {
   fflush(stderr);
 }
 
-/* Called first, so that output up to a crash, which kills the runner, is
-   flushed by then, unless the crash interrupts a line. */
-void stag_test_init(void) { setvbuf(stdout, NULL, _IOLBF, BUFSIZ); }
-
 static void marker_prefix(const char *text) {
   flush_all();
   fprintf(host(), "%" PRId64 " %" PRId64 " %s", offset(STDOUT_FILENO),
@@ -91,6 +87,18 @@ void stag_test_marker(const char *text) {
   marker_prefix(text);
   fputc('\n', host());
   fflush(host());
+}
+
+/* The program's own exit, as opposed to a crash or a fatal error. */
+static void exit_marker(void) {
+  if (stag_exit_requested()) stag_test_marker("exit");
+}
+
+/* Called first, so that output up to a crash, which kills the runner, is
+   flushed by then, unless the crash interrupts a line. */
+void stag_test_init(void) {
+  setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+  atexit(exit_marker);
 }
 
 void stag_test_marker_exn(const char *text, void *exn) {

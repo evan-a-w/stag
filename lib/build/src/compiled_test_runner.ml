@@ -9,6 +9,7 @@ module Marker = struct
       | End of int
       | Exn of int * string
       | Unknown
+      | Exit (** The program's own [exit]: it is exiting. *)
       | Done
   end
 
@@ -36,6 +37,7 @@ module Marker = struct
            | "ready" -> Some Ready
            | "done" -> Some Done
            | "unknown" -> Some Unknown
+           | "exit" -> Some Exit
            | "start" -> Option.map (index ()) ~f:(fun i -> Kind.Start i)
            | "expect" -> Option.map (index ()) ~f:(fun i -> Kind.Expect i)
            | "end" -> Option.map (index ()) ~f:(fun i -> Kind.End i)
@@ -48,55 +50,6 @@ module Marker = struct
          (match Int.of_string_opt stdout, Int.of_string_opt stderr, kind with
           | Some stdout, Some stderr, Some kind -> Ok { stdout; stderr; kind }
           | _ -> fail ()))
-  ;;
-end
-
-(* A file the runner writes, read back by byte offsets. Not through a channel,
-   whose buffer could be stale once a rerun truncates the file. *)
-module Output_file = struct
-  type t =
-    { path : string
-    ; mutable fd : Core_unix.File_descr.t option
-    }
-
-  let create path = { path; fd = None }
-
-  let fd t =
-    match t.fd with
-    | Some fd -> fd
-    | None ->
-      let fd = Core_unix.openfile t.path ~mode:[ O_RDONLY; O_CLOEXEC ] in
-      t.fd <- Some fd;
-      fd
-  ;;
-
-  (* The bytes in [pos, stop), or to its end without [stop]. *)
-  let slice t ~pos ~stop =
-    let fd = fd t in
-    let length = Int64.to_int_exn (Core_unix.fstat fd).st_size in
-    let stop = Option.value_map stop ~default:length ~f:(Int.min length) in
-    if stop <= pos
-    then ""
-    else (
-      let buf = Bytes.create (stop - pos) in
-      ignore (Core_unix.lseek fd (Int64.of_int pos) ~mode:SEEK_SET : int64);
-      let rec fill off =
-        if off < Bytes.length buf
-        then (
-          let n =
-            Core_unix.read fd ~buf ~pos:off ~len:(Bytes.length buf - off)
-          in
-          if n > 0 then fill (off + n) else off)
-        else off
-      in
-      Bytes.To_string.sub buf ~pos:0 ~len:(fill 0))
-  ;;
-
-  let close t =
-    Option.iter t.fd ~f:Core_unix.close;
-    t.fd <- None;
-    try Core_unix.unlink t.path with
-    | Core_unix.Unix_error _ -> ()
   ;;
 end
 
@@ -162,8 +115,8 @@ let run
         ~use_path:program.use_path
         ~args:program.args
         ~env:[]
-        ~stdout:stdout_file.path
-        ~stderr:stderr_file.path
+        ~stdout:(Output_file.path stdout_file)
+        ~stderr:(Output_file.path stderr_file)
         ()
     in
     let malformed line = Or_error.error_s [%message "unexpected marker" line] in
@@ -172,7 +125,13 @@ let run
       then toplevel_output (Output_file.slice stdout_file ~pos:0 ~stop:None);
       Ok (Outcome.Toplevel_failed message)
     in
-    let rec until_ready ~deadline =
+    (* How it stopped, given whether it said it exits. *)
+    let stopped_kind ~exiting ~status ~stderr : Runtime_error.Report.Kind.t =
+      match exiting, Runner_process.status_of status with
+      | true, Exit_code code -> Exited code
+      | _ -> Runner_process.crashed ~status ~stderr
+    in
+    let rec until_ready ~deadline ~exiting =
       match Runner_process.read_line process ~deadline with
       | `Timeout ->
         Runner_process.kill process;
@@ -183,9 +142,11 @@ let run
       | `Eof ->
         let status = Runner_process.wait process in
         toplevel_failed
-          (Runner_process.stop_message
-             ~status
-             ~stderr:(Output_file.slice stderr_file ~pos:0 ~stop:None))
+          (Runtime_error.Report.Kind.message
+             (stopped_kind
+                ~exiting
+                ~status
+                ~stderr:(Output_file.slice stderr_file ~pos:0 ~stop:None)))
       | `Line line ->
         let%bind.Or_error { stdout; stderr = _; kind } = Marker.parse line in
         (match kind with
@@ -195,6 +156,7 @@ let run
              toplevel_output
                (Output_file.slice stdout_file ~pos:0 ~stop:(Some stdout));
            run_tests from
+         | Exit -> until_ready ~deadline ~exiting:true
          | Start _ | Expect _ | End _ | Exn _ | Unknown | Done -> malformed line)
     and run_tests position =
       if position >= Array.length tests
@@ -202,15 +164,16 @@ let run
       else (
         let index, test = tests.(position) in
         if not (Runner_process.write process (sprintf "test %d\n" index))
-        then stopped position ~index ~test ~running:None
+        then stopped position ~test ~running:None ~exiting:false
         else
           run_test
             position
             ~index
             ~test
             ~running:None
+            ~exiting:false
             ~deadline:(new_deadline ()))
-    and run_test position ~index ~test ~running ~deadline =
+    and run_test position ~index ~test ~running ~exiting ~deadline =
       let finish (r : Running.t) result =
         results.(position)
         <- Some (Expect_test_runner.Recorder.finish r.recorder r.test result)
@@ -239,7 +202,7 @@ let run
         if Option.is_some running then output_to r None;
         finish r (Error (error (Exceeded (Time (Option.value_exn time_limit)))));
         Ok (Outcome.Stopped_at position)
-      | `Eof -> stopped position ~index ~test ~running
+      | `Eof -> stopped position ~test ~running ~exiting
       | `Line line ->
         let%bind.Or_error { stdout; stderr; kind } = Marker.parse line in
         (match kind, running with
@@ -255,6 +218,7 @@ let run
                   ; stdout
                   ; stderr
                   })
+             ~exiting
              ~deadline
          | Expect point, Some r ->
            if point < 0 || point >= Array.length program.expect_points
@@ -265,7 +229,9 @@ let run
              Expect_test_runner.Recorder.expect
                r.recorder
                program.expect_points.(point);
-             run_test position ~index ~test ~running ~deadline)
+             run_test position ~index ~test ~running ~exiting ~deadline)
+         | Exit, Some _ ->
+           run_test position ~index ~test ~running ~exiting:true ~deadline
          | End i, Some r when i = index ->
            output_to r (Some stdout);
            finish r (Ok ());
@@ -274,16 +240,16 @@ let run
            output_to r (Some stdout);
            finish r (Error (error (Uncaught exn)));
            run_tests (position + 1)
-         | (Ready | Start _ | Expect _ | End _ | Exn _ | Unknown | Done), _ ->
-           malformed line)
-    and stopped position ~index ~test ~running =
+         | (Ready | Start _ | Expect _ | End _ | Exn _ | Unknown | Exit | Done), _
+           -> malformed line)
+    and stopped position ~test ~running ~exiting =
       let status = Runner_process.wait process in
       let r =
         Option.value_or_thunk running ~default:(fun () ->
           { Running.test
           ; recorder = Expect_test_runner.Recorder.create ()
-          ; stdout = Int64.to_int_exn (Core_unix.stat stdout_file.path).st_size
-          ; stderr = Int64.to_int_exn (Core_unix.stat stderr_file.path).st_size
+          ; stdout = Output_file.size stdout_file
+          ; stderr = Output_file.size stderr_file
           })
       in
       Expect_test_runner.Recorder.output
@@ -297,7 +263,7 @@ let run
               r.test
               (Error
                  { loc = test.name.loc
-                 ; kind = Runner_process.stopped ~status ~stderr
+                 ; kind = stopped_kind ~exiting ~status ~stderr
                  }));
       Ok (Outcome.Stopped_at position)
     and finish_runner () =
@@ -316,7 +282,7 @@ let run
                : string)]
     in
     Runner_process.protect process ~f:(fun () ->
-      until_ready ~deadline:(new_deadline ()))
+      until_ready ~deadline:(new_deadline ()) ~exiting:false)
   in
   let rec run_all from ~first =
     if from >= Array.length tests && not first

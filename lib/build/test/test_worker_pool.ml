@@ -6,7 +6,8 @@ module Worker_pool = Stag_build.Worker_pool
 let run
   ?(jobs = 3)
   ?(show = Fn.id)
-  ?(on_exit = fun _ ~status:_ ~output:_ -> [])
+  ?(on_exit = fun _ _ ~output:_ -> [])
+  ?deadline
   tasks
   ~work
   =
@@ -17,14 +18,13 @@ let run
     (module String)
     tasks
     ~work
-    ~on_message:(fun task message ->
+    ?deadline
+    ~on_message:(fun task message ~scratch_dir:_ ->
       add task [%sexp Message (show message : string)])
-    ~on_exit:(fun task ~status ~output ->
-      add
-        task
-        [%sexp
-          Exit (status : Core_unix.Exit_or_signal.t), Output (output : string)];
-      on_exit task ~status ~output);
+    ~on_exit:(fun task ending ~output ~scratch_dir:_ ->
+      add task [%sexp (ending : Worker_pool.Ending.t), Output (output : string)];
+      on_exit task ending ~output)
+    ();
   List.iter
     (Hashtbl.keys log |> List.sort ~compare:String.compare)
     ~f:(fun task ->
@@ -45,19 +45,19 @@ let%expect_test "messages arrive in order, per task" =
     {|
     (task0
      ((Message task0.a) (Message task0.b) (Message task0.c)
-      ((Exit (Ok ())) (Output "kept as output\n"))))
+      ((Exited (Ok ())) (Output "kept as output\n"))))
     (task1
      ((Message task1.a) (Message task1.b) (Message task1.c)
-      ((Exit (Ok ())) (Output "kept as output\n"))))
+      ((Exited (Ok ())) (Output "kept as output\n"))))
     (task2
      ((Message task2.a) (Message task2.b) (Message task2.c)
-      ((Exit (Ok ())) (Output "kept as output\n"))))
+      ((Exited (Ok ())) (Output "kept as output\n"))))
     (task3
      ((Message task3.a) (Message task3.b) (Message task3.c)
-      ((Exit (Ok ())) (Output "kept as output\n"))))
+      ((Exited (Ok ())) (Output "kept as output\n"))))
     (task4
      ((Message task4.a) (Message task4.b) (Message task4.c)
-      ((Exit (Ok ())) (Output "kept as output\n"))))
+      ((Exited (Ok ())) (Output "kept as output\n"))))
     |}]
 ;;
 
@@ -77,7 +77,7 @@ let%expect_test "messages bigger than a pipe's buffer" =
     {|
     (big
      ((Message "1000000 bytes, all x: true") (Message "0 bytes, all x: true")
-      ((Exit (Ok ())) (Output ""))))
+      ((Exited (Ok ())) (Output ""))))
     |}]
 ;;
 
@@ -96,19 +96,19 @@ let%expect_test "a crashed or raising child, and resuming after it" =
         send "before raising";
         failwith "raised"
       | _ -> send "resumed")
-    ~on_exit:(fun task ~status ~output:_ ->
-      match task, status with
-      | "crashes", Error _ -> [ "resumes after crashing" ]
+    ~on_exit:(fun task ending ~output:_ ->
+      match task, ending with
+      | "crashes", Exited (Error _) -> [ "resumes after crashing" ]
       | _ -> []);
   [%expect
     {|
     (crashes
      ((Message "before crashing")
-      ((Exit (Error (Signal sigkill))) (Output "dying\n"))))
+      ((Exited (Error (Signal sigkill))) (Output "dying\n"))))
     (raises
      ((Message "before raising")
-      ((Exit (Error (Exit_non_zero 2))) (Output "Failure(\"raised\")\n"))))
-    ("resumes after crashing" ((Message resumed) ((Exit (Ok ())) (Output ""))))
+      ((Exited (Error (Exit_non_zero 2))) (Output "Failure(\"raised\")\n"))))
+    ("resumes after crashing" ((Message resumed) ((Exited (Ok ())) (Output ""))))
     |}]
 ;;
 
@@ -136,8 +136,8 @@ let%expect_test "tasks run at once" =
   Core_unix.rmdir dir;
   [%expect
     {|
-    (x ((Message "saw the other") ((Exit (Ok ())) (Output ""))))
-    (y ((Message "saw the other") ((Exit (Ok ())) (Output ""))))
+    (x ((Message "saw the other") ((Exited (Ok ())) (Output ""))))
+    (y ((Message "saw the other") ((Exited (Ok ())) (Output ""))))
     |}]
 ;;
 
@@ -171,6 +171,8 @@ let spawn_and_block worker =
       ~group_owner:
         { adopt = Worker_pool.Worker.adopt_group worker
         ; release = Worker_pool.Worker.release_group worker
+        ; lifeline = Worker_pool.Worker.lifeline worker
+        ; abandon = (fun () -> Worker_pool.Worker.abandon worker)
         }
       ~prog:"sh"
       ~use_path:true
@@ -228,10 +230,11 @@ let%expect_test "a worker, what it started and its runners are killed if \
         (module String)
         [ "blocks" ]
         ~work:(fun _ worker -> spawn_and_block worker)
-        ~on_message:(fun _ message ->
+        ~on_message:(fun _ message ~scratch_dir:_ ->
           Queue.enqueue messages message;
           if Queue.length messages = 2 then failwith "on_message raised")
-        ~on_exit:(fun _ ~status:_ ~output:_ -> []))
+        ~on_exit:(fun _ _ ~output:_ ~scratch_dir:_ -> [])
+        ())
   in
   print_s [%sexp (result : (unit, exn) Result.t)];
   Spawned.print (Spawned.of_messages (Queue.to_list messages));
@@ -250,67 +253,183 @@ let%expect_test "a SIGKILLed worker's runners are killed" =
     (module String)
     [ "blocks" ]
     ~work:(fun _ worker -> spawn_and_block worker)
-    ~on_message:(fun _ message ->
+    ~on_message:(fun _ message ~scratch_dir:_ ->
       Queue.enqueue messages message;
       if Queue.length messages = 2
       then
         Signal_unix.send_i
           Signal.kill
           (`Pid (Pid.of_string (Queue.peek_exn messages))))
-    ~on_exit:(fun _ ~status ~output:_ ->
-      Queue.enqueue exits status;
-      []);
-  print_s [%sexp (Queue.to_list exits : Core_unix.Exit_or_signal.t list)];
+    ~on_exit:(fun _ ending ~output:_ ~scratch_dir:_ ->
+      Queue.enqueue exits ending;
+      [])
+    ();
+  print_s [%sexp (Queue.to_list exits : Worker_pool.Ending.t list)];
   Spawned.print (Spawned.of_messages (Queue.to_list messages));
   [%expect
     {|
-    ((Error (Signal sigkill)))
+    ((Exited (Error (Signal sigkill))))
     ((worker_gone true) (others_gone (3 true)) (scratch_dir_gone true))
     |}]
+;;
+
+(* Runs a pool of one worker blocked in [spawn_and_block], in a process of its
+   own, which [f] is given once the worker reported its pids, and prints how the
+   pool exited, then whether what it started is gone. *)
+let with_blocked_pool ?(before = ignore) f =
+  let replies, replies_w = Core_unix.pipe () in
+  match Core_unix.fork () with
+  | `In_the_child ->
+    Core_unix.close replies;
+    before ();
+    let channel = Core_unix.out_channel_of_descr replies_w in
+    Worker_pool.run
+      ~jobs:1
+      (module String)
+      [ "blocks" ]
+      ~work:(fun _ worker -> spawn_and_block worker)
+      ~on_message:(fun _ message ~scratch_dir:_ ->
+        Out_channel.output_string channel (message ^ "\n");
+        Out_channel.flush channel)
+      ~on_exit:(fun _ _ ~output:_ ~scratch_dir:_ -> [])
+      ();
+    Core_unix.exit_immediately 0
+  | `In_the_parent pool ->
+    Core_unix.close replies_w;
+    let channel = Core_unix.in_channel_of_descr replies in
+    let first = In_channel.input_line_exn channel in
+    let messages = [ first; In_channel.input_line_exn channel ] in
+    In_channel.close channel;
+    let spawned = Spawned.of_messages messages in
+    f ~pool ~spawned;
+    let status = Core_unix.waitpid pool in
+    print_s [%sexp "pool exited", (status : Core_unix.Exit_or_signal.t)];
+    Spawned.print spawned
 ;;
 
 (* Eg. Ctrl-C, a timeout killing it, a test harness's SIGTERM. *)
 let%expect_test "a pool whose process is interrupted kills its workers and \
                  their runners, then dies of the signal"
   =
-  List.iter [ Signal.term; Signal.int; Signal.hup ] ~f:(fun signal ->
-    let replies, replies_w = Core_unix.pipe () in
-    match Core_unix.fork () with
-    | `In_the_child ->
-      Core_unix.close replies;
-      let channel = Core_unix.out_channel_of_descr replies_w in
-      Worker_pool.run
-        ~jobs:1
-        (module String)
-        [ "blocks" ]
-        ~work:(fun _ worker -> spawn_and_block worker)
-        ~on_message:(fun _ message ->
-          Out_channel.output_string channel (message ^ "\n");
-          Out_channel.flush channel)
-        ~on_exit:(fun _ ~status:_ ~output:_ -> []);
-      Core_unix.exit_immediately 0
-    | `In_the_parent pool ->
-      Core_unix.close replies_w;
-      let channel = Core_unix.in_channel_of_descr replies in
-      let first = In_channel.input_line_exn channel in
-      let messages = [ first; In_channel.input_line_exn channel ] in
-      In_channel.close channel;
-      Signal_unix.send_i signal (`Pid pool);
-      let status = Core_unix.waitpid pool in
-      print_s
-        [%sexp
-          (signal : Signal.t)
-          , "pool exited"
-          , (status : Core_unix.Exit_or_signal.t)];
-      Spawned.print (Spawned.of_messages messages));
+  List.iter [ Signal.term; Signal.int; Signal.hup; Signal.quit ] ~f:(fun signal ->
+    print_s [%sexp (signal : Signal.t)];
+    with_blocked_pool (fun ~pool ~spawned:_ -> Signal_unix.send_i signal (`Pid pool)));
   [%expect
     {|
-    (sigterm "pool exited" (Error (Signal sigterm)))
+    sigterm
+    ("pool exited" (Error (Signal sigterm)))
     ((worker_gone true) (others_gone (3 true)) (scratch_dir_gone true))
-    (sigint "pool exited" (Error (Signal sigint)))
+    sigint
+    ("pool exited" (Error (Signal sigint)))
     ((worker_gone true) (others_gone (3 true)) (scratch_dir_gone true))
-    (sighup "pool exited" (Error (Signal sighup)))
+    sighup
+    ("pool exited" (Error (Signal sighup)))
     ((worker_gone true) (others_gone (3 true)) (scratch_dir_gone true))
+    sigquit
+    ("pool exited" (Error (Signal sigquit)))
+    ((worker_gone true) (others_gone (3 true)) (scratch_dir_gone true))
+    |}]
+;;
+
+(* Eg. the OOM killer, or a [kill -9] of a stuck run. *)
+let%expect_test "the workers of a pool killed outright kill their runners and \
+                 exit"
+  =
+  with_blocked_pool (fun ~pool ~spawned:_ -> Signal_unix.send_i Signal.kill (`Pid pool));
+  [%expect
+    {|
+    ("pool exited" (Error (Signal sigkill)))
+    ((worker_gone true) (others_gone (3 true)) (scratch_dir_gone true))
+    |}]
+;;
+
+(* Eg. under [nohup], or [trap '' HUP]. *)
+let%expect_test "a signal ignored when the pool started stays ignored" =
+  with_blocked_pool
+    ~before:(fun () -> Signal.Expert.set Signal.hup Ignore)
+    (fun ~pool ~spawned ->
+      Signal_unix.send_i Signal.hup (`Pid pool);
+      ignore (Core_unix.nanosleep 0.2 : float);
+      print_s
+        [%sexp
+          { worker_alive = (Signal_unix.can_send_to spawned.worker : bool) }];
+      Signal_unix.send_i Signal.term (`Pid pool));
+  [%expect
+    {|
+    ((worker_alive true))
+    ("pool exited" (Error (Signal sigterm)))
+    ((worker_gone true) (others_gone (3 true)) (scratch_dir_gone true))
+    |}]
+;;
+
+(* The state of a process, as [ps] says: [T] if stopped. *)
+let process_state pid =
+  let process =
+    Core_unix.open_process_in (sprintf "ps -o stat= -p %s" (Pid.to_string pid))
+  in
+  let state = In_channel.input_all process |> String.strip in
+  ignore (Core_unix.close_process_in process : Core_unix.Exit_or_signal.t);
+  String.prefix state 1
+;;
+
+(* Ctrl-Z, then [fg]. *)
+let%expect_test "a pool stopped with SIGTSTP stops its workers and their \
+                 runners, and continues them when continued"
+  =
+  with_blocked_pool (fun ~pool ~spawned ->
+    let states () =
+      List.map (pool :: spawned.worker :: spawned.others) ~f:process_state
+    in
+    let rec until_stopped tries =
+      let states = states () in
+      if List.for_all states ~f:(String.equal "T") || tries = 0
+      then states
+      else (
+        ignore (Core_unix.nanosleep 0.05 : float);
+        until_stopped (tries - 1))
+    in
+    Signal_unix.send_i Signal.tstp (`Pid pool);
+    print_s [%sexp "stopped", (until_stopped 100 : string list)];
+    Signal_unix.send_i Signal.cont (`Pid pool);
+    ignore (Core_unix.nanosleep 0.2 : float);
+    print_s
+      [%sexp
+        "continued"
+        , (List.map (states ()) ~f:(fun state -> String.equal state "T")
+           : bool list)];
+    Signal_unix.send_i Signal.term (`Pid pool));
+  [%expect
+    {|
+    (stopped (T T T T T))
+    (continued (false false false false false))
+    ("pool exited" (Error (Signal sigterm)))
+    ((worker_gone true) (others_gone (3 true)) (scratch_dir_gone true))
+    |}]
+;;
+
+let%expect_test "a worker's stdin is empty" =
+  run [ "reads" ] ~work:(fun _ worker ->
+    Worker_pool.Worker.send
+      worker
+      (match In_channel.input_line In_channel.stdin with
+       | None -> "end of stdin"
+       | Some line -> "read " ^ line));
+  [%expect {| (reads ((Message "end of stdin") ((Exited (Ok ())) (Output "")))) |}]
+;;
+
+let%expect_test "a worker still running at its deadline is killed" =
+  let deadline = Time_ns.add (Time_ns.now ()) (Time_ns.Span.of_int_ms 100) in
+  run
+    [ "blocks"; "quick" ]
+    ~deadline:(function
+      | "blocks" -> Some deadline
+      | _ -> None)
+    ~work:(fun task worker ->
+      Worker_pool.Worker.send worker "started";
+      if String.equal task "blocks" then Core_unix.sleep 600);
+  [%expect {|
+    (blocks ((Message started) (Timed_out (Output ""))))
+    (quick ((Message started) ((Exited (Ok ())) (Output ""))))
     |}]
 ;;
 
@@ -331,6 +450,8 @@ let%expect_test "a runner whose owner dies before it says go never runs" =
                   Out_channel.flush channel;
                   Core_unix.sleep 600)
             ; release = ignore
+            ; lifeline = Core_unix.stdin
+            ; abandon = (fun () -> Core_unix.exit_immediately 1)
             }
           ~prog:"touch"
           ~use_path:true
@@ -360,22 +481,6 @@ let%expect_test "a runner whose owner dies before it says go never runs" =
   [%expect {| ((runner_gone true) (ran false)) |}]
 ;;
 
-let%expect_test "too many jobs" =
-  print_s
-    [%sexp
-      (Result.try_with (fun () ->
-         Worker_pool.run
-           ~jobs:(Worker_pool.max_jobs + 1)
-           (module String)
-           []
-           ~work:(fun _ _ -> ())
-           ~on_message:(fun _ _ -> ())
-           ~on_exit:(fun _ ~status:_ ~output:_ -> []))
-       : (unit, exn) Result.t)];
-  [%expect
-    {| (Error ("Worker_pool.run: jobs out of range" (jobs 257) (max_jobs 256))) |}]
-;;
-
 (* [Stack_overflow] is asynchronous: it unwinds to the closest
    [Sys.with_async_exns], which, without one in the worker, would be in the code
    of the pool's process that the worker is a copy of. *)
@@ -383,5 +488,5 @@ let%expect_test "a worker overflowing its stack exits" =
   let rec deep n = 1 + deep (n + 1) in
   run [ "deep" ] ~work:(fun _ _ -> ignore (deep 0 : int));
   [%expect
-    {| (deep (((Exit (Error (Exit_non_zero 2))) (Output "Stack overflow\n")))) |}]
+    {| (deep (((Exited (Error (Exit_non_zero 2))) (Output "Stack overflow\n")))) |}]
 ;;

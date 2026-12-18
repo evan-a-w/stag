@@ -755,6 +755,7 @@ function $exit(code) {
     );
     $process.exit(1);
   }
+  if ($runningTests) $testMarker("exit");
   $process.exit(Number(code));
 }
 
@@ -814,6 +815,10 @@ function $fdOffset(fd) {
   }
 }
 
+/* Whether this is a test runner, whose host is told of the program's own
+   exit. */
+let $runningTests = false;
+
 function $testMarker(text) {
   const host = Number($process.env.STAG_HOST_FD || "2");
   $writeFd(host, $fdOffset(1) + " " + $fdOffset(2) + " " + text + "\n");
@@ -859,6 +864,7 @@ function $nextTestIndex() {
 }
 
 function $runTests(main, tests) {
+  $runningTests = true;
   $runMain(main);
   $testMarker("ready");
   for (;;) {

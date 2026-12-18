@@ -71,6 +71,13 @@ let create ~loc message = { loc; kind = Message message }
 let raise_exn ~loc exn = { loc; kind = Raised exn }
 
 module Report = struct
+  module Status = struct
+    type t =
+      | Exit_code of int
+      | Signal of Signal.t
+    [@@deriving bin_io, compare, equal, sexp_of]
+  end
+
   module Kind = struct
     type t =
       | Message of string
@@ -79,11 +86,22 @@ module Report = struct
       | Exited of int
       | Abstract_type of Sexp.t
       | Exceeded of Limit.t
-      | Crashed of string
+      | Crashed of
+          { status : Status.t
+          ; stderr : string
+          }
     [@@deriving bin_io, compare, equal, sexp_of]
 
     let message = function
-      | Message message | Crashed message -> message
+      | Message message -> message
+      | Crashed { status; stderr } ->
+        (match String.strip stderr, status with
+         | "", Exit_code code -> sprintf "Exited with code %d" code
+         | "", Signal signal ->
+           sprintf "Crashed: killed by %s" (Signal.to_string signal)
+         | stderr, Exit_code code -> sprintf "%s (exited with code %d)" stderr code
+         | stderr, Signal signal ->
+           sprintf "%s (killed by %s)" stderr (Signal.to_string signal))
       | Uncaught exn -> "Uncaught exception " ^ exn
       | Reached_error -> "Reached code that did not check"
       | Exited code -> sprintf "Exited with code %d" code
