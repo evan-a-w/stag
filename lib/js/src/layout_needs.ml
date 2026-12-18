@@ -140,14 +140,36 @@ let at_reference t binder ~instance =
     |> Or_error.all
 ;;
 
-let rec function_params params (body : Typed.Expr.t) =
-  match body.desc with
-  | Fun { args; body; annots = _ } ->
-    function_params (params @ Nonempty_list.to_list args) body
-  | _ -> params, body
-;;
+module Binding = struct
+  type t =
+    | Elided
+    | Function of
+        { params : Typed.Ident.t Nonempty_list.t
+        ; body : Typed.Expr.t
+        }
+    | Value
 
-let elided (ident : Typed.Ident.t) ~generalized = generalized && ident.wildcard
+  let rec function_params params (body : Typed.Expr.t) =
+    match body.desc with
+    | Fun { args; body; annots = _ } ->
+      function_params (params @ Nonempty_list.to_list args) body
+    | _ -> params, body
+  ;;
+
+  let of_let (ident : Typed.Ident.t) ~generalized ~args ~body =
+    if generalized && ident.wildcard
+    then Elided
+    else (
+      match function_params args body with
+      | [], _ -> Value
+      | param :: params, body -> Function { params = param :: params; body })
+  ;;
+
+  let arity = function
+    | Elided | Value -> 0
+    | Function { params; body = _ } -> Nonempty_list.length params
+  ;;
+end
 
 module Use = struct
   type t =
@@ -194,21 +216,22 @@ let uses_of t ~enclosing (root : Typed.Expr.t) =
     | Toplevel_splice { code; expansion } ->
       walk ~enclosing code;
       walk ~enclosing expansion
-    | Let { ident; generalized; in_; _ } when elided ident ~generalized ->
-      walk ~enclosing in_
-    | Let { ident; args; generalized = true; body; in_; _ } ->
-      (match Typed.Ident.find_info ident with
-       | Some info ->
-         let o =
-           register
-             t
-             ~enclosing
-             (Local ident)
-             ~scheme:info.ty
-             ~arity:(List.length (fst (function_params args body)))
-         in
-         walk ~enclosing:(o :: enclosing) body
-       | None -> walk ~enclosing body);
+    | Let { ident; args; generalized; body; in_; _ } ->
+      (match Binding.of_let ident ~generalized ~args ~body with
+       | Elided -> ()
+       | (Function _ | Value) as binding ->
+         (match generalized, Typed.Ident.find_info ident with
+          | true, Some info ->
+            let o =
+              register
+                t
+                ~enclosing
+                (Local ident)
+                ~scheme:info.ty
+                ~arity:(Binding.arity binding)
+            in
+            walk ~enclosing:(o :: enclosing) body
+          | (true | false), _ -> walk ~enclosing body));
       walk ~enclosing in_
     | _ -> Typed.Expr.iter_children e ~f:(fun _ sub -> walk ~enclosing sub)
   in

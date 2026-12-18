@@ -2337,6 +2337,35 @@ let lower_expr
           ; content_layout
           ; content_ty = _
           ; placement
+          ; recursive = true
+          ; body
+          ; in_
+          } ->
+        let blk = Fn_ctx.alloc_layout_block ctx ~placement content_layout in
+        Builder.store
+          b
+          ~ptr:(Fn_ctx.slot_addr ctx slot)
+          ~offset:0
+          ~value:blk
+          (Ptr Gc);
+        let%bind () = lower_into_slot body value_slot in
+        if_live (fun () ->
+          let blk =
+            Builder.load b ~ptr:(Fn_ctx.slot_addr ctx slot) ~offset:0 (Ptr Gc)
+          in
+          Builder.copy_layout
+            b
+            content_layout
+            ~src:(Fn_ctx.slot_addr ctx value_slot)
+            ~dst:(Builder.as_raw b blk);
+          lower_expr ctx in_ ~tail ~dst_layout ~dst)
+      | Let_mut_cell
+          { slot
+          ; value_slot
+          ; content_layout
+          ; content_ty = _
+          ; placement
+          ; recursive = false
           ; body
           ; in_
           } ->

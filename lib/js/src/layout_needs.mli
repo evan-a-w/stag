@@ -52,14 +52,23 @@ val at_reference
 (** The size of a value of [ty], in terms of the dictionaries in scope. *)
 val size : t -> Type.ty -> Js_size.Size.t Or_error.t
 
-(** The arguments of a [let] of [args] and [body], with those of the functions
-    [body] is, and what the last of them returns: a [let] binding a function
-    value is a function, and may refer to itself. *)
-val function_params
-  :  Typed.Ident.t list
-  -> Typed.Expr.t
-  -> Typed.Ident.t list * Typed.Expr.t
+module Binding : sig
+  (** What a [let] binds: [Elided] when it binds nothing to evaluate (a
+      generalised one binds a value with no effect, and one of a wildcard is
+      never read); a [Function] of its arguments with those of the functions its
+      body is, returning [body]; otherwise a [Value]. *)
+  type t =
+    | Elided
+    | Function of
+        { params : Typed.Ident.t Nonempty_list.t
+        ; body : Typed.Expr.t
+        }
+    | Value
 
-(** Whether a [let] of [ident] binds nothing to evaluate: a generalised one
-    binds a value with no effect, and one of a wildcard is never read. *)
-val elided : Typed.Ident.t -> generalized:bool -> bool
+  val of_let
+    :  Typed.Ident.t
+    -> generalized:bool
+    -> args:Typed.Ident.t list
+    -> body:Typed.Expr.t
+    -> t
+end

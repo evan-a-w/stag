@@ -595,6 +595,10 @@ module Expr : sig
         ; content_layout : Layout.t
         ; content_ty : Type.ty
         ; placement : Placement.t
+        ; recursive : bool
+        (** The cell is made (zeroed) before [body] is evaluated, which refers
+            to it, and [body]'s value is stored in it: a value referring to
+            itself within its closures. *)
         ; body : t
         ; in_ : t
         }

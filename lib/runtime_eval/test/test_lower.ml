@@ -554,6 +554,7 @@ module Pretty = struct
         ; content_layout
         ; content_ty = _
         ; placement
+        ; recursive
         ; body
         ; in_
         } ->
@@ -562,6 +563,7 @@ module Pretty = struct
           { slot : Sexp.t = slot s
           ; content : Sexp.t = layout_size content_layout
           ; placement : Compiled.Placement.t
+          ; recursive : bool
           ; body : Sexp.t = expr body
           ; in_ : Sexp.t = expr in_
           }]

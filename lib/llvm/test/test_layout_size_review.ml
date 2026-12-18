@@ -386,7 +386,8 @@ let many (x : 'a) : int =
   0
 let _ = show (many 1)
 |};
-  [%expect {|
+  [%expect
+    {|
     16
     24
     32
@@ -528,7 +529,8 @@ let _ =
   fl_show (top_loop 2 1 (1, 2, 3) FNil);
   fl_show (local_gen_loop (1, 2))
 |};
-  [%expect {|
+  [%expect
+    {|
     25
     26
     27
@@ -581,7 +583,8 @@ let co3 (x : 'a) =
 let _ = drive (co1 1); drive (co1 (1, 2)); drive (co2 (1, 2, 3));
   drive ((co3 (1, 2)) true); drive ((co3 (1, 2)) (1, 2, 3))
 |};
-  [%expect {|
+  [%expect
+    {|
     16
     40
     17
@@ -669,7 +672,8 @@ let f (u : unit) : int = let _ = size_of_val in 7
 let g (x : 'a) : int = let _ = (fun y -> size_of_val (x, y)) in 8
 let _ = show (f ()); show (g 1)
 |};
-  [%expect {|
+  [%expect
+    {|
     ((treewalk (Ok  "7\
                    \n8\
                    \n"))
@@ -708,7 +712,8 @@ let l2_show (l : l2[int]) : unit = match l with N -> () | C (x, r) -> (show x; l
 let g (x : 'a) : int = let _ = (fun y -> size_of_val (x, y)) in 8
 let _ = show (g 1)
 |};
-  [%expect {|
+  [%expect
+    {|
     ((treewalk (Ok "8\n"))
      (native
       (Error
@@ -725,7 +730,8 @@ let _ = size_of_val
 let h = (show 3; 4)
 let _ = show h
 |};
-  [%expect {|
+  [%expect
+    {|
     ((treewalk
       (Error
        ("Typecheck error"
@@ -749,7 +755,8 @@ let l2_show (l : l2[int]) : unit = match l with N -> () | C (x, r) -> (show x; l
 let g (x : 'a) : int = let k = (fun y -> size_of_val (x, y)) in Int.add (k true) (k (1, 2))
 let _ = show (g 1); show (g (1,2,3))
 |};
-  [%expect {|
+  [%expect
+    {|
     ((treewalk
       (Error
        ("Typecheck error"
@@ -780,7 +787,8 @@ let f (x : 'a) : int =
 let g = (show 6; fun y -> size_of_val y)
 let _ = show (f true); show (g 1); show (g (1, 2))
 |};
-  [%expect {|
+  [%expect
+    {|
     ((treewalk
       (Error
        ("Typecheck error"
@@ -860,5 +868,44 @@ let _ = show (f true); show (tv 2 (1, 2)); drive (co (1, 2))
     16
     32
     8
+    |}]
+;;
+
+let%expect_test "self_referencing_values" =
+  diff_source
+    ~test_o2:false
+    {|let show (n : int) = print_endline (Int.to_string n)
+let size_of_val (_ : 'a) : int = Stag.Layout.size_of (type 'a : Stag.Type.t['a])
+let f (x : int) : int =
+  let v : int -> int = fun n -> match n with 0 -> x | _ -> Int.add 1 (v (Int.sub n 1)) in
+  v 3
+let g (x : int) : int =
+  let p = (x, fun (n : int) -> match n with 0 -> 0 | _ -> (match p with (a, h) -> Int.add a (h (Int.sub n 1)))) in
+  match p with (_, h) -> h 2
+let k (x : 'b) : int =
+  let w : int -> 'a -> int = fun n y -> match n with 0 -> Int.add (size_of_val y) (size_of_val x) | _ -> w (Int.sub n 1) y in
+  Int.add (w 2 1) (w 1 3)
+let tp = (3, fun (n : int) -> match n with 0 -> 0 | _ -> (match tp with (a, h) -> Int.add a (h (Int.sub n 1))))
+let tv : int -> int = fun n -> match n with 0 -> 0 | _ -> Int.add 2 (tv (Int.sub n 1))
+let co (x : int) =
+  fun (_ : unit) =>
+    let q = (x, fun (n : int) -> match n with 0 -> 0 | _ -> (match q with (a, h) -> Int.add a (h (Int.sub n 1)))) in
+    yield (match q with (_, h) -> h 2);
+    (match q with (_, h) -> h 3)
+let drive (co : unit =[int]=> int) =
+  let mut c = co in
+  match resume &c () with
+  | Yield y -> (show y; match resume &c () with | Yield _ -> show (-1) | Return r -> show r)
+  | Return r -> show r
+let _ = show (f 1); show (g 5); show (k true); (match tp with (_, h) -> show (h 2)); show (tv 3); drive (co 4)
+|};
+  [%expect {|
+    4
+    10
+    18
+    6
+    6
+    8
+    12
     |}]
 ;;

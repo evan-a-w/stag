@@ -186,12 +186,25 @@ let compile_plan
       ~ident_map:(current_ident_map ())
       e
   in
-  let emit_binding binding =
-    hooks.emit_binding
-      ~cell_idents
-      ~mutable_scope_idents
-      ~ident_map:(current_ident_map ())
-      binding
+  (* A value referring to itself within its closures is bound to a constant they
+     read, rather than to the frame's variable, which they would read before it
+     is assigned. *)
+  let let_value ident ~body ~emit =
+    let%map pre, v =
+      if Typed.Expr.refers_to_itself ~ident body
+      then (
+        let self =
+          Mangle.Scope.fresh_ident scope (Typed.Ident.to_string ident)
+        in
+        let%map pre, v =
+          emit
+            ~mutable_scope_idents:(Set.remove mutable_scope_idents ident)
+            ~ident_map:(Map.set (current_ident_map ()) ~key:ident ~data:self)
+        in
+        pre @ [ Stmt.Const (self, v) ], Expr.Ident self)
+      else emit ~mutable_scope_idents ~ident_map:(current_ident_map ())
+    in
+    pre @ [ Stmt.Assign (Expr.Ident (bind_ident ident), v) ]
   in
   let emit_expr_drop e =
     hooks.emit_expr_drop
@@ -208,12 +221,26 @@ let compile_plan
         | Let { ident; value } ->
           if ident.wildcard
           then emit_expr_drop value
-          else (
-            let%map pre, v = emit_expr value in
-            pre @ [ Stmt.Assign (Expr.Ident (bind_ident ident), v) ])
+          else
+            let_value
+              ident
+              ~body:value
+              ~emit:(fun ~mutable_scope_idents ~ident_map ->
+                hooks.emit_expr
+                  ~cell_idents
+                  ~mutable_scope_idents
+                  ~ident_map
+                  value)
         | Let_binding binding ->
-          let%map pre, v = emit_binding binding in
-          pre @ [ Stmt.Assign (Expr.Ident (bind_ident binding.ident), v) ]
+          let_value
+            binding.ident
+            ~body:binding.body
+            ~emit:(fun ~mutable_scope_idents ~ident_map ->
+              hooks.emit_binding
+                ~cell_idents
+                ~mutable_scope_idents
+                ~ident_map
+                binding)
         | Let_mut { ident; value } ->
           let%map pre, v = emit_expr value in
           let rhs =

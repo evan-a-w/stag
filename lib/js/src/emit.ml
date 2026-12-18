@@ -1911,59 +1911,19 @@ and emit_stmt env (ctx : Fn_ctx.t) ~(dest : Dest.t) (expr : Typed.Expr.t)
       | s -> [ s ]
     in
     pre @ assign_stmts @ deliver dest Expr.Undefined
-  | Let { ident; generalized; in_; _ }
-    when Layout_needs.elided ident ~generalized -> emit_stmt env ctx ~dest in_
-  | Let { ident; args; body; in_; _ }
-    when not (List.is_empty (fst (Layout_needs.function_params args body))) ->
-    let args, body = Layout_needs.function_params args body in
-    let%bind js_id, fn_stmts = emit_local_function env ctx ~ident ~args ~body in
-    let arity = List.length args in
-    let in_ctx =
-      { ctx with
-        ident_map = Map.set ctx.ident_map ~key:ident ~data:js_id
-      ; known_local_fns =
-          Map.set ctx.known_local_fns ~key:ident ~data:(js_id, arity)
-      }
-    in
-    let%map s_in = emit_stmt env in_ctx ~dest in_ in
-    fn_stmts @ s_in
-  | Let { ident; args = _; body; in_; _ } ->
-    if ident.wildcard
-    then (
-      let%bind s1 = emit_stmt env ctx ~dest:Drop body in
-      let%map s2 = emit_stmt env ctx ~dest in_ in
-      s1 @ s2)
-    else (
-      let js_id =
-        Mangle.Scope.fresh_ident ctx.scope (Typed.Ident.to_string ident)
-      in
-      let%bind bind_stmts =
-        match (unwrap_transparent body).desc with
-        | _
-          when not
-                 (List.is_empty
-                    (Layout_needs.dictionary
-                       env.layout_needs
-                       (Typed.Binder.Local ident))) ->
-          let snap_stmts, body_ctx =
-            snapshot_mutable_scope ctx ~bound:[] body
-          in
-          let%map v =
-            emit_instances env body_ctx (Typed.Binder.Local ident) ~body
-          in
-          snap_stmts @ [ Stmt.Const (js_id, v) ]
-        | Let _ | Let_mut _ | Seq _ | Match _ | Assign _ ->
-          let%map s = emit_stmt env ctx ~dest:(Assign js_id) body in
-          Stmt.Let (js_id, None) :: s
-        | _ ->
-          let%map pre, v = emit_expr env ctx body in
-          pre @ [ Stmt.Const (js_id, v) ]
-      in
-      let inner_ctx =
-        { ctx with ident_map = Map.set ctx.ident_map ~key:ident ~data:js_id }
-      in
-      let%map s_in = emit_stmt env inner_ctx ~dest in_ in
-      bind_stmts @ s_in)
+  | Let { ident; args; generalized; body; in_; _ } ->
+    (match Layout_needs.Binding.of_let ident ~generalized ~args ~body with
+     | Elided -> emit_stmt env ctx ~dest in_
+     | Function { params; body } ->
+       emit_let_function
+         env
+         ctx
+         ~dest
+         ~ident
+         ~args:(Nonempty_list.to_list params)
+         ~body
+         ~in_
+     | Value -> emit_let_value env ctx ~dest ~ident ~body ~in_)
   | Let_mut { ident; body; in_; _ } ->
     let js_id =
       Mangle.Scope.fresh_ident ctx.scope (Typed.Ident.to_string ident)
@@ -2089,6 +2049,56 @@ and emit_stmt env (ctx : Fn_ctx.t) ~(dest : Dest.t) (expr : Typed.Expr.t)
   | _ ->
     let%map pre, v = emit_expr env ctx expr in
     pre @ deliver dest v
+
+and emit_let_function env ctx ~dest ~ident ~args ~body ~in_ =
+  let%bind js_id, fn_stmts = emit_local_function env ctx ~ident ~args ~body in
+  let arity = List.length args in
+  let in_ctx =
+    { ctx with
+      ident_map = Map.set ctx.ident_map ~key:ident ~data:js_id
+    ; known_local_fns =
+        Map.set ctx.known_local_fns ~key:ident ~data:(js_id, arity)
+    }
+  in
+  let%map s_in = emit_stmt env in_ctx ~dest in_ in
+  fn_stmts @ s_in
+
+and emit_let_value env ctx ~dest ~ident ~body ~in_ =
+  if ident.wildcard
+  then (
+    let%bind s1 = emit_stmt env ctx ~dest:Drop body in
+    let%map s2 = emit_stmt env ctx ~dest in_ in
+    s1 @ s2)
+  else (
+    let js_id =
+      Mangle.Scope.fresh_ident ctx.scope (Typed.Ident.to_string ident)
+    in
+    (* Bound before [body], which may refer to it within closures. *)
+    let ctx =
+      { ctx with ident_map = Map.set ctx.ident_map ~key:ident ~data:js_id }
+    in
+    let%bind bind_stmts =
+      match (unwrap_transparent body).desc with
+      | _
+        when not
+               (List.is_empty
+                  (Layout_needs.dictionary
+                     env.layout_needs
+                     (Typed.Binder.Local ident))) ->
+        let snap_stmts, body_ctx = snapshot_mutable_scope ctx ~bound:[] body in
+        let%map v =
+          emit_instances env body_ctx (Typed.Binder.Local ident) ~body
+        in
+        snap_stmts @ [ Stmt.Const (js_id, v) ]
+      | Let _ | Let_mut _ | Seq _ | Match _ | Assign _ ->
+        let%map s = emit_stmt env ctx ~dest:(Assign js_id) body in
+        Stmt.Let (js_id, None) :: s
+      | _ ->
+        let%map pre, v = emit_expr env ctx body in
+        pre @ [ Stmt.Const (js_id, v) ]
+    in
+    let%map s_in = emit_stmt env ctx ~dest in_ in
+    bind_stmts @ s_in)
 
 and emit_tail_app env ctx (expr : Typed.Expr.t) : Stmt.t list Or_error.t =
   let head, args = collect_app_spine expr [] in
@@ -2365,10 +2375,9 @@ and emit_local_binding
   ctx
   ({ ident; args; body; generalized; _ } : Suspension_plan.Stmt.Binding.t)
   =
-  let args, body = Layout_needs.function_params args body in
-  match args with
-  | [] when Layout_needs.elided ident ~generalized -> Ok ([], Expr.Undefined)
-  | [] ->
+  match Layout_needs.Binding.of_let ident ~generalized ~args ~body with
+  | Elided -> Ok ([], Expr.Undefined)
+  | Value ->
     (match Layout_needs.dictionary env.Env.layout_needs (Local ident) with
      | [] -> emit_expr env ctx body
      | _ :: _ ->
@@ -2377,8 +2386,15 @@ and emit_local_binding
          emit_instances env body_ctx (Typed.Binder.Local ident) ~body
        in
        snap_stmts, v)
-  | _ :: _ ->
-    let%map js_id, stmts = emit_local_function env ctx ~ident ~args ~body in
+  | Function { params; body } ->
+    let%map js_id, stmts =
+      emit_local_function
+        env
+        ctx
+        ~ident
+        ~args:(Nonempty_list.to_list params)
+        ~body
+    in
     stmts, Expr.Ident js_id
 
 (* A value that takes a dictionary: evaluated once per instance. *)

@@ -330,6 +330,13 @@ Callbacks are not implemented yet.
 
 Tail calls are guaranteed in tail position (LLVM `tailcc` + `musttail`).
 
+## Values referring to themselves
+
+A local `let` value may refer to itself within the closures it makes, as in
+`let p = (1, fun () -> p)` or `let v : int -> int = fun n -> ... v ...`: every
+engine binds it before evaluating it, to the value it evaluates to. A use of
+it outside a closure is rejected statically.
+
 ## Toplevel initialization
 
 Each runtime-initialized toplevel value (immutable or `let mut`) follows a

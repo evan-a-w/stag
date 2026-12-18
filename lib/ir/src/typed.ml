@@ -1529,6 +1529,12 @@ module Expr = struct
       | Free _ -> ());
     !found || (List.exists (sub_exprs t) ~f:(refers_to ~f) [@nontail])
   ;;
+
+  let refers_to_itself ~ident body =
+    refers_to body ~f:(function
+      | Local id -> Ident.equal id ident
+      | Toplevel _ -> false)
+  ;;
 end
 
 module Toplevel = struct

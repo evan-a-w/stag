@@ -2622,6 +2622,7 @@ and compile_fn_body
           ; content_layout
           ; content_ty
           ; placement = Compiled.Placement.Region
+          ; recursive = false
           ; body = Compiled.Expr.Local slot
           ; in_
           })
@@ -4818,6 +4819,7 @@ and lower_match_cases
             ; content_layout
             ; content_ty
             ; placement = Compiled.Placement.Region
+            ; recursive = false
             ; body = Compiled.Expr.Local slot
             ; in_
             })
@@ -5975,6 +5977,7 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
         ; content_layout
         ; content_ty = ty
         ; placement = Region
+        ; recursive = false
         ; body = value
         ; in_
         }
@@ -6224,6 +6227,7 @@ and compile_resume_fn t (instance : Frame_instance.t) ~fn_id =
              ; content_layout = slot.layout
              ; content_ty = ty
              ; placement = Region
+             ; recursive = false
              ; body = Local slot
              ; in_
              }
@@ -6382,6 +6386,34 @@ and lower_let
                })
       in
       k env')
+    else if Typed.Expr.refers_to_itself ~ident body
+    then (
+      (* Its cell is made before its value, which refers to it. *)
+      let%bind concrete_ty, layout = layout_of_ty t ctx.subst body.ty in
+      let value_slot = Frame_layout.Builder.alloc ctx.builder layout in
+      let cell_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+      let env =
+        Map.set
+          env
+          ~key:ident
+          ~data:
+            (Binding.Local
+               { slot = cell_slot; cell = Mut_cell; ty = concrete_ty })
+      in
+      let%bind body =
+        lower_expr t { ctx with owner = let_owner } env body ~tail:false
+      in
+      let%map in_ = k env in
+      Compiled.Expr.Let_mut_cell
+        { slot = cell_slot
+        ; value_slot
+        ; content_layout = layout
+        ; content_ty = concrete_ty
+        ; placement = Compiled.Placement.Heap
+        ; recursive = true
+        ; body
+        ; in_
+        })
     else (
       let%bind concrete_ty, layout = layout_of_ty t ctx.subst body.ty in
       let slot = Frame_layout.Builder.alloc ctx.builder layout in
@@ -6407,6 +6439,7 @@ and lower_let
           ; content_layout = layout
           ; content_ty = concrete_ty
           ; placement = Compiled.Placement.Region
+          ; recursive = false
           ; body
           ; in_
           })
@@ -6536,6 +6569,7 @@ and lower_let
             ; content_layout = Slot.ptr_layout
             ; content_ty = fn_ty
             ; placement = Compiled.Placement.Region
+            ; recursive = false
             ; body = closure
             ; in_
             })
@@ -6573,6 +6607,7 @@ and lower_let
             ; content_layout = Slot.ptr_layout
             ; content_ty = fn_ty
             ; placement = Compiled.Placement.Region
+            ; recursive = false
             ; body = closure
             ; in_
             })
@@ -6616,6 +6651,7 @@ and lower_let_mut
       ; content_layout
       ; content_ty = concrete_ty
       ; placement = force placement
+      ; recursive = false
       ; body
       ; in_
       }
@@ -6740,6 +6776,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
              ; content_layout = root_layout
              ; content_ty = root_ty
              ; placement = Compiled.Placement.Heap
+             ; recursive = false
              ; body = value
              ; in_ = Compiled.Expr.Local cell_slot
              }
@@ -7881,6 +7918,7 @@ let compile_expr
                 ; content_layout
                 ; content_ty
                 ; placement = Compiled.Placement.Region
+                ; recursive = false
                 ; body = Compiled.Expr.Local slot
                 ; in_
                 })
