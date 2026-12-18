@@ -5,9 +5,9 @@ open! Import
 
 module Item : sig
   type t =
-    { min_unbound_rank : unit -> Type.Rank.t option
+    { defer_to_rank : unit -> Type.Rank.t option
     ; targets : unit -> Type.ty list
-    ; settle : escaping_ids:Int.Hash_set.t option -> unit
+    ; settle : escaping_tys:Type.ty list option -> unit
     }
 end
 
@@ -27,8 +27,15 @@ val add_check : t -> (unit -> unit) -> unit
 
 val run_checks : t -> unit
 
+(** Resume the caller once every check has run, immediately if already done. *)
+val after : t -> (unit -> unit) -> unit
+
 (** Those added to [t] from now on are [outer]'s. A [let] settled within its
     enclosing definition bubbles its obligations out to the enclosing one's;
     settling those can still add to the [let]'s (a specialisation the [let]'s
     code is the caller of), and these belong where it bubbled to. *)
 val forward : t -> outer:t -> unit
+
+(** Delay the remaining obligations of the scope currently settling [t],
+    including any it has already taken over, until [outer] settles. *)
+val depend_on : t -> outer:t -> unit

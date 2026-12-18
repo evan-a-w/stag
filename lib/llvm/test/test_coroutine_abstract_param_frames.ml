@@ -629,3 +629,60 @@ let _ =
     2
     |}]
 ;;
+
+let%expect_test "a recursive specialisation replays the template frame members" =
+  diff_source
+    ~js:true
+    {|
+type counted = { id : int }
+implicit module Counted : Copy with type t = counted = struct
+  type t = counted
+  let free (_ : t @ local) = ()
+  let copy (x : t) = { id = Int.add x.id 10 }
+end
+let f {C : Copy with type t = counted} (x : counted) (n : int) =
+  let co = fun (_ : unit) => (yield 0; C.free x; x.id) in
+  (match n with 0 -> () | _ -> g ());
+  co
+let g (_ : unit) =
+  let mut co = f {Counted} { id = 1 } 0 in
+  let _ = resume (&co) () in
+  let mut co2 = copy co in
+  let a = match resume (&co) () with Return v -> v | Yield v -> v in
+  let b = match resume (&co2) () with Return v -> v | Yield v -> v in
+  free co2;
+  print_endline (Int.to_string (Int.add a b))
+let _ = g ()
+|};
+  [%expect {| 12 |}]
+;;
+
+let%expect_test "copying a recursive result inside another coroutine" =
+  diff_source
+    ~js:true
+    {|
+type counted = { id : int }
+implicit module Counted : Copy with type t = counted = struct
+  type t = counted
+  let free (_ : t @ local) = ()
+  let copy (x : t) = { id = Int.add x.id 10 }
+end
+let g {D : Copy} (y : D.t) (n : int) =
+  let r = (match n with 0 -> 0 | _ -> f y (Int.sub n 1)) in
+  fun (_ : unit) => (yield 0; D.free y; Int.add r n)
+let f {C : Copy} (x : C.t) (n : int) : int =
+  let mut outer = fun (_ : unit) =>
+    (yield 0;
+     let mut co = g x n in
+     let _ = resume (&co) () in
+     let mut co2 = copy co in
+     let a = match resume (&co) () with Return v -> v | Yield v -> v in
+     let b = match resume (&co2) () with Return v -> v | Yield v -> v in
+     free co2;
+     Int.add a b) in
+  let _ = resume (&outer) () in
+  match resume (&outer) () with Return v -> v | Yield v -> v
+let _ = print_endline (Int.to_string (f { id = 1 } 2))
+|};
+  [%expect {| 8 |}]
+;;

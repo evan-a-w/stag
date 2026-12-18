@@ -15,7 +15,15 @@ let prelude ?(extra = []) () =
 ;;
 
 let extra =
-  [ "weak", {|
+  [ ( "ordered"
+    , {|
+type t['a] = { compare : 'a @ local -> ('a @ local -> int) @ local external }
+let empty {K : Ord} (_ : unit) : t[K.t] = {compare = K.compare}
+let add t x = let y = t.compare x x in y
+let singleton {K : Ord} (x : K.t) = add (empty ()) x
+|}
+    )
+  ; "weak", {|
 let r = Ptr.make []
 let n = 1
 |}
@@ -367,6 +375,11 @@ let check ?(const_toplevels = false) ?(prelude = force custom) source =
   print_string units;
   if not (String.equal units single)
   then print_s [%message "With the prelude checked with the program" single]
+;;
+
+let%expect_test "specialising an imported template replays its implicit calls" =
+  check {| let x = Core.Ordered.singleton 5 |};
+  [%expect {| val x : int |}]
 ;;
 
 let%expect_test "a weak toplevel of the prelude is fixed by each check alone" =

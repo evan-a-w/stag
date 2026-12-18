@@ -182,10 +182,11 @@ val add_pending_implicit : t -> Pending_implicits.Item.t -> unit
 val add_pending_check : t -> (unit -> unit) -> unit
 
 (** Settles pending splices and deferred implicit obligations until quiescent.
-    When [bubble_to] is given (inside a nested [let]), obligations whose target
-    types mention an unbound variable of rank [<= bubble_to.rank] are bubbled up
-    to [bubble_to.pending_implicits] rather than settled prematurely, with the
-    checks; without [bubble_to], the checks then run. *)
+    When [bubble_to] is given (inside a nested [let]), obligations awaiting a
+    recursive definition or mentioning an unbound variable of rank
+    [<= bubble_to.rank] are bubbled up to [bubble_to.pending_implicits] rather
+    than settled prematurely, with the checks; without [bubble_to], the checks
+    then run. *)
 val settle_pending : ?bubble_to:t -> ?escaping_tys:Type.ty list -> t -> unit
 
 val local_lookup : t -> Type_env.Local_lookup.t

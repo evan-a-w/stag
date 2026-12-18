@@ -655,3 +655,50 @@ end
     4
     |}]
 ;;
+
+let%expect_test "a recursive caller waits for two templates in reverse \
+                 completion order"
+  =
+  diff_source
+    {|
+module M : Copy with type t = int = struct
+  type t = int
+  let free (_ : t @ local) = ()
+  let copy (x : t) = x
+end
+let a {A : Copy with type t = int} (n : int) : int =
+  match n with 0 -> 1 | _ -> b {M} (Int.sub n 1)
+let b {B : Copy with type t = int} (n : int) : int =
+  match n with 0 -> 2 | _ -> c (Int.sub n 1)
+let c (n : int) : int = Int.add (a {M} n) (b {M} n)
+let _ = print_endline (Int.to_string (a {M} 2))
+|};
+  [%expect {| 3 |}]
+;;
+
+let%expect_test "an awaited recursive call leaves independent let obligations \
+                 in scope"
+  =
+  diff_source
+    {|
+module M : Copy with type t = int = struct
+  type t = int
+  let free (_ : t @ local) = ()
+  let copy (x : t) = x
+end
+module type Cast = sig type t type ret val cast : t -> ret end
+implicit module I : Cast with type t = int with type ret = int = struct
+  type t = int
+  type ret = int
+  let cast (x : int) = x
+end
+let cast {C : Cast} (x : C.t) : C.ret = C.cast x
+let a {A : Copy with type t = int} (n : int) : int =
+  match n with 0 -> 1 | _ -> b (Int.sub n 1)
+let b (n : int) : int =
+  let f (x : int) = (free (a {M} n); cast x) in
+  f n
+let _ = print_endline (Int.to_string (a {M} 2))
+|};
+  [%expect {| 1 |}]
+;;
