@@ -57,3 +57,28 @@ only one file.
   -  [%expect {| d |}]
   +  [%expect {| c |}]
   lib: 2 of 3 test(s) failed
+
+A test that sends itself SIGTERM leaves its output for the supervisor and
+the following test still runs.
+
+  $ cat > signal.stag <<'EOF'
+  > external c_raise : C.int -> C.int = "raise"
+  > let%expect_test "dies" = print_endline "before"; let _ = c_raise 15 in ()
+  > let%expect_test "after" = print_endline "resumed"; [%expect {| stale |}]
+  > EOF
+  $ stag test signal.stag
+  File "signal.stag", line 2, characters 16-22:
+  2 | let%expect_test "dies" = print_endline "before"; let _ = c_raise 15 in ()
+                      ^^^^^^
+  Error: Expect test "dies" failed: Crashed: killed by sigterm
+  Output since the last [%expect]:
+    before
+  --- signal.stag
+  +++ signal.stag.corrected
+  @@ -1,3 +1,3 @@
+   external c_raise : C.int -> C.int = "raise"
+   let%expect_test "dies" = print_endline "before"; let _ = c_raise 15 in ()
+  -let%expect_test "after" = print_endline "resumed"; [%expect {| stale |}]
+  +let%expect_test "after" = print_endline "resumed"; [%expect {| resumed |}]
+  2 of 2 test(s) failed
+  [1]

@@ -3,6 +3,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -16,6 +17,19 @@
 #include <caml/mlvalues.h>
 #include <caml/signals.h>
 #include <caml/unixsupport.h>
+
+/* dup2 restores the descriptor, but a foreign getchar also sets EOF on
+   libc's stream. Preserve an EOF or error already present on entry. */
+value stag_build_stdin_clean(value unit) {
+  (void)unit;
+  return Val_bool(!feof(stdin) && !ferror(stdin));
+}
+
+value stag_build_clear_stdin(value unit) {
+  (void)unit;
+  clearerr(stdin);
+  return Val_unit;
+}
 
 /* Which of [fds] are readable, at end of file or failed, by [timeout_ms]
    (forever if negative): an array of booleans. All false if a signal

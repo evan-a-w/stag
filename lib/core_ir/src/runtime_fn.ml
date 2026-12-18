@@ -45,6 +45,7 @@ type t =
   | Exn_id
   | Exn_fresh_id
   | Test_exn_fresh_id
+  | Test_exn_field
   | Take_pending_exn
   | Match_failure
   | Reached_error
@@ -113,6 +114,7 @@ let c_name = function
   | Exn_id -> "stag_exn_id"
   | Exn_fresh_id -> "stag_exn_fresh_id"
   | Test_exn_fresh_id -> "stag_test_exn_fresh_id"
+  | Test_exn_field -> "stag_test_exn_field"
   | Take_pending_exn -> "stag_take_pending_exn"
   | Match_failure -> "stag_match_failure"
   | Reached_error -> "stag_reached_error"
@@ -216,6 +218,7 @@ let parameters : t -> Param.t list =
   | Alloc_exn_string_len ->
     [ Bits (I64, Retained); Pointee (Raw, Retained); Borrow I64 ]
   | Exn_fresh_id -> [ Pointee (Raw, Retained) ]
+  | Test_exn_field -> [ Borrow I64; Borrow I64 ]
   | Test_exn_fresh_id -> [ Pointee (Raw, Retained); Borrow I64 ]
   | Match_failure | Reached_error | Test_marker -> [ Borrow (Ptr Raw) ]
   | Test_marker_exn -> [ Borrow (Ptr Raw); Borrow (Ptr Gc) ]
@@ -305,6 +308,7 @@ let ret_ty : t -> Ty.t option = function
   | Reached_error
   | Runtime_error
   | Code_erase
+  | Test_exn_field
   | Test_init
   | Test_marker
   | Test_marker_exn

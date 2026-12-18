@@ -562,6 +562,7 @@ void stag_register_exn_names(size_t first_id,
                              const char *const *names,
                              size_t count);
 int64_t stag_exn_fresh_id(const char *name);
+void stag_test_exn_field(int64_t tag, int64_t field);
 int64_t stag_test_exn_fresh_id(const char *name, int64_t declaration);
 void *stag_alloc_exn_unit(int64_t exn_id);
 void *stag_alloc_exn_string(int64_t exn_id, const char *msg);

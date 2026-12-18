@@ -4,6 +4,21 @@ open Lower_ctx
 
 let is_layout_empty layout = Layout.bytes layout = 0
 
+let test_payload_field eval_lower = function
+  | Some [||] -> 'e'
+  | Some [| ty |] ->
+    (match
+       Type_layout_util.expand_ty (Eval_lower.runtime_types eval_lower) ty
+     with
+     | Type.TCon (name, []) ->
+       (match Builtin_type.find_kind name with
+        | Some Int -> 'i'
+        | Some String -> 's'
+        | _ -> '-')
+     | _ -> '-')
+  | _ -> '-'
+;;
+
 module Const_scalar_eval = struct
   module Reloc = struct
     type t =
@@ -3442,6 +3457,18 @@ let lower_expr
               let pkg_raw = Builder.as_raw b pkg_blk in
               Builder.load b ~ptr:pkg_raw ~offset:place.offset I64
           in
+          (match source, ctx.prog.expect_points with
+           | (Tag_expr _ | Pkg_slot _), Some _ ->
+             let field =
+               Builder.const_int
+                 b
+                 (Char.to_int
+                    (test_payload_field ctx.prog.eval_lower (Some arg_tys)))
+             in
+             Builder.emit_void
+               b
+               (Runtime_call { fn = Test_exn_field; args = [ exn_id; field ] })
+           | _ -> ());
           let payload_words = round_up_word (Layout.bytes payload_layout) / 8 in
           let hdr =
             emit_fixed_header
@@ -4348,7 +4375,7 @@ let dedup_idents idents =
 
 module Harness = struct
   module Exceptions = struct
-    type t = (Canonical_name.t * [ `Integer | `Other ]) Int.Map.t
+    type t = (Canonical_name.t * char) Int.Map.t
   end
 
   module Bench_session = struct
@@ -5124,19 +5151,12 @@ let with_harness eval_lower ?state ?runtime_codegen ~toplevels harness =
     let exceptions : Harness.Exceptions.t =
       Hashtbl.to_alist lowered.prog.exn_id_map
       |> List.map ~f:(fun (name, (id, args)) ->
-        let payload =
-          match args with
-          | Some [| Type.TCon (ty, []) |] ->
-            (match Builtin_type.find_kind ty with
-             | Some Int -> `Integer
-             | _ -> `Other)
-          | _ -> `Other
-        in
-        id, (name, payload))
+        id, (name, test_payload_field eval_lower args))
       |> List.append
            (List.map
               (Hashtbl.data lowered.prog.eval_generative_exn_ids)
-              ~f:(fun (id, name) -> id, (name, `Other)))
+              ~f:(fun (id, name, args) ->
+                id, (name, test_payload_field eval_lower (Some args))))
       |> Int.Map.of_alist_exn
     in
     program, expect_points, exceptions)

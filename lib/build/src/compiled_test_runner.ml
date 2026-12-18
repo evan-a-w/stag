@@ -55,7 +55,8 @@ module Marker = struct
       match payload with
       | Integer i -> diagnostic ^ " " ^ Int64.to_string i
       | Unreported when Option.is_some name ->
-        diagnostic ^ " (payload not reported)"
+        Stag_types.Canonical_name.to_string_hum (Option.value_exn name)
+        ^ " (payload not reported)"
       | Empty | Text _ | Unreported -> diagnostic
     in
     { name; payload; diagnostic }
@@ -166,7 +167,7 @@ let run
                    ~f:(fun (id, _) -> id + 1))
                 ~f:(fun i ->
                   match Map.find program.exceptions i with
-                  | Some (_, `Integer) -> 'i'
+                  | Some (_, field) -> field
                   | _ -> '-') )
           ]
         ~stdout:(Output_file.path stdout_file)

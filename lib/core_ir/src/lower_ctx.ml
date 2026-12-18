@@ -179,7 +179,8 @@ module Prog_ctx = struct
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
     ; exn_names : string Queue.t
     ; exn_id_map : (int * Type.ty array option) Canonical_name.Table.t
-    ; eval_generative_exn_ids : (int * Canonical_name.t) Int.Table.t
+    ; eval_generative_exn_ids :
+        (int * Canonical_name.t * Type.ty array) Int.Table.t
     ; externs : Extern_decl.t Queue.t
     ; extern_memo : Extern_id.t Extern_key.Table.t
     ; mutable fns : Func.t Fn_id.Map.t
@@ -216,19 +217,19 @@ module Prog_ctx = struct
     =
     let exn_names = Queue.create () in
     let exn_id_map = Canonical_name.Table.create () in
-    let register_builtin idx name =
+    let register_builtin idx name args =
       Queue.enqueue exn_names name;
       Hashtbl.set
         exn_id_map
         ~key:(Canonical_name.prelude [] name)
-        ~data:(idx, None)
+        ~data:(idx, Some args)
     in
     if not freestanding
     then (
-      register_builtin 0 "Division_by_zero";
-      register_builtin 1 "Invalid_argument";
-      register_builtin 2 "Failure";
-      register_builtin 3 "Sys_error");
+      register_builtin 0 "Division_by_zero" [||];
+      register_builtin 1 "Invalid_argument" [| Type.string |];
+      register_builtin 2 "Failure" [| Type.string |];
+      register_builtin 3 "Sys_error" [| Type.string |]);
     { eval_lower
     ; freestanding
     ; statics = Static_id.Map.empty
@@ -591,12 +592,14 @@ module Prog_ctx = struct
     id
   ;;
 
-  let intern_fresh_exn t ~eval_id ~name =
-    fst
-      (Hashtbl.find_or_add t.eval_generative_exn_ids eval_id ~default:(fun () ->
-         let id = Queue.length t.exn_names in
-         Queue.enqueue t.exn_names (Canonical_name.to_string_hum name);
-         id, name))
+  let intern_fresh_exn t ~eval_id ~name ~arg_tys =
+    let id, _, _ =
+      Hashtbl.find_or_add t.eval_generative_exn_ids eval_id ~default:(fun () ->
+        let id = Queue.length t.exn_names in
+        Queue.enqueue t.exn_names (Canonical_name.to_string_hum name);
+        id, name, arg_tys)
+    in
+    id
   ;;
 
   let intern_extern t ~symbol ~(signature : C_signature.t) =

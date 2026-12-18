@@ -187,6 +187,15 @@ A program with no tests still evaluates its toplevel once, with empty stdin.
   $ echo hello | stag test -differential empty.stag
   eof
 
+Foreign calls at the toplevel also see EOF.
+
+  $ cat > input.stag <<'EOF'
+  > external getchar : unit -> C.int = "getchar"
+  > let _ = match Int.lt (getchar ()) 0 with true -> print_endline "eof" | false -> print_endline "read"
+  > EOF
+  $ echo hello | stag test -differential input.stag
+  eof
+
 A foreign exit reports only the current test's stderr and keeps the exit code.
 A worker always sees EOF on stdin, including when its parent has input.
 
@@ -378,6 +387,47 @@ interpreter.
   Output since the last [%expect]:
     before
   1 of 4 test(s) failed
+  [1]
+A nested exception has a byte representation, but only a string argument
+may be rendered as text. Type aliases preserve that distinction.
+
+  $ cat > aliases.stag <<'EOF'
+  > type message = string
+  > exception Message of message
+  > let%expect_test "alias" = raise (Message "ok")
+  > EOF
+  $ stag test -compiled aliases.stag
+  File "aliases.stag", line 3, characters 16-23:
+  3 | let%expect_test "alias" = raise (Message "ok")
+                      ^^^^^^^
+  Error: Expect test "alias" failed: Uncaught exception Aliases.Message "ok"
+  1 of 1 test(s) failed
+  [1]
+  $ cat > packed.stag <<'EOF'
+  > module type S = sig exception E of string end
+  > module Impl = struct exception E of string end
+  > let packed : (module S) = (module Impl)
+  > let%expect_test "packed" =
+  >   let module M = (val packed) in raise (M.E "ok")
+  > EOF
+  $ stag test -compiled packed.stag
+  File "packed.stag", line 4, characters 16-24:
+  4 | let%expect_test "packed" =
+                      ^^^^^^^^
+  Error: Expect test "packed" failed: Uncaught exception Packed.Impl.E "ok"
+  1 of 1 test(s) failed
+  [1]
+  $ cat > nested.stag <<'EOF'
+  > exception Inner
+  > exception Outer of exn
+  > let%expect_test "nested" = raise (Outer Inner)
+  > EOF
+  $ stag test -compiled nested.stag
+  File "nested.stag", line 3, characters 16-24:
+  3 | let%expect_test "nested" = raise (Outer Inner)
+                      ^^^^^^^^
+  Error: Expect test "nested" failed: Uncaught exception Nested.Outer (payload not reported)
+  1 of 1 test(s) failed
   [1]
   $ cat > payload.stag <<'EOF'
   > exception E of int

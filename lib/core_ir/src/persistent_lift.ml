@@ -1413,8 +1413,12 @@ let lift_exn_id prog state eval_exn_id : int64 =
   if Runtime_objects.is_generative_exn_id eval_exn_id
   then
     Int64.of_int
-      (Prog_ctx.intern_fresh_exn prog ~eval_id:eval_exn_id ~name:desc.name)
-  else Int64.of_int (Prog_ctx.intern_exn prog desc.name)
+      (Prog_ctx.intern_fresh_exn
+         prog
+         ~eval_id:eval_exn_id
+         ~name:desc.name
+         ~arg_tys:desc.arg_tys)
+  else Int64.of_int (Prog_ctx.intern_exn ~arg_tys:desc.arg_tys prog desc.name)
 ;;
 
 let lower_persistent_global

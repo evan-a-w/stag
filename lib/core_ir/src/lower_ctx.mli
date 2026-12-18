@@ -158,7 +158,8 @@ module Prog_ctx : sig
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
     ; exn_names : string Queue.t
     ; exn_id_map : (int * Type.ty array option) Canonical_name.Table.t
-    ; eval_generative_exn_ids : (int * Canonical_name.t) Int.Table.t
+    ; eval_generative_exn_ids :
+        (int * Canonical_name.t * Type.ty array) Int.Table.t
     ; externs : Extern_decl.t Queue.t
     ; extern_memo : Extern_id.t Extern_key.Table.t
     ; mutable fns : Func.t Fn_id.Map.t
@@ -260,7 +261,14 @@ module Prog_ctx : sig
     -> Global_id.t
 
   val intern_exn : ?arg_tys:Type.ty array -> t -> Canonical_name.t -> int
-  val intern_fresh_exn : t -> eval_id:int -> name:Canonical_name.t -> int
+
+  val intern_fresh_exn
+    :  t
+    -> eval_id:int
+    -> name:Canonical_name.t
+    -> arg_tys:Type.ty array
+    -> int
+
   val intern_vp_path : t -> Module_path.t -> int
   val intern_sealed_ty : t -> Type.ty option -> int
   val intern_run_site : t -> Type.ty -> int

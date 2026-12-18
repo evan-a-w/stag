@@ -241,7 +241,11 @@ let difference ~interpreted ~compiled (test : Typed.Expect_test.t) =
           (Sexp.to_string_hum (Comparable_result.sexp_of_t compiled))))
 ;;
 
+external stdin_clean : unit -> bool = "stag_build_stdin_clean"
+external clear_stdin : unit -> unit = "stag_build_clear_stdin"
+
 let run_with_io
+  ~input
   ?(mode = Mode.Interpreted)
   ?(jobs = 1)
   ?(js_externals = [])
@@ -265,7 +269,22 @@ let run_with_io
     report (Inline_expansion.diagnostic expansion));
   let tests = Expect_test_runner.tests ~files:paths driver in
   let eval () =
-    match Driver.eval ~limits driver with
+    let clean = stdin_clean () in
+    let saved = Core_unix.dup ~close_on_exec:true Core_unix.stdin in
+    let result =
+      Exn.protect
+        ~finally:(fun () ->
+          Core_unix.dup2 ~src:saved ~dst:Core_unix.stdin ();
+          Core_unix.close saved;
+          if clean then clear_stdin ())
+        ~f:(fun () ->
+          Core_unix.dup2
+            ~src:(Core_unix.descr_of_in_channel input)
+            ~dst:Core_unix.stdin
+            ();
+          Driver.eval ~limits driver)
+    in
+    match result with
     | Ok () -> true
     | Error error ->
       report (Diagnostic.of_runtime_error error);
@@ -408,6 +427,7 @@ let run
   In_channel.with_file "/dev/null" ~f:(fun input ->
     Interpreter.with_input (Driver.interpreter driver) input ~f:(fun () ->
       run_with_io
+        ~input
         ?mode
         ?jobs
         ?js_externals

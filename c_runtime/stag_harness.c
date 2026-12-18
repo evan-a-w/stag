@@ -6,9 +6,8 @@
      (stderr if unset);
    - STAG_COMMAND_FD: the file descriptor commands are read from (stdin if
      unset), so that the program's own stdin stays its own;
-   - STAG_TEST_EXN_FIELDS: indexed by static exception id. 'i' indicates one
-     integer argument, which the block header alone cannot distinguish from
-     other untraced data of the same size.
+   - STAG_TEST_EXN_FIELDS: indexed by static exception id. 'i', 's' and 'e'
+     indicate integer, string and empty payloads. Other types are unreported.
    - STAG_BENCH_FAKE_TICK_NS: unless 0, makes the bench clock fake, moving by
      this many nanoseconds at each read. */
 
@@ -107,15 +106,28 @@ void stag_test_init(void) {
 typedef struct {
   int64_t tag;
   int64_t declaration;
+  char field;
 } test_tag_t;
 
 static test_tag_t *test_tags;
 static size_t tag_count;
 static size_t tag_capacity;
 
+static void init_test_tags(void) {
+  if (test_tags != NULL) return;
+  const char *fields = getenv("STAG_TEST_EXN_FIELDS");
+  tag_count = fields == NULL ? 0 : strlen(fields);
+  tag_capacity = tag_count < 16 ? 16 : tag_count;
+  test_tags = calloc(tag_capacity, sizeof(*test_tags));
+  if (test_tags == NULL) abort();
+  for (size_t i = 0; i < tag_count; ++i)
+    test_tags[i] = (test_tag_t){(int64_t)i, (int64_t)i, fields[i]};
+}
+
 int64_t stag_test_exn_fresh_id(const char *name, int64_t declaration) {
+  init_test_tags();
   if (tag_count == tag_capacity) {
-    size_t capacity = tag_capacity == 0 ? 16 : tag_capacity * 2;
+    size_t capacity = tag_capacity * 2;
     if (capacity > SIZE_MAX / sizeof(test_tag_t)) abort();
     test_tag_t *grown = realloc(test_tags, capacity * sizeof(test_tag_t));
     if (grown == NULL) abort();
@@ -123,30 +135,37 @@ int64_t stag_test_exn_fresh_id(const char *name, int64_t declaration) {
     tag_capacity = capacity;
   }
   int64_t tag = stag_exn_fresh_id(name);
-  test_tags[tag_count++] = (test_tag_t){tag, declaration};
+  test_tags[tag_count++] = (test_tag_t){tag, declaration, '-'};
   return tag;
 }
 
-static int64_t test_declaration(int64_t tag) {
+static test_tag_t *test_tag(int64_t tag) {
+  init_test_tags();
   size_t lo = 0, hi = tag_count;
   while (lo < hi) {
     size_t i = lo + (hi - lo) / 2;
-    if (test_tags[i].tag == tag) return test_tags[i].declaration;
+    if (test_tags[i].tag == tag) return &test_tags[i];
     if (test_tags[i].tag < tag) lo = i + 1;
     else hi = i;
   }
-  return tag;
+  return NULL;
+}
+
+void stag_test_exn_field(int64_t tag, int64_t field) {
+  test_tag_t *entry = test_tag(tag);
+  if (entry != NULL) entry->field = (char)field;
 }
 
 void stag_test_marker_exn(const char *text, void *exn) {
   marker_prefix(text);
-  int64_t id = test_declaration(stag_exn_id(exn));
+  int64_t tag = stag_exn_id(exn);
+  test_tag_t *entry = test_tag(tag);
+  int64_t id = entry != NULL ? entry->declaration : tag;
   fprintf(host(), " %" PRId64 " ", id);
-  const char *fields = getenv("STAG_TEST_EXN_FIELDS");
-  void *bytes = stag_exn_bytes(exn);
+  char field = entry != NULL ? entry->field : '-';
+  void *bytes = field == 's' ? stag_exn_bytes(exn) : NULL;
   uint64_t header = stag_header_load(exn);
-  if (fields != NULL && id >= 0 && (uint64_t)id < strlen(fields) &&
-      fields[id] == 'i' && stag_header_kind(header) == STAG_KIND_BYTES &&
+  if (field == 'i' && stag_header_kind(header) == STAG_KIND_BYTES &&
       stag_header_bytes_len(header) == 2U * sizeof(int64_t)) {
     int64_t value;
     memcpy(&value, (const char *)exn + sizeof(int64_t), sizeof(value));
@@ -156,14 +175,16 @@ void stag_test_marker_exn(const char *text, void *exn) {
     size_t length = stag_string_len(bytes);
     fputc('s', host());
     for (size_t i = 0; i < length; i++) fprintf(host(), "%02x", (unsigned)data[i]);
-  } else if (stag_header_kind(header) == STAG_KIND_BYTES &&
+  } else if (field == 'e' && stag_header_kind(header) == STAG_KIND_BYTES &&
              stag_header_bytes_len(header) == sizeof(int64_t)) {
     fputc('e', host());
   } else {
     fputc('-', host());
+    field = '-';
   }
   fputc(' ', host());
-  stag_fprint_exn(host(), exn);
+  if (field != '-') stag_fprint_exn(host(), exn);
+  else fprintf(host(), "<exn#%" PRId64 ">", id);
   fputc('\n', host());
   fflush(host());
 }

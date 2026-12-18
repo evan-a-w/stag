@@ -86,8 +86,8 @@ let rec remove_tree path =
   | exception Core_unix.Unix_error (ENOENT, _, _) -> ()
 ;;
 
-(* In a worker, the groups it adopted and its scratch directory, for
-   [abandon], which may run in a signal handler. *)
+(* In a worker, the groups it adopted and its scratch directory, for [abandon],
+   which may run in a signal handler. *)
 let adopted : int list Atomic.t = Atomic.make []
 let own_scratch_dir : string option Atomic.t = Atomic.make None
 
@@ -99,7 +99,7 @@ let abandon () =
     try remove_tree dir with
     | Core_unix.Unix_error _ -> ());
   (* Its own group, with what it started in it, and it. *)
-  Signal_unix.send_i Signal.kill (`My_group);
+  Signal_unix.send_i Signal.kill `My_group;
   Core_unix.exit_immediately 2
 ;;
 
@@ -167,13 +167,20 @@ module Child = struct
   let kill_groups t = signal_groups t Signal.kill
 end
 
-
 let interrupting = [ Signal.int; Signal.term; Signal.hup; Signal.quit ]
 
 (* Asynchronous exceptions, eg. [Stack_overflow], are caught too: else they
    would unwind to a handler in the code of the pool's process. *)
-let in_child ~work task ~write_frame ~scratch_dir ~replies ~lifeline ~parent
-  ~previous ~mask
+let in_child
+  ~work
+  task
+  ~write_frame
+  ~scratch_dir
+  ~replies
+  ~lifeline
+  ~parent
+  ~previous
+  ~mask
   =
   let code =
     match
@@ -183,7 +190,17 @@ let in_child ~work task ~write_frame ~scratch_dir ~replies ~lifeline ~parent
         Atomic.set own_scratch_dir (Some scratch_dir);
         List.iter previous ~f:(fun (signal, behavior) ->
           Signal.Expert.set signal behavior);
-        Signal.Expert.set Signal.term (Handle (fun _ -> abandon ()));
+        let terminate signal =
+          (* Only an orphan owns its scratch directory. A test can send SIGTERM
+             itself, in which case the pool still needs the output. *)
+          if Pid.equal self (Core_unix.getpid ())
+             && not
+                  (Option.equal Pid.equal (Core_unix.getppid ()) (Some parent))
+          then never_returns (abandon ());
+          Signal.Expert.set signal Default;
+          Signal_unix.send_i signal (`Pid (Core_unix.getpid ()))
+        in
+        Signal.Expert.set Signal.term (Handle terminate);
         term_with_parent
           (Pid.to_int parent)
           (Core_unix.File_descr.to_int lifeline);
@@ -467,8 +484,9 @@ let run
       remove_tree child.scratch_dir)
   in
   let restore () =
-    List.iter (Option.to_list previous_tstp @ previous) ~f:(fun (signal, behavior) ->
-      Signal.Expert.set signal behavior);
+    List.iter
+      (Option.to_list previous_tstp @ previous)
+      ~f:(fun (signal, behavior) -> Signal.Expert.set signal behavior);
     Core_unix.close wake;
     Core_unix.close wake_w
   in

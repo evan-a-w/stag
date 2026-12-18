@@ -199,16 +199,17 @@ let interpreted ~jobs ~(limits : Limits.t) driver tests =
               | Some test ->
                 let r =
                   match Hashtbl.find_and_remove running start with
-                  | Some r when r.test = test -> r
+                  | Some r when r.test = test ->
+                    read r file ~until:None;
+                    r
                   | _ ->
                     { Running.test
                     ; recorder = Expect_test_runner.Recorder.create ()
                     ; started = Time_ns.now ()
-                    ; output = Output_file.size file
+                    ; output = 0
                     ; stderr = 0
                     }
                 in
-                read r file ~until:None;
                 let kind : Runtime_error.Report.Kind.t =
                   match ending with
                   | Timed_out ->

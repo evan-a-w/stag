@@ -15,7 +15,7 @@ val of_lower
     instead of the program's own. *)
 module Harness : sig
   module Exceptions : sig
-    type t = (Canonical_name.t * [ `Integer | `Other ]) Int.Map.t
+    type t = (Canonical_name.t * char) Int.Map.t
   end
 
   module Bench_session : sig

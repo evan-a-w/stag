@@ -45,6 +45,7 @@ type t =
   | Exn_id
   | Exn_fresh_id
   | Test_exn_fresh_id
+  | Test_exn_field
   | Take_pending_exn
   | Match_failure
   | Reached_error
