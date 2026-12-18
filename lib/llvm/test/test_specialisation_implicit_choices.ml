@@ -190,3 +190,133 @@ let printed = print_int bad
   [%expect
     {| This expression has type M.t but an expression was expected of type int |}]
 ;;
+
+let%expect_test "a nested specialisation's argument is resolved where it was \
+                 first resolved: a private instance passed on"
+  =
+  diff_source
+    ~js:true
+    {|
+let f0 {C : Copy} (x : C.t) : C.t = C.copy x
+let f1 {C : Copy} (x : C.t) : C.t = f0 {C} x
+module Top : sig val run : unit -> int end = struct
+  implicit module CT : Copy with type t = int = struct
+    type t = int
+    let free (_ : t @ local) = ()
+    let copy (x : t) = Int.add x 1
+  end
+  let run (_ : unit) = f1 {CT} 7
+end
+let _ = print_int (Top.run ())
+|};
+  [%expect {| 8 |}]
+;;
+
+let%expect_test "a chain of specialisations through two seals" =
+  diff_source
+    ~js:true
+    {|
+let f {C : Copy} (x : C.t) : C.t = C.copy x
+let g {C : Copy} (x : C.t) : C.t = f {C} (f {C} x)
+let h {C : Copy} (x : C.t) : C.t = g {C} (g {C} x)
+module Inner : sig
+  type t
+  val mk : int -> t
+  val get : t -> int
+end = struct
+  type t = int
+  let mk (x : int) = x
+  let get (x : t) = x
+end
+module M : sig
+  type t
+  implicit module CT : Copy with type t = t
+  val mk : int -> t
+  val inner : unit -> int
+  val get : t -> int
+end = struct
+  type t = Inner.t
+  implicit module CT : Copy with type t = Inner.t = struct
+    type t = Inner.t
+    let free (_ : t @ local) = ()
+    let copy (x : t) = Inner.mk (Int.add (Inner.get x) 1)
+  end
+  let mk (x : int) = Inner.mk x
+  let get (x : t) = Inner.get x
+  let inner (_ : unit) = Inner.get (h {CT} (mk 1))
+end
+module N : sig
+  type t
+  implicit module CN : Copy with type t = t
+  val run : unit -> int
+end = struct
+  type t = M.t
+  implicit module CN : Copy with type t = M.t = M.CT
+  let run (_ : unit) = M.get (h {CN} (M.mk 10))
+end
+let _ = print_int (M.inner ()); print_int (N.run ()); print_int (M.get (g {M.CT} (M.mk 100)))
+|};
+  [%expect {| 514102 |}]
+;;
+
+let%expect_test "replayed implicits in local functions and coroutines of a \
+                 template"
+  =
+  diff_source
+    ~js:true
+    {|
+let copy2 {C : Copy} (x : C.t) : C.t = C.copy x
+let t1 {C : Copy} (x : C.t) : int =
+  let local_f (y : C.t) = copy2 {C} y in
+  let p = local_f (local_f x) in
+  let co = fun (_ : unit) => (yield 1; let q = copy2 {C} p in C.free q; 2) in
+  let mut c = co in
+  let a = match resume &c () with Yield n -> n | Return n -> n in
+  let b = match resume &c () with Yield n -> n | Return n -> n in
+  C.free p;
+  Int.add a b
+type r = { v : int }
+implicit module RC : Copy with type t = r = struct
+  type t = r
+  let free (_ : t @ local) = ()
+  let copy (x : t) = { v = Int.add x.v 1 }
+end
+let _ = print_int (t1 {RC} { v = 1 }); print_int (t1 { v = 2 })
+|};
+  [%expect {| 33 |}]
+;;
+
+let%expect_test "a specialisation shared by callers inside and outside a seal, \
+                 holding the argument's type in a frame"
+  =
+  diff_source
+    ~js:true
+    {|
+let mk {C : Copy} (x : C.t) =
+  fun (_ : unit) => (let y = C.copy x in yield 0; let z = C.copy y in C.free y; z)
+let drive {C : Copy} (x : C.t) : C.t =
+  let mut co = mk {C} x in
+  let _ = resume &co () in
+  match resume &co () with Return v -> v | Yield _ -> x
+module M : sig
+  type t
+  implicit module CT : Copy with type t = t
+  val mk : int -> t
+  val get : t -> int
+  val inner : unit -> int
+end = struct
+  type t = int
+  implicit module CT : Copy with type t = int = struct
+    type t = int
+    let free (_ : t @ local) = ()
+    let copy (x : t) = Int.add x 1
+  end
+  let mk (x : int) = x
+  let get (x : t) = x
+  let inner (_ : unit) = drive {CT} 5
+end
+let outer (_ : unit) = M.get (drive {M.CT} (M.mk 10))
+let _ = print_int (M.inner ()); print_int (outer ())
+|};
+  [%expect {| 712 |}]
+;;

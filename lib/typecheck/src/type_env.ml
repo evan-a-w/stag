@@ -6144,7 +6144,7 @@ let argument_view t ~viewpoint ~inside args : Module_scope.Argument_view.t =
             | TCon (name', _) -> not (Canonical_name.equal name name')
             | _ -> true)))
   in
-  { names; seen_from = viewpoint }
+  { args; names; seen_from = viewpoint }
 ;;
 
 let view_seen_field ?seals ?(views = []) t module_ (field : Field.t) ~loc =

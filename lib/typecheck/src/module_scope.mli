@@ -986,7 +986,8 @@ val with_viewer_of : viewer:t -> t -> t
     specialisation, which is checked as its generic code was. *)
 module Argument_view : sig
   type nonrec t =
-    { names : Canonical_name.Set.t Lazy.t
+    { args : Module_path.t list
+    ; names : Canonical_name.Set.t Lazy.t
     ; seen_from : t
     }
 end
@@ -995,3 +996,9 @@ val with_argument_view : Argument_view.t -> t -> t
 
 (** Of [with_argument_view], innermost specialisation first. *)
 val argument_views : t -> Argument_view.t list
+
+(** The viewpoint that first resolved the implicit argument [path] of the
+    specialisations [t] is in (the call that made the outermost one passing it
+    on), or [t] itself. An argument is resolved there, never again by what an
+    inner specialisation's code can see. *)
+val resolver_of : t -> Module_path.t -> t

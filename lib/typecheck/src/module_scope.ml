@@ -187,7 +187,8 @@ and t =
   }
 
 and argument_view =
-  { names : Canonical_name.Set.t Lazy.t
+  { args : Module_path.t list
+  ; names : Canonical_name.Set.t Lazy.t
   ; seen_from : t
   }
 
@@ -7215,7 +7216,8 @@ let with_viewer_of ~viewer (target : t) : t =
 
 module Argument_view = struct
   type nonrec t = argument_view =
-    { names : Canonical_name.Set.t Lazy.t
+    { args : Module_path.t list
+    ; names : Canonical_name.Set.t Lazy.t
     ; seen_from : t
     }
 end
@@ -7225,3 +7227,12 @@ let with_argument_view view t =
 ;;
 
 let argument_views t = t.argument_views
+
+let rec resolver_of t path =
+  match
+    List.find t.argument_views ~f:(fun view ->
+      List.mem view.args path ~equal:Module_path.equal)
+  with
+  | Some view -> resolver_of view.seen_from path
+  | None -> t
+;;

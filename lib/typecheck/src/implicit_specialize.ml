@@ -12,7 +12,11 @@ let rec materialize_static_module
   match resolved with
   | Static path ->
     Program_env.import_module program path;
-    (match Module_scope.find_module_at_path viewpoint path with
+    (match
+       Module_scope.find_module_at_path
+         (Module_scope.resolver_of viewpoint path)
+         path
+     with
      | Some m -> Ok (Module_scope.path m, m)
      | None ->
        Error
@@ -69,6 +73,7 @@ and local_module_of_static
   : Local_module.t
   =
   Program_env.import_module program mod_path;
+  let viewpoint = Module_scope.resolver_of viewpoint mod_path in
   match Module_scope.find_module_at_path viewpoint mod_path with
   | None -> Local_module.empty ~path:mod_path ()
   | Some mod_scope ->
@@ -160,7 +165,8 @@ and specialize_toplevel_static
         else
           Some
             ( template.implicit_params
-            , List.map arg_paths ~f:(fun p -> p, viewpoint) )
+            , List.map arg_paths ~f:(fun p ->
+                p, Module_scope.resolver_of viewpoint p) )
       in
       let spec_tl =
         Toplevel_binding.create
