@@ -98,6 +98,17 @@ and specialize_toplevel_static
   (resolved_args : Implicit_resolve.Resolved.t list)
   : (Toplevel_binding.t, Typecheck_error.t) Result.t
   =
+  (* A specialisation replays its generic check's choices, which a failed check
+     may not have made: one of a failed toplevel is not made, as the call of it
+     fails with it. *)
+  let%bind.Result () =
+    match template.state with
+    | Done { component; _ } ->
+      (match Component.failed component with
+       | Some reported -> Error (Typecheck_error.already_reported reported)
+       | None -> Ok ())
+    | Unchecked | In_progress _ -> Ok ()
+  in
   let%bind.Result arg_path_and_scopes =
     List.map resolved_args ~f:(fun r ->
       materialize_static_module program ~viewpoint ~loc r)

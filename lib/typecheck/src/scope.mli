@@ -233,6 +233,11 @@ val embeddable
   -> finality:Var_layout.Finality.t
   -> [ `No | `Wait | `Yes ]
 
+(** The scope of compile-time code (a splice's or a macro's) written outside any
+    quote in [t]: run while [t] is checked, so not part of a generic body that
+    only its specialisations run, even where [t] is. *)
+val compile_time_outside : t -> t
+
 val fresh_ty : Fresh.t -> t -> Type.ty
 val join_ty : Fresh.t -> t -> Type.ty
 val fresh_row : Fresh.t -> t -> Type.row

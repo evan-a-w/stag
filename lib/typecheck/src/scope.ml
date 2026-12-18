@@ -473,6 +473,22 @@ let embeddable t ty mode ~known_stage ~(finality : Var_layout.Finality.t) =
 ;;
 
 let fresh_ty ids t = Type.TVar (Fresh.var ids ~rank:t.rank)
+
+let compile_time_outside t =
+  { t with
+    level = t.level - 1
+  ; yield_target = Outside
+  ; in_generic_implicit_body = false
+  ; annotation_vars =
+      Type_env.Annotation_vars.create
+        t.program.type_env
+        ~module_:t.module_
+        ~rank:t.rank
+  ; pending_splices = Pending_splices.create ()
+  ; pending_implicits = Pending_implicits.create ()
+  }
+;;
+
 let join_ty ids t = Type.TVar (Unify.join_var ids ~rank:t.rank)
 let fresh_row ids t = Type.RVar (Fresh.var ids ~rank:t.rank)
 let fresh_presence ids t = Type.PVar (Fresh.var ids ~rank:t.rank)

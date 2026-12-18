@@ -320,3 +320,41 @@ let _ = print_int (M.inner ()); print_int (outer ())
 |};
   [%expect {| 712 |}]
 ;;
+
+let%expect_test "a splice run while a function with implicit parameters is \
+                 checked resolves its own implicit arguments"
+  =
+  diff_source
+    ~js:true
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : t) = Int.to_string x
+end
+let show_it {S : Show} (x : S.t) = S.show x
+let spliced {C : Copy with type t = int} (x : C.t) : string =
+  let _ = C.copy x in
+  .~(.< show_it 41 >.)
+let never_called {C : Copy with type t = int} (x : C.t) : string =
+  let _ = C.copy x in
+  .~(.< show_it 42 >.)
+let mixed {C : Copy with type t = int} (x : C.t) : string =
+  String.append (.~(.< show_it 4 >.)) (show_it (C.copy x))
+let run_at_check {C : Copy with type t = int} (x : C.t) : string =
+  let _ = C.copy x in
+  .~(let n = String.length (show_it 12345) in .< show_it n >.)
+let _ =
+  print_endline (spliced 1);
+  print_endline (mixed 11);
+  print_endline (run_at_check 6)
+|};
+  [%expect {|
+    41
+    411
+    5
+    |}]
+;;

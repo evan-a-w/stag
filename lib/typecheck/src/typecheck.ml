@@ -7455,17 +7455,7 @@ and splice_type
       , fun check -> Mode_rules.Splice.code ~code:quote.mode check )
     | None ->
       (* Run once checked, so of a binding group of its own. *)
-      ( { scope with
-          level = scope.level - 1
-        ; yield_target = Outside
-        ; annotation_vars =
-            Type_env.Annotation_vars.create
-              scope.program.type_env
-              ~module_:scope.module_
-              ~rank:scope.rank
-        ; pending_splices = Pending_splices.create ()
-        ; pending_implicits = Pending_implicits.create ()
-        }
+      ( Scope.compile_time_outside scope
       , fun check -> check (Mode_rules.Expected.fresh modes) )
   in
   let mark = Program_env.mark scope.program in
@@ -9256,19 +9246,7 @@ and apply_macro_type
       Type_env.without_active_implicit_modes program.type_env ~f:(fun () ->
         match scope.quote with
         | None ->
-          let outside =
-            { scope with
-              level = scope.level - 1
-            ; yield_target = Outside
-            ; annotation_vars =
-                Type_env.Annotation_vars.create
-                  program.type_env
-                  ~module_:scope.module_
-                  ~rank:scope.rank
-            ; pending_splices = Pending_splices.create ()
-            ; pending_implicits = Pending_implicits.create ()
-            }
-          in
+          let outside = Scope.compile_time_outside scope in
           let outside, macro_expr =
             match scope.functor_body_site with
             | None -> outside, macro_expr
