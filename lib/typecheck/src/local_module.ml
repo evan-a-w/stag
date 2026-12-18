@@ -1288,6 +1288,7 @@ let match_and_pack
 ;;
 
 let seal
+  ?(strengthen = false)
   ?find_outer_local
   fresh
   (program : Program_env.t)
@@ -1301,7 +1302,11 @@ let seal
   (compiled_sig : Compiled_sig.t)
   : t
   =
-  let target_root = Module_path.local ~id:local_id ~name ~rank [] in
+  let target_root =
+    if strengthen
+    then source.path
+    else Module_path.local ~id:local_id ~name ~rank []
+  in
   let is_static = Option.is_some source.real_scope in
   (match source.real_scope with
    | Some static_mod ->
@@ -1452,13 +1457,15 @@ let seal
               | Abstract, None -> true
               | _ -> false
             in
-            Type_env.declare_local_type
-              ~unsized_abstract
-              ?runtime_decl
-              program.type_env
-              viewpoint
-              sealed_cn
-              sealed_decl;
+            if not strengthen
+            then
+              Type_env.declare_local_type
+                ~unsized_abstract
+                ?runtime_decl
+                program.type_env
+                viewpoint
+                sealed_cn
+                sealed_decl;
             let constructors =
               match sealed_kind with
               | Variant ctors ->
@@ -1495,7 +1502,11 @@ let seal
                 ~type_map
                 val_.scheme
             in
-            let sealed_ty = apply_seal_subst val_.scheme in
+            let sealed_ty =
+              if strengthen
+              then expected_ty_concrete
+              else apply_seal_subst val_.scheme
+            in
             let acc =
               match find_value program src [ val_.name ] with
               | None ->

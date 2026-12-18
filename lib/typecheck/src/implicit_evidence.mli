@@ -52,8 +52,4 @@ module Decision : sig
     | Selected of proof
     | Introduce of Canonical_name.t
   [@@deriving equal, sexp_of]
-
-  (** Equal up to a consistent renaming of [Self] ids (as fresh ones from two
-      checks of the same code differ). *)
-  val equal_modulo_self : t -> t -> bool
 end

@@ -34,14 +34,13 @@ let run_checks t =
   done
 ;;
 
-let rec forward t ~outer =
+let forward t ~outer =
+  let outer = target outer in
   if not (phys_equal t outer)
   then (
-    Queue.iter t.items ~f:(add outer);
+    Queue.iter t.items ~f:(Queue.enqueue outer.items);
     Queue.clear t.items;
-    Queue.iter t.checks ~f:(add_check outer);
+    Queue.iter t.checks ~f:(Queue.enqueue outer.checks);
     Queue.clear t.checks;
-    match outer.forward with
-    | Some outer -> forward t ~outer
-    | None -> t.forward <- Some outer)
+    t.forward <- Some outer)
 ;;

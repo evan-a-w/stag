@@ -1326,6 +1326,7 @@ and check_toplevel_in
           ; local_implicit_funs = String.Map.empty
           ; local_spec_memo = Scope.Local_spec_key.Table.create ()
           ; local_struct = None
+          ; expanding_functors = Module_path.Set.empty
           ; implicit_instance = None
           ; quote = None
           ; module_ = toplevel.module_
@@ -1384,6 +1385,7 @@ and check_toplevel_in
                ; init_mode = mode_var
                ; held = None
                ; body = None
+               ; pending_implicits = base_scope.pending_implicits
                ; partials = []
                ; recursive = false
                ; sites
@@ -1571,6 +1573,7 @@ and check_toplevel_in
                   ; init_mode = rules.value
                   ; held = rules.held
                   ; body = None
+                  ; pending_implicits = scope.pending_implicits
                   ; partials = []
                   ; recursive = false
                   ; sites
@@ -5374,12 +5377,11 @@ and specialize_inline_expr
             let spec_module =
               Module_scope.with_viewer_of ~viewer:after_scope.module_ def_module
               |> Module_scope.with_argument_view
-                   (Type_env.argument_view
-                      after_scope.program.type_env
-                      ~viewpoint:after_scope.module_
-                      ~inside:def_module
-                      (List.map arg_infos ~f:(fun ((lm : Local_module.t), _) ->
-                         lm.path)))
+                   { seen_from = after_scope.module_
+                   ; args =
+                       List.map arg_infos ~f:(fun ((lm : Local_module.t), _) ->
+                         lm.path)
+                   }
             in
             let spec_base =
               { after_scope with
@@ -6016,6 +6018,7 @@ and instantiate_and_defer_implicit
                           let upper = at_spec (open_at_viewpoint call_ty) in
                           ignore
                             (subtypes_specialisation
+                               ~template:toplevel
                                ?viewpoint
                                t
                                scope
@@ -8495,7 +8498,15 @@ and coroutine_type
    ([instance_uses]) and its values have the types the code's have there
    ([same_held]), and frames of both are resumed through the frame
    ([Frames.mark_resumed_through_frame]). *)
-and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
+and subtypes_specialisation
+  ?(template : Toplevel_binding.t option)
+  ?viewpoint
+  t
+  (scope : Scope.t)
+  ~lower
+  ~upper
+  ~loc
+  =
   let literals = Queue.create () in
   let in_upper = Coroutine_id.Hash_set.create () in
   let seal_failed (value : Canonical_name.t) =
@@ -8538,7 +8549,7 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
     Scope.subtypes ?viewpoint t scope ~lower ~upper ~loc
   in
   let result = subtypes ~lower ~upper in
-  Queue.iter literals ~f:(fun (var, literal, args) ->
+  let check_literal pending (var, literal, args) =
     let own = Type.TFrame { id = Literal literal; args } in
     match Type.canonical_ty var with
     | TFrame { id = Literal code; args = code_args }
@@ -8579,9 +8590,22 @@ and subtypes_specialisation ?viewpoint t (scope : Scope.t) ~lower ~upper ~loc =
        with
        | Some _, Some _, Some _ -> share ()
        | None, _, _ | _, None, _ | _, _, None ->
-         Scope.add_pending_check scope share)
-    | _ -> ignore (subtypes ~lower:own ~upper:var : bool));
-  result
+         Pending_implicits.add_check pending share)
+    | _ -> ignore (subtypes ~lower:own ~upper:var : bool)
+  in
+  (* During recursion the specialisation may finish first. Let the generic body
+     determine its own frame before relating the two literals. *)
+  match template with
+  | Some { state = In_progress { body = None; pending_implicits; _ }; _ } ->
+    if not (Queue.is_empty literals)
+    then (
+      Pending_implicits.add_check pending_implicits (fun () ->
+        Queue.iter literals ~f:(check_literal pending_implicits));
+      Pending_implicits.forward scope.pending_implicits ~outer:pending_implicits);
+    result
+  | _ ->
+    Queue.iter literals ~f:(check_literal scope.pending_implicits);
+    result
 
 (* Whether [code]'s frame at [code_args] holds values of the same types, alike,
    as [literal]'s, a specialisation's copy of it, at [args]. *)

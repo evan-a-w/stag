@@ -103,6 +103,7 @@ type t =
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
   ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
   ; local_struct : Local_module.t option
+  ; expanding_functors : Module_path.Set.t
   ; implicit_instance : Type_env.Implicit_instance.t option
   (** Of the implicit module whose body an application of it checks. *)
   ; quote : quote option
