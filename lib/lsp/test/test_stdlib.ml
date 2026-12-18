@@ -40,38 +40,82 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
     [%expect
       {|
       opened stag/stdlib/prelude/prelude.stag
+      opened stag/stdlib/core/bitset.stag
       opened stag/stdlib/core/bool.stag
+      opened stag/stdlib/core/buffer.stag
+      opened stag/stdlib/core/bytes.stag
       opened stag/stdlib/core/char.stag
       opened stag/stdlib/core/copy.stag
       opened stag/stdlib/core/copy_free_derive.stag
+      opened stag/stdlib/core/deque.stag
+      opened stag/stdlib/core/doubly_linked.stag
       opened stag/stdlib/core/free.stag
+      opened stag/stdlib/core/graph.stag
+      opened stag/stdlib/core/hash_set.stag
+      opened stag/stdlib/core/hashtbl.stag
+      opened stag/stdlib/core/heap.stag
       opened stag/stdlib/core/int.stag
+      opened stag/stdlib/core/intern.stag
       opened stag/stdlib/core/list.stag
       opened stag/stdlib/core/lru.stag
       opened stag/stdlib/core/map.stag
+      opened stag/stdlib/core/memo.stag
+      opened stag/stdlib/core/multimap.stag
+      opened stag/stdlib/core/nonempty_list.stag
       opened stag/stdlib/core/option.stag
+      opened stag/stdlib/core/ordered_map.stag
+      opened stag/stdlib/core/queue.stag
       opened stag/stdlib/core/result.stag
+      opened stag/stdlib/core/seq.stag
+      opened stag/stdlib/core/set.stag
       opened stag/stdlib/core/sexp.stag
       opened stag/stdlib/core/sexp_derive.stag
       opened stag/stdlib/core/sexp_parser.stag
       opened stag/stdlib/core/sexp_printer.stag
+      opened stag/stdlib/core/stack.stag
       opened stag/stdlib/core/string.stag
+      opened stag/stdlib/core/trie.stag
+      opened stag/stdlib/core/union_find.stag
+      opened stag/stdlib/core/vec.stag
+      opened stag/stdlib/core/worklist.stag
+      opened stag/stdlib/core/bitset.stagi
       opened stag/stdlib/core/bool.stagi
+      opened stag/stdlib/core/buffer.stagi
+      opened stag/stdlib/core/bytes.stagi
       opened stag/stdlib/core/char.stagi
       opened stag/stdlib/core/copy.stagi
       opened stag/stdlib/core/copy_free_derive.stagi
+      opened stag/stdlib/core/deque.stagi
+      opened stag/stdlib/core/doubly_linked.stagi
       opened stag/stdlib/core/free.stagi
+      opened stag/stdlib/core/graph.stagi
+      opened stag/stdlib/core/hash_set.stagi
+      opened stag/stdlib/core/hashtbl.stagi
+      opened stag/stdlib/core/heap.stagi
       opened stag/stdlib/core/int.stagi
+      opened stag/stdlib/core/intern.stagi
       opened stag/stdlib/core/list.stagi
       opened stag/stdlib/core/lru.stagi
       opened stag/stdlib/core/map.stagi
+      opened stag/stdlib/core/memo.stagi
+      opened stag/stdlib/core/multimap.stagi
+      opened stag/stdlib/core/nonempty_list.stagi
       opened stag/stdlib/core/option.stagi
+      opened stag/stdlib/core/ordered_map.stagi
+      opened stag/stdlib/core/queue.stagi
       opened stag/stdlib/core/result.stagi
+      opened stag/stdlib/core/seq.stagi
+      opened stag/stdlib/core/set.stagi
       opened stag/stdlib/core/sexp.stagi
       opened stag/stdlib/core/sexp_derive.stagi
       opened stag/stdlib/core/sexp_parser.stagi
       opened stag/stdlib/core/sexp_printer.stagi
+      opened stag/stdlib/core/stack.stagi
       opened stag/stdlib/core/string.stagi
+      opened stag/stdlib/core/trie.stagi
+      opened stag/stdlib/core/union_find.stagi
+      opened stag/stdlib/core/vec.stagi
+      opened stag/stdlib/core/worklist.stagi
       |}];
     let prelude = "stag/stdlib/prelude/prelude.stag" in
     let list = "stag/stdlib/core/list.stag" in
@@ -84,8 +128,8 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
     at client list "let length" ~offset:4 ~f:Client.print_declaration;
     [%expect
       {|
-      61:12 61:12-61:27 ```stag raise : exn -> 'a ```
-      61:22 61:12-61:27 ```stag raise : exn -> 'a ```
+      68:12 68:12-68:27 ```stag raise : exn -> 'a ```
+      68:22 68:12-68:27 ```stag raise : exn -> 'a ```
       15:36 15:32-15:40 ```stag Core.Int.succ : int -> int ```
       15:36 -> stag/stdlib/core/int.stag 22:4-22:8
       15:36 -> stag/stdlib/core/int.stagi 21:4-21:8
@@ -125,6 +169,27 @@ let%expect_test "errors in the prelude's sources are located in them" =
          ~with_:"let succc");
     [%expect
       {|
+      diagnostics stag/stdlib/core/bitset.stag:
+        10:17-10:25 error: Unbound value Int.succ
+        65:22-65:30 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/bytes.stag:
+        30:12-30:20 error: Unbound value Int.succ
+        50:12-50:20 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/deque.stag:
+        23:16-23:24 error: Unbound value Int.succ
+        39:14-39:22 error: Unbound value Int.succ
+        45:14-45:22 error: Unbound value Int.succ
+        93:12-93:20 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/doubly_linked.stag:
+        45:16-45:24 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/graph.stag:
+        71:14-71:22 error: Unbound value Int.succ
+        141:14-141:22 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/hashtbl.stag:
+        64:16-64:24 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/heap.stag:
+        40:15-40:23 error: Unbound value Int.succ
+        44:18-44:26 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/int.stagi:
         21:4-21:8 error: The value succ of the signature is not defined by the module
       diagnostics stag/stdlib/core/list.stag (version 3):
@@ -133,6 +198,8 @@ let%expect_test "errors in the prelude's sources are located in them" =
         113:34-113:42 error: Unbound value Int.succ
         130:14-130:22 error: Unbound value Int.succ
         175:14-175:22 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/nonempty_list.stag:
+        14:15-14:23 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp.stag:
         49:28-49:36 error: Unbound value Int.succ
         50:33-50:41 error: Unbound value Int.succ
@@ -191,6 +258,12 @@ let%expect_test "errors in the prelude's sources are located in them" =
         204:14-204:22 error: Unbound value Int.succ
         204:27-204:35 error: Unbound value Int.succ
         213:39-213:47 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/trie.stag:
+        17:36-17:44 error: Unbound value Int.succ
+        46:21-46:29 error: Unbound value Int.succ
+        65:36-65:44 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/vec.stag:
+        49:12-49:20 error: Unbound value Int.succ
       |}];
     Client.did_change client int ~version:3 (contents int);
     let prelude = "stag/stdlib/prelude/prelude.stag" in
@@ -202,13 +275,23 @@ let%expect_test "errors in the prelude's sources are located in them" =
       ("let x = Prim.Nope.nope\n" ^ contents prelude);
     [%expect
       {|
+      diagnostics stag/stdlib/core/bitset.stag: none
+      diagnostics stag/stdlib/core/bytes.stag: none
+      diagnostics stag/stdlib/core/deque.stag: none
+      diagnostics stag/stdlib/core/doubly_linked.stag: none
+      diagnostics stag/stdlib/core/graph.stag: none
+      diagnostics stag/stdlib/core/hashtbl.stag: none
+      diagnostics stag/stdlib/core/heap.stag: none
       diagnostics stag/stdlib/core/int.stagi: none
       diagnostics stag/stdlib/core/list.stag (version 3): none
+      diagnostics stag/stdlib/core/nonempty_list.stag: none
       diagnostics stag/stdlib/core/sexp.stag: none
       diagnostics stag/stdlib/core/sexp_derive.stag: none
       diagnostics stag/stdlib/core/sexp_parser.stag: none
       diagnostics stag/stdlib/core/sexp_printer.stag: none
       diagnostics stag/stdlib/core/string.stag: none
+      diagnostics stag/stdlib/core/trie.stag: none
+      diagnostics stag/stdlib/core/vec.stag: none
       diagnostics stag/stdlib/prelude/prelude.stag (version 2):
         0:8-0:22 error: Unbound value Prim.Nope.nope
       |}])
@@ -830,28 +913,62 @@ let%expect_test "stag, stag-build and the server agree on the prelude a \
         stag/proj/app/stag
         stag/proj/lib/stag
         stag/stdlib/prelude/prelude.stag
+        stag/stdlib/core/bitset.stag
+        stag/stdlib/core/bitset.stagi
         stag/stdlib/core/bool.stag
         stag/stdlib/core/bool.stagi
+        stag/stdlib/core/buffer.stag
+        stag/stdlib/core/buffer.stagi
+        stag/stdlib/core/bytes.stag
+        stag/stdlib/core/bytes.stagi
         stag/stdlib/core/char.stag
         stag/stdlib/core/char.stagi
         stag/stdlib/core/copy.stag
         stag/stdlib/core/copy.stagi
         stag/stdlib/core/copy_free_derive.stag
         stag/stdlib/core/copy_free_derive.stagi
+        stag/stdlib/core/deque.stag
+        stag/stdlib/core/deque.stagi
+        stag/stdlib/core/doubly_linked.stag
+        stag/stdlib/core/doubly_linked.stagi
         stag/stdlib/core/free.stag
         stag/stdlib/core/free.stagi
+        stag/stdlib/core/graph.stag
+        stag/stdlib/core/graph.stagi
+        stag/stdlib/core/hash_set.stag
+        stag/stdlib/core/hash_set.stagi
+        stag/stdlib/core/hashtbl.stag
+        stag/stdlib/core/hashtbl.stagi
+        stag/stdlib/core/heap.stag
+        stag/stdlib/core/heap.stagi
         stag/stdlib/core/int.stag
         stag/stdlib/core/int.stagi
+        stag/stdlib/core/intern.stag
+        stag/stdlib/core/intern.stagi
         stag/stdlib/core/list.stag
         stag/stdlib/core/list.stagi
         stag/stdlib/core/lru.stag
         stag/stdlib/core/lru.stagi
         stag/stdlib/core/map.stag
         stag/stdlib/core/map.stagi
+        stag/stdlib/core/memo.stag
+        stag/stdlib/core/memo.stagi
+        stag/stdlib/core/multimap.stag
+        stag/stdlib/core/multimap.stagi
+        stag/stdlib/core/nonempty_list.stag
+        stag/stdlib/core/nonempty_list.stagi
         stag/stdlib/core/option.stag
         stag/stdlib/core/option.stagi
+        stag/stdlib/core/ordered_map.stag
+        stag/stdlib/core/ordered_map.stagi
+        stag/stdlib/core/queue.stag
+        stag/stdlib/core/queue.stagi
         stag/stdlib/core/result.stag
         stag/stdlib/core/result.stagi
+        stag/stdlib/core/seq.stag
+        stag/stdlib/core/seq.stagi
+        stag/stdlib/core/set.stag
+        stag/stdlib/core/set.stagi
         stag/stdlib/core/sexp.stag
         stag/stdlib/core/sexp.stagi
         stag/stdlib/core/sexp_derive.stag
@@ -860,8 +977,18 @@ let%expect_test "stag, stag-build and the server agree on the prelude a \
         stag/stdlib/core/sexp_parser.stagi
         stag/stdlib/core/sexp_printer.stag
         stag/stdlib/core/sexp_printer.stagi
+        stag/stdlib/core/stack.stag
+        stag/stdlib/core/stack.stagi
         stag/stdlib/core/string.stag
         stag/stdlib/core/string.stagi
+        stag/stdlib/core/trie.stag
+        stag/stdlib/core/trie.stagi
+        stag/stdlib/core/union_find.stag
+        stag/stdlib/core/union_find.stagi
+        stag/stdlib/core/vec.stag
+        stag/stdlib/core/vec.stagi
+        stag/stdlib/core/worklist.stag
+        stag/stdlib/core/worklist.stagi
         |}];
       let stanza = "(executable (name app) (libraries lib))" in
       Out_channel.write_all
