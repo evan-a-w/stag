@@ -657,6 +657,136 @@ let _ = g ()
   [%expect {| 12 |}]
 ;;
 
+let%expect_test "a returned template still waiting for its ancestor's checks" =
+  diff_source
+    ~js:true
+    {|
+module M : Copy with type t = int = struct
+  type t = int
+  let free (_ : t @ local) = ()
+  let copy (x : t) = x
+end
+let a {A : Copy with type t = int} (n : int) : int =
+  match n with 0 -> 1 | _ -> helper (Int.sub n 1)
+let helper (n : int) : int =
+  let mut co = b {M} n in
+  let _ = resume (&co) () in
+  let mut co2 = copy co in
+  free co2;
+  match resume (&co) () with Return v -> v | Yield v -> v
+let b {B : Copy with type t = int} (n : int) =
+  let r = a {M} n in
+  fun (_ : unit) => (yield 0; B.free n; r)
+let _ = print_endline (Int.to_string (a {M} 2))
+|};
+  [%expect {| 1 |}]
+;;
+
+let%expect_test "resumed specialisation uses the component owning a caller's \
+                 frame"
+  =
+  let preamble =
+    {|
+module M : Copy with type t = int = struct
+  type t = int
+  let free (_ : t @ local) = ()
+  let copy (x : t) = x
+end
+|}
+  in
+  let caller =
+    {|
+let a {A : Copy with type t = int} (n : int) : int =
+  match n with 0 -> 1 | _ -> helper (Int.sub n 1)
+let helper (n : int) : int =
+  let mut co = b {M} (fun (_ : unit) => (yield 0; 1)) n in
+  let _ = resume (&co) () in
+  let mut co2 = copy co in
+  free co2;
+  match resume (&co) () with Return v -> v | Yield v -> v
+|}
+  in
+  let template =
+    {|
+let b {B : Copy with type t = int} {C : Copy} (x : C.t) (n : int) =
+  let r = a {M} n in
+  fun (_ : unit) => (yield 0; B.free n; C.free x; r)
+|}
+  in
+  let run = {|let _ = print_endline (Int.to_string (a {M} 2))|} in
+  diff_source ~js:true (preamble ^ caller ^ template ^ run);
+  diff_source ~js:true (preamble ^ template ^ caller ^ run);
+  [%expect {|
+    1
+    1
+    |}]
+;;
+
+let%expect_test "resuming an inline call with a local argument" =
+  diff_source
+    ~js:true
+    {|
+module M : Copy with type t = int = struct
+  type t = int
+  let free (_ : t @ local) = ()
+  let copy (x : t) = x
+end
+let a {A : Copy with type t = int} (n : int) : int =
+  match n with 0 -> 1 | _ -> helper (Int.sub n 1)
+let helper (n : int) : int =
+  let module Local = struct
+    type t = int
+    let free (_ : t @ local) = ()
+    let copy (x : t) = Int.add x n
+  end in
+  let mut co = b {Local} n in
+  let _ = resume (&co) () in
+  let mut co2 = copy co in
+  free co2;
+  match resume (&co) () with Return v -> v | Yield v -> v
+let b {B : Copy with type t = int} (n : int) =
+  let r = a {M} n in
+  fun (_ : unit) => (yield 0; B.free n; r)
+let _ = print_endline (Int.to_string (a {M} 2))
+|};
+  [%expect {| 1 |}]
+;;
+
+let%expect_test "a recursive template holds a live abstract value" =
+  diff_source
+    ~js:true
+    {|
+module type Mk = sig
+  type t
+  val make : 'b -> t
+  val get : 'b -> t -> int
+end
+module Big = struct
+  type t = { a : int; b : int }
+  let make (_ : 'b) = { a = 1; b = 2 }
+  let get (_ : 'b) (x : t) = Int.add x.a x.b
+end
+module Small = struct
+  type t = int
+  let make (_ : 'b) = 7
+  let get (_ : 'b) (x : t) = x
+end
+let go {K : Mk} (n : int) =
+  (match n with 0 -> () | _ -> helper ());
+  fun (_ : unit) => (let y = K.make () in yield 0; K.get () y)
+let helper (_ : unit) : unit =
+  let mut a = go {Big} 0 in
+  let mut b = go {Small} 0 in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+  print_endline (Int.to_string (Int.add ra rb))
+let _ = helper ()
+|};
+  [%expect {| 10 |}]
+;;
+
 let%expect_test "copying a recursive result inside another coroutine" =
   diff_source
     ~js:true
