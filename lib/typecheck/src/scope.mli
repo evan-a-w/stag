@@ -95,6 +95,21 @@ module Local_spec_key : sig
   include Hashable.S_plain with type t := t
 end
 
+module Inline_call : sig
+  module Slot : sig
+    type t =
+      { index : int
+      ; source : int option
+      ; parameter : Env.Entry.t
+      }
+  end
+
+  type t =
+    { modules : Local_module.t list
+    ; call : (Slot.t list -> Env.Entry.t -> Typed.Expr.t) -> Typed.Expr.t
+    }
+end
+
 type t =
   { program : Program_env.t
   ; level : Env.Level.t
@@ -105,7 +120,7 @@ type t =
   ; local_implicits : Implicit_resolve.Local_implicit.t list list
   ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
-  ; local_spec_memo : (Env.Entry.t * Local_module.t list) Local_spec_key.Table.t
+  ; local_spec_memo : Inline_call.t Local_spec_key.Table.t
   ; local_struct : Local_module.t option
   ; expanding_functors : Module_path.Set.t
   ; implicit_instance : Type_env.Implicit_instance.t option

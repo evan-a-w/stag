@@ -2456,28 +2456,22 @@ let let_module_type
               , effective_me.txt
               , explicit_compiled_sig )
             with
-            | Some choices, Some site, Struct _, Some (Sig { items; _ } as sig_)
-              when implicit_
-                   && List.for_all items ~f:(function
-                     | Compiled_sig.Item.Type
-                         { decl = { kind = Alias _; params = []; _ }; _ } ->
-                       true
-                     | Val v -> not v.mut_
-                     | _ -> false) ->
-              (* A package binds the signature's self path, so only its external
-                 dependencies distinguish checks of this declaration. *)
+            | Some choices, Some site, Struct _, Some (Sig { self; items; _ })
+              when implicit_ ->
               let evidence_site =
-                let%bind.Option signature =
-                  Package_sig.of_compiled_sig t scope.program.type_env ~loc sig_
-                  |> Result.ok
+                let%map.Option signature =
+                  Package_sig.evidence_key
+                    t
+                    scope.program.type_env
+                    ~viewpoint:scope.module_
+                    ~loc
+                    ~self
+                    items
                 in
-                let signature = Type_key.Moded.of_ty (TPackage signature) in
-                Option.some_if
-                  (Type_key.Moded.is_closed signature)
-                  { Local_module.Evidence_site.template = choices.template
-                  ; site
-                  ; signature
-                  }
+                { Local_module.Evidence_site.template = choices.template
+                ; site
+                ; signature
+                }
               in
               { lm with evidence_site }
             | _ -> lm

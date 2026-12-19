@@ -37,6 +37,7 @@ type t =
   }
 
 val params : t -> Param.t list
+val prepend : Scope.t -> t -> (Typed.Ident.t * Type.ty * Mode.Var.t) list -> t
 
 (** An annotation that fails to elaborate is reported, and ignored. Mode
     annotations on the arguments, and with [res_mode] on the result, bound their
@@ -44,8 +45,7 @@ val params : t -> Param.t list
     body are arguments of the same function. An unannotated result is the join
     of what is used at it with [~result:`Join] (a mutable value's). *)
 val create
-  :  ?evidence:(Typed.Ident.t * Type.ty * Mode.Var.t) list
-  -> ?merge:bool
+  :  ?merge:bool
   -> ?result:[ `Fresh | `Join ]
   -> ?c_export:bool
   -> Fresh.t

@@ -7,7 +7,8 @@ module Evidence_site : sig
   type t =
     { template : Canonical_name.t
     ; site : int list
-    ; signature : Type_key.Moded.t [@hash.ignore]
+    ; signature : Type_key.Moded.t * Type_key.Moded.t * Type_key.Moded.t
+         [@hash.ignore]
     }
   [@@deriving compare, equal, hash, sexp_of]
 end

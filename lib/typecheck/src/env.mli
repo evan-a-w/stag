@@ -53,6 +53,7 @@ module Entry : sig
     ; defining : bool
     (** Used in its own definition, so its mode isn't final: nothing is decided
         by its current bounds. *)
+    ; evidence : ((int * (unit -> t)) option[@sexp.opaque])
     ; sealed : bool
     (** Seen through a module seal whose signature replaced [scheme] with the
         signature's type, independent of the implementation's [awaiting.uses]. *)

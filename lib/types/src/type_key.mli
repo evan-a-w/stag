@@ -186,7 +186,11 @@ module Moded : sig
 
   (** Of the type with each mode variable [fix] gives a point fixed to it, as
       [Type.fix_modes] fixes it. *)
-  val of_ty : ?fix:(Mode.Var.t -> Mode.Const.t option) -> Type.ty -> t
+  val of_ty
+    :  ?expand_abbreviations:bool
+    -> ?fix:(Mode.Var.t -> Mode.Const.t option)
+    -> Type.ty
+    -> t
 
   (** Whether the type has no mode variables (also in its variables'
       constraints, which [fix] does not fix, as [Type.fix_modes] doesn't), no
