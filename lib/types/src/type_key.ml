@@ -221,7 +221,7 @@ module Ctx = struct
     ; struct_ids : int Int.Table.t
     ; row_vars : int Int.Table.t
     ; pres_vars : int Int.Table.t
-    ; mode_vars : int Int.Table.t
+    ; mode_vars : (int * Mode.Var.t) Int.Table.t
     ; self_ids : int Int.Table.t
     ; mutable bound_ty_params : int Int.Map.t
     ; mutable bound_row_params : int Int.Map.t
@@ -314,6 +314,12 @@ module Ctx = struct
       i
   ;;
 
+  let mode_index t var =
+    fst
+      (Hashtbl.find_or_add t.mode_vars (Mode.Var.id var) ~default:(fun () ->
+         Hashtbl.length t.mode_vars, var))
+  ;;
+
   let side_key t ~fix (side : Arrow_modes.Side.t) : Mode_key.t =
     match Arrow_modes.Side.fix side ~fix with
     | Fixed const -> Fixed const
@@ -322,7 +328,7 @@ module Ctx = struct
       let n =
         match Map.find t.bound_mode_params id with
         | Some n -> n
-        | None -> intern t.mode_vars id
+        | None -> mode_index t var
       in
       Var n
     | Var_at { var; locality; why = _ } ->
@@ -330,7 +336,7 @@ module Ctx = struct
       let n =
         match Map.find t.bound_mode_params id with
         | Some n -> n
-        | None -> intern t.mode_vars id
+        | None -> mode_index t var
       in
       Var_at { var = n; locality }
   ;;
@@ -399,7 +405,7 @@ and mode_arg (ctx : Ctx.t) (m : Mode_arg.t) : Mode_arg_key.t =
        let n =
          match Map.find ctx.bound_mode_params id with
          | Some n -> n
-         | None -> Ctx.intern ctx.mode_vars id
+         | None -> Ctx.mode_index ctx v
        in
        Var n)
 
@@ -737,7 +743,7 @@ module Moded = struct
          | Present | Absent -> false))
   ;;
 
-  let of_ty ?expand_abbreviations ?fix t =
+  let build ?expand_abbreviations ?fix t =
     let moded =
       { Moded_ctx.modes = Queue.create ()
       ; vars = Queue.create ()
@@ -746,22 +752,40 @@ module Moded = struct
     in
     let ctx = Ctx.create ?expand_abbreviations ~moded ?fix () in
     let ty = ty ctx t in
-    { ty
-    ; modes = Queue.to_list moded.modes
-    ; vars =
-        Queue.to_list moded.vars
-        |> List.map ~f:(fun slot -> Option.value_exn !slot)
-    ; mode_vars = Hashtbl.length ctx.mode_vars
-    ; bounded_from_outside = bounded_from_outside ctx moded
-    }
+    ( ctx
+    , { ty
+      ; modes = Queue.to_list moded.modes
+      ; vars =
+          Queue.to_list moded.vars
+          |> List.map ~f:(fun slot -> Option.value_exn !slot)
+      ; mode_vars = Hashtbl.length ctx.mode_vars
+      ; bounded_from_outside = bounded_from_outside ctx moded
+      } )
   ;;
 
-  let is_closed { ty = _; modes = _; vars; mode_vars; bounded_from_outside } =
-    mode_vars = 0
-    && (not bounded_from_outside)
+  let of_ty ?expand_abbreviations ?fix t =
+    snd (build ?expand_abbreviations ?fix t)
+  ;;
+
+  let closed_variables { vars; bounded_from_outside; _ } =
+    (not bounded_from_outside)
     && List.for_all vars ~f:(function
       | Var_state.Generic _ -> true
       | Unbound -> false)
+  ;;
+
+  let is_closed key = key.mode_vars = 0 && closed_variables key
+
+  let closed_scheme ty =
+    let ctx, key = build ~expand_abbreviations:true ty in
+    let modes =
+      Hashtbl.data ctx.mode_vars
+      |> List.sort ~compare:(fun (i, _) (j, _) -> Int.compare i j)
+      |> List.map ~f:snd
+    in
+    if List.for_all modes ~f:Mode.Var.is_generic && closed_variables key
+    then Some (key, Mode.Var.Scheme_key.create modes)
+    else None
   ;;
 end
 

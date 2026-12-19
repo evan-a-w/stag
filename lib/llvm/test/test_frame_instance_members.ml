@@ -257,6 +257,97 @@ let _ = f 10 3
   |}]
 ;;
 
+let forwarding =
+  {|
+module type Id = sig
+  type t
+  val id : 'a -> 'a
+end
+implicit module Int_id : Id with type t = int = struct
+  type t = int
+  let id x = x
+end
+let start (n : int) =
+  let implicit module Local : Id with type t = int = struct
+    type t = int
+    let id x = print_endline (Int.to_string n); x
+  end in
+  f 7 2
+let _ = start 4
+|}
+;;
+
+let%expect_test "quantified evidence forwarded through a recursive component" =
+  diff_source
+    ~js:true
+    (forwarding
+     ^ {|
+let f {S : Id} (x : S.t) (n : int) =
+  print_endline (Int.to_string (S.id n));
+  match n with 0 -> () | _ -> g x (Int.sub n 1)
+let g {S : Id} (x : S.t) (n : int) = f x n
+|}
+    );
+  [%expect {|
+    4
+    2
+    4
+    1
+    4
+    0
+  |}]
+;;
+
+let%expect_test "a local helper generalises over a quantified member" =
+  diff_source
+    ~js:true
+    (forwarding
+     ^ {|
+let f {S : Id} (_ : S.t) (_ : int) =
+  let h x = S.id x in
+  print_endline (Int.to_string (h 7));
+  print_endline (h "ok")
+|}
+    );
+  [%expect {|
+    4
+    7
+    4
+    ok
+  |}]
+;;
+
+let%expect_test "late uses travel through two forwarding functions" =
+  diff_source
+    ~js:true
+    (forwarding
+     ^ {|
+let f {S : Id} (x : S.t) (n : int) =
+  let _ = (match n with 0 -> () | _ -> g x (Int.sub n 1)) in
+  let h x = let y = S.id x in y in
+  print_endline (Int.to_string (h n));
+  print_endline (h "ok")
+let g {S : Id} (x : S.t) (n : int) = relay x n
+let relay {S : Id} (x : S.t) (n : int) = f x n
+|}
+    );
+  [%expect
+    {|
+    4
+    0
+    4
+    ok
+    4
+    1
+    4
+    ok
+    4
+    2
+    4
+    ok
+  |}]
+;;
+
 let%expect_test "a frame holds only the members its body reaches" =
   diff_source
     ~js:true

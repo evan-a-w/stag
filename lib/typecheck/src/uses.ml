@@ -209,16 +209,22 @@ let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
   = function
   | Local entry ->
     let entry =
-      Option.value_map entry.evidence ~default:entry ~f:(fun (_, fresh) ->
-        fresh ())
+      Option.value_map entry.evidence ~default:entry ~f:(fun fresh ->
+        fresh
+          ~demand:(Fresh.id t)
+          ~rank:scope.rank
+          ~retain:(Local_uses.evidence scope.uses))
     in
     let embedding = embedding scope entry ~name ~loc in
     use_entry ?embedding scope ~at entry ~name ~loc;
     Ok (instantiate_entry t scope entry ~loc, Typed.Var_ref.Bound entry.binder)
   | Embedded entry ->
     let entry =
-      Option.value_map entry.evidence ~default:entry ~f:(fun (_, fresh) ->
-        fresh ())
+      Option.value_map entry.evidence ~default:entry ~f:(fun fresh ->
+        fresh
+          ~demand:(Fresh.id t)
+          ~rank:scope.rank
+          ~retain:(Local_uses.evidence scope.uses))
     in
     let embedding = embedding scope entry ~name ~loc in
     use_entry ?embedding scope ~at entry ~name ~loc;

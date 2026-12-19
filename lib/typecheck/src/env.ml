@@ -48,7 +48,9 @@ module Entry = struct
     ; locks : (Lock.t list[@sexp.opaque])
     ; binder : Typed.Binder.t
     ; defining : bool
-    ; evidence : ((int * (unit -> t)) option[@sexp.opaque])
+    ; evidence :
+        ((demand:int -> rank:Type.Rank.t -> retain:(unit -> bool) -> t) option
+        [@sexp.opaque])
     ; sealed : bool
     }
   [@@deriving sexp_of]

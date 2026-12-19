@@ -1486,6 +1486,92 @@ let create_generic ~var_id axes ~edges =
   node
 ;;
 
+(* Number roots in scheme order and shared nodes on first visit. An instance
+   copies the generic graph, but shares non-generic nodes and layout guards. *)
+module Scheme_key = struct
+  type node = t
+
+  type constraint_ =
+    | Relate of int * Morphism.t * int
+    | At_most of int * int
+    | At_least of int * int
+  [@@deriving compare, equal, sexp_of]
+
+  type description =
+    | External of int
+    | Bound of
+        { axis : int
+        ; variable : int
+        ; lower : int
+        ; upper : int
+        ; edges : constraint_ list
+        ; guards : (constraint_ * int list) list
+        ; meets : (int * int * int) list
+        }
+  [@@deriving compare, equal, sexp_of]
+
+  type t = int list * description list [@@deriving compare, equal, sexp_of]
+
+  let create roots =
+    let variables = Int.Table.create () in
+    let indices = Int.Table.create () in
+    let pending = Queue.create () in
+    let index (n : node) =
+      Hashtbl.find_or_add indices n.id ~default:(fun () ->
+        Queue.enqueue pending n;
+        Hashtbl.length indices)
+    in
+    let roots = List.map roots ~f:index in
+    let describe (n : node) =
+      match n.state with
+      | Rank _ -> External n.id
+      | Generic { above; below; guarded; scheme_meets } ->
+        let variable =
+          Hashtbl.find_or_add variables n.var_id ~default:(fun () ->
+            Hashtbl.length variables)
+        in
+        let edge lo m hi =
+          let lo = index lo in
+          Relate (lo, m, index hi)
+        in
+        let edges =
+          List.map above ~f:(fun i -> edge n i.implied_morphism i.other)
+          @ List.map below ~f:(fun i -> edge i.other i.implied_morphism n)
+        in
+        let guards =
+          List.map guarded ~f:(fun d ->
+            let c =
+              match d.kind with
+              | Edge (a, m, b) -> edge a m b
+              | Upper (_, p) -> At_most (index n, p)
+              | Lower (_, p) -> At_least (index n, p)
+            in
+            c, List.map d.guards ~f:(fun g -> g.layout_id))
+        in
+        let meets =
+          List.map scheme_meets ~f:(fun m ->
+            let a = index m.a in
+            let b = index m.b in
+            a, b, index m.c)
+        in
+        Bound
+          { axis = Axis.Any.index n.axis
+          ; variable
+          ; lower = n.lower
+          ; upper = n.upper
+          ; edges
+          ; guards
+          ; meets
+          }
+    in
+    let descriptions = Queue.create () in
+    while not (Queue.is_empty pending) do
+      Queue.enqueue descriptions (describe (Queue.dequeue_exn pending))
+    done;
+    roots, Queue.to_list descriptions
+  ;;
+end
+
 module Instance = struct
   type node = t
 

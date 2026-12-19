@@ -27,7 +27,7 @@ val evidence_key
   -> loc:Loc.t
   -> self:Module_path.t
   -> Compiled_sig.Item.t list
-  -> (Type_key.Moded.t * Type_key.Moded.t * Type_key.Moded.t) option
+  -> (Type_key.Moded.t * Mode.Var.Scheme_key.t) option
 
 (** Converts a [Type.package_sig] back to a [Compiled_sig.t] for signature
     matching and populating unpacked modules. *)

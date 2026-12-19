@@ -19,6 +19,8 @@ end
 type t =
   { code : Code.t
   ; enclosing : t option
+  ; mutable uses_evidence : bool
+  ; mutable retained : bool
   ; mutable uses : Quoted_use.t list (** Latest first. *)
   }
 
@@ -29,12 +31,39 @@ let create ~rank ~dispatch =
       ; templates = Typed.Ident.Table.create ()
       ; generalized = []
       }
+  ; uses_evidence = false
+  ; retained = true
   ; enclosing = None
   ; uses = []
   }
 ;;
 
-let enter t = { code = t.code; enclosing = Some t; uses = [] }
+let enter t =
+  { code = t.code
+  ; enclosing = Some t
+  ; uses_evidence = false
+  ; retained = true
+  ; uses = []
+  }
+;;
+
+let uses_evidence t = t.uses_evidence
+let discard t = t.retained <- false
+
+let rec retained t =
+  t.retained && Option.value_map t.enclosing ~default:true ~f:retained
+;;
+
+let evidence t =
+  let rec mark t =
+    if not t.uses_evidence
+    then (
+      t.uses_evidence <- true;
+      Option.iter t.enclosing ~f:mark)
+  in
+  mark t;
+  fun () -> retained t
+;;
 
 let add t (use : Quoted_use.t) =
   match t.enclosing with
