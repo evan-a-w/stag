@@ -859,22 +859,54 @@ let _ = helper ()
 ;;
 
 let%expect_test "mutually recursive generic relays resolve a delayed result" =
-  diff_source
-    (recursive_makers
-     ^ {|
+  let relays =
+    {|
+let relay {J : Mk} (n : int) = go {J} n
+let go {M : Mk} (n : int) = mk {M} n
+|}
+  in
+  let maker =
+    {|
 let mk {K : Mk} (n : int) =
   match n with
   | 1 -> relay {K} 0
   | _ -> K.make ()
-let relay {J : Mk} (n : int) = go {J} n
-let go {M : Mk} (n : int) = mk {M} n
+|}
+  in
+  let test definitions entry =
+    diff_source
+      ~js:true
+      (recursive_makers
+       ^ definitions
+       ^ sprintf
+           {|
 let _ =
-  let a = Big.get () (mk {Big} 1) in
-  let b = Small.get () (mk {Small} 1) in
+  let a = Big.get () (%s {Big} 1) in
+  let b = Small.get () (%s {Small} 1) in
   print_endline (Int.to_string (Int.add a b))
 |}
-    );
-  [%expect {| 10 |}]
+           entry
+           entry)
+  in
+  test (maker ^ relays) "mk";
+  test (relays ^ maker) "relay";
+  test
+    ({|
+let mk {K : Mk} (n : int) =
+  match n with 1 -> relay {K} 0 | _ -> source {K} n
+|}
+     ^ relays
+     ^ {|
+let source {L : Mk} (n : int) =
+  match n with 2 -> mk {L} 0 | _ -> L.make ()
+|}
+    )
+    "relay";
+  [%expect {|
+    10
+    10
+    10
+  |}]
 ;;
 
 let%expect_test "a recursive template holds a live abstract value" =
