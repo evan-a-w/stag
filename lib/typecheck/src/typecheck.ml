@@ -5896,9 +5896,7 @@ and instantiate_and_defer_implicit
         , _ )
       when match body with
            | None -> index < scope.scc.id
-           | Some _ ->
-             (not scope.in_generic_implicit_body)
-             && Pending_implicits.is_pending pending_implicits ->
+           | Some _ -> Pending_implicits.is_pending pending_implicits ->
       let delayed = Int.Table.create () in
       let inst_ty =
         Type.map_ty
@@ -6730,21 +6728,25 @@ and instantiate_and_defer_implicit
         match awaiting with
         | None -> settle ~escaping_tys
         | Some (owner, delayed) ->
-          let pending_implicits = Pending_implicits.create () in
-          Pending_implicits.depend_on
+          Pending_implicits.await
             scope.pending_implicits
-            ~outer:pending_implicits;
-          Pending_implicits.after owner (fun () ->
-            if not (Hashtbl.is_empty delayed) then expose_parameters scheme;
-            Hashtbl.iter delayed ~f:(fun (original, target) ->
-              let ty =
-                List.fold params_and_targets ~init:original ~f:(fun ty param ->
-                  substitute ty param)
-                |> abstract_applications params_and_targets
-              in
-              ignore (Scope.unifies t scope ~ty1:ty ~ty2:target ~loc : bool));
-            settle ~escaping_tys;
-            Scope.settle_pending ?escaping_tys { scope with pending_implicits })
+            ~owner
+            ~settle:(fun () ->
+              if not (Hashtbl.is_empty delayed) then expose_parameters scheme;
+              Hashtbl.iter delayed ~f:(fun (original, target) ->
+                let ty =
+                  List.fold
+                    params_and_targets
+                    ~init:original
+                    ~f:(fun ty param -> substitute ty param)
+                  |> abstract_applications params_and_targets
+                in
+                ignore (Scope.unifies t scope ~ty1:ty ~ty2:target ~loc : bool));
+              settle ~escaping_tys)
+            ~resume:(fun pending_implicits ->
+              Scope.settle_pending
+                ?escaping_tys
+                { scope with pending_implicits })
       in
       Scope.add_pending_implicit
         scope
