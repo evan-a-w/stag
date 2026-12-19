@@ -103,10 +103,19 @@ module Inline_call : sig
       }
   end
 
-  type component =
-    { work : (unit -> unit) Queue.t
-    ; finish : (unit -> unit) Queue.t
-    }
+  module Component : sig
+    type t
+
+    val create : unit -> t
+    val propagate : t -> (unit -> unit) -> unit
+    val on_finish : t -> (unit -> unit) -> unit
+
+    (** A component closes when its owner releases it and every deferred
+        implicit call has settled, even those forwarded to an outer scope. *)
+    val defer : t -> ('a -> unit) -> 'a -> unit
+
+    val release : t -> unit
+  end
 
   type t =
     { modules : Local_module.t list
@@ -126,7 +135,7 @@ type t =
   ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
   ; local_spec_memo : Inline_call.t Local_spec_key.Table.t
-  ; evidence_component : Inline_call.component option
+  ; evidence_component : Inline_call.Component.t option
   ; local_struct : Local_module.t option
   ; expanding_functors : Module_path.Set.t
   ; implicit_instance : Type_env.Implicit_instance.t option

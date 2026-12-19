@@ -171,6 +171,10 @@ module Implicit_body_key = struct
   include Hashable.Make_plain (T)
 end
 
+module Implicit_body_choice = struct
+  type t = (Implicit_evidence.Decision.t, Error_sink.Reported.t) Result.t
+end
+
 module Body_site = struct
   module T = struct
     type t =
@@ -301,8 +305,7 @@ type t =
   ; sig_macros : Sig_macro.t list Loc.Table.t
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
-  ; implicit_body_choices :
-      Implicit_evidence.Decision.t Implicit_body_key.Table.t
+  ; implicit_body_choices : Implicit_body_choice.t Implicit_body_key.Table.t
   ; frame_members : Held_members.t Body_site.Table.t
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
   ; emission_owners : Canonical_name.t option Stack.t
@@ -948,7 +951,7 @@ let import_module t path = ignore (Imports.import t.imports path : bool)
 
 module Replay_slice = struct
   type t =
-    { templates : (Implicit_body_key.t * Implicit_evidence.Decision.t) list
+    { templates : (Implicit_body_key.t * Implicit_body_choice.t) list
     ; functors :
         (Functor_body_implicit_key.t * Functor_body_implicit_val.t) list
     ; frames : (Body_site.t * Held_members.t) list
