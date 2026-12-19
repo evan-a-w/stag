@@ -160,6 +160,13 @@ val create_generic
   -> Axis.Any.t
   -> t
 
+module Scheme_key : sig
+  type node := t
+  type t [@@deriving compare, equal, sexp_of]
+
+  val create : node list -> t
+end
+
 module Instance : sig
   type node := t
   type t

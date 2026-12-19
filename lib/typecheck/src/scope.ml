@@ -100,13 +100,18 @@ module Inline_call = struct
   module Slot = struct
     type t =
       { index : int
-      ; source : int option
-      ; parameter : Env.Entry.t
+      ; demand : int option
       }
   end
 
+  type component =
+    { work : (unit -> unit) Queue.t
+    ; finish : (unit -> unit) Queue.t
+    }
+
   type t =
     { modules : Local_module.t list
+    ; forward : (Slot.t -> unit) -> unit
     ; call : (Slot.t list -> Env.Entry.t -> Typed.Expr.t) -> Typed.Expr.t
     }
 end
@@ -122,6 +127,7 @@ type t =
   ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
   ; local_spec_memo : Inline_call.t Local_spec_key.Table.t
+  ; evidence_component : Inline_call.component option
   ; local_struct : Local_module.t option
   ; expanding_functors : Module_path.Set.t
   ; implicit_instance : Type_env.Implicit_instance.t option

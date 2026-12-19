@@ -199,4 +199,8 @@ module Moded : sig
       [in_bounds_of]: a constraint on it the key can't have), so that equal keys
       mean interchangeable types. *)
   val is_closed : t -> bool
+
+  (** The structural key of a closed scheme, including the constraints copied
+      when instantiating its quantified modes. Follows expanded abbreviations. *)
+  val closed_scheme : Type.ty -> (t * Mode.Var.Scheme_key.t) option
 end

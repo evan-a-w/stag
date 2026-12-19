@@ -1392,15 +1392,7 @@ let evidence_key fresh type_env ~viewpoint ~loc ~self items =
   in
   let ty = Type.TPackage { self; items; name = None } in
   let ty = Type_env.expand_aliases_for_viewpoint fresh type_env ~viewpoint ty in
-  let key ?fix () = Type_key.Moded.of_ty ~expand_abbreviations:true ?fix ty in
-  let bound f =
-    key ~fix:(fun var -> Option.some_if (Mode.Var.is_generic var) (f var)) ()
-  in
-  let lower = bound Mode.Var.lower in
-  let upper = bound Mode.Var.upper in
-  Option.some_if
-    (Type_key.Moded.is_closed lower && Type_key.Moded.is_closed upper)
-    (key (), lower, upper)
+  Type_key.Moded.closed_scheme ty
 ;;
 
 let of_compiled_sig ?name fresh type_env ~loc compiled =

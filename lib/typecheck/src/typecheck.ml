@@ -492,8 +492,10 @@ module Inline_evidence = struct
     | _ -> None
   ;;
 
-  let bind t (base : Scope.t) ~loc evidence_args arg_infos =
+  let bind ~component ~forward t (base : Scope.t) ~loc evidence_args arg_infos =
     let params = Queue.create () in
+    let edges = Queue.create () in
+    Queue.enqueue edges forward;
     let index = ref 0 in
     let arg_infos =
       List.map2_exn evidence_args arg_infos ~f:(fun r ((lm, _) as info) ->
@@ -505,7 +507,7 @@ module Inline_evidence = struct
               ~f:(fun { Member.member = key; entry = v; sealed_modality } ->
                 let slot = !index in
                 Int.incr index;
-                let parameter source scheme =
+                let parameter demand ~retain scheme =
                   let ident =
                     Program_env.bind
                       base.program
@@ -522,29 +524,29 @@ module Inline_evidence = struct
                       ~loc
                   in
                   let entry = Scope.entry base ~ident ~scheme ~mode in
-                  Queue.enqueue
-                    params
-                    ( { Scope.Inline_call.Slot.index = slot
-                      ; source
-                      ; parameter = entry
-                      }
-                    , (ident, scheme, arg_mode) );
+                  let slot = { Scope.Inline_call.Slot.index = slot; demand } in
+                  Queue.enqueue params (retain, slot, (ident, scheme, arg_mode));
+                  Option.iter
+                    component
+                    ~f:(fun (c : Scope.Inline_call.component) ->
+                      Queue.enqueue c.work (fun () ->
+                        if retain ()
+                        then Queue.iter edges ~f:(fun send -> send slot)));
                   entry
                 in
                 let entry =
                   if Type.has_generic_variable v.scheme
                   then (
-                    let id = Fresh.id t in
-                    { v with
-                      evidence =
-                        Some
-                          ( id
-                          , fun () ->
-                              parameter
-                                (Some id)
-                                (Scope.instantiate ~at:loc t base v.scheme) )
-                    })
-                  else parameter None v.scheme
+                    let requests = Int.Table.create () in
+                    let request ~demand ~rank ~retain =
+                      Hashtbl.find_or_add requests demand ~default:(fun () ->
+                        parameter
+                          (Some demand)
+                          ~retain
+                          (Scheme.instantiate ~at:loc t ~rank v.scheme))
+                    in
+                    { v with evidence = Some request })
+                  else parameter None ~retain:(fun () -> true) v.scheme
                 in
                 ( key
                 , Local_module.Value_binding.Local
@@ -555,7 +557,13 @@ module Inline_evidence = struct
           lm, Implicit_resolve.Local_implicit.Local_struct { name; lm }
         | None -> info)
     in
-    params, arg_infos
+    ( (fun () ->
+        Queue.to_list params
+        |> List.filter_map ~f:(fun (retain, slot, param) ->
+          Option.some_if (retain ()) (slot, param))
+        |> List.unzip)
+    , Queue.enqueue edges
+    , arg_infos )
   ;;
 
   let use t (caller_scope : Scope.t) ~loc ~at name entry =
@@ -1510,6 +1518,7 @@ and check_toplevel_in
                 Implicit_resolve.Resolved.Static path)
           ; local_implicit_funs = String.Map.empty
           ; local_spec_memo = Scope.Local_spec_key.Table.create ()
+          ; evidence_component = None
           ; local_struct = None
           ; expanding_functors = Module_path.Set.empty
           ; implicit_instance = None
@@ -3864,9 +3873,12 @@ and let_type_k
     , Source.Binder.binding_name binder
     , generalized
       && is_function
-      && not (List.is_empty (Scheme.row_implicit_vars ty)) )
+      && ((not (List.is_empty (Scheme.row_implicit_vars ty)))
+          || (Local_uses.uses_evidence inner.uses
+              && Type.has_generic_variable ty)) )
   with
   | Some k_lif, Some bname, true ->
+    Local_uses.discard inner.uses;
     let lif : Scope.Local_implicit_fun.t =
       { stamp = ident.stamp
       ; name = bname
@@ -5520,19 +5532,24 @@ and specialize_inline_expr
       | None -> []
       | Some evidence -> evidence.members)
   in
-  let apply slots =
+  let quantified =
+    List.exists actuals ~f:(fun m -> Type.has_generic_variable m.entry.scheme)
+  in
+  let select =
     let actuals = Array.of_list actuals in
-    let selected =
-      List.map
-        slots
-        ~f:(fun { Scope.Inline_call.Slot.index; source; parameter } ->
-          let actual = actuals.(index) in
-          match source, actual.entry.evidence with
-          | Some id, Some (id', _) when Int.equal id id' ->
-            { actual with entry = parameter }
-          | _ -> actual)
-    in
-    Inline_evidence.apply t caller_scope ~at ~loc selected
+    fun { Scope.Inline_call.Slot.index; demand } ->
+      let actual = actuals.(index) in
+      match demand, actual.entry.evidence with
+      | Some demand, Some request ->
+        { actual with
+          entry =
+            request ~demand ~rank:caller_scope.rank ~retain:(fun () -> true)
+        }
+      | _ -> actual
+  in
+  let forward slot = ignore (select slot : Inline_evidence.Member.t) in
+  let apply slots =
+    Inline_evidence.apply t caller_scope ~at ~loc (List.map slots ~f:select)
   in
   let memo_key =
     Option.map memo_id ~f:(fun id ->
@@ -5556,7 +5573,8 @@ and specialize_inline_expr
       })
   in
   match Option.bind memo_key ~f:(Hashtbl.find caller_scope.local_spec_memo) with
-  | Some { modules; call } ->
+  | Some { modules; call; forward = observe } ->
+    observe forward;
     bind_applications
       (List.map2_exn evidence_args modules ~f:(fun r lm ->
          match r with
@@ -5655,6 +5673,18 @@ and specialize_inline_expr
             (* As a toplevel's body is checked from its module. *)
             Type_env.with_viewpoint spec_base.program.type_env spec_module
             @@ fun () ->
+            let component, owner =
+              match caller_scope.evidence_component, quantified with
+              | None, true ->
+                ( Some
+                    { Scope.Inline_call.work = Queue.create ()
+                    ; finish = Queue.create ()
+                    }
+                , true )
+              | existing, _ -> existing, false
+            in
+            let spec_base = { spec_base with evidence_component = component } in
+            let allocation = ref None in
             let build closure =
               let entered = Option.is_some closure in
               let base =
@@ -5663,8 +5693,15 @@ and specialize_inline_expr
                   ~default:spec_base
                   ~f:(Scope.enter_closure t spec_base)
               in
-              let params, arg_infos =
-                Inline_evidence.bind t base ~loc evidence_args arg_infos
+              let params, observe, arg_infos =
+                Inline_evidence.bind
+                  ~component
+                  ~forward
+                  t
+                  base
+                  ~loc
+                  evidence_args
+                  arg_infos
               in
               let spec_scope =
                 bind_specialised_implicits_into_scope
@@ -5742,7 +5779,7 @@ and specialize_inline_expr
                     let key = Option.value_exn memo_key in
                     let check closure =
                       let define () =
-                        let slots, params = List.unzip (Queue.to_list params) in
+                        let slots, params = params () in
                         let fn = Function_type.prepend spec_scope fn params in
                         let ident =
                           Program_env.bind
@@ -5762,8 +5799,7 @@ and specialize_inline_expr
                         (fn, ident, slots), fun use -> use slots entry
                       in
                       let finish, call =
-                        if List.exists actuals ~f:(fun m ->
-                             Type.has_generic_variable m.entry.scheme)
+                        if quantified
                         then (
                           (* Each use of a quantified member requests a separate
                              parameter. A back edge can precede the last such
@@ -5791,7 +5827,7 @@ and specialize_inline_expr
                       Hashtbl.set
                         spec_scope.local_spec_memo
                         ~key
-                        ~data:{ modules; call };
+                        ~data:{ modules; call; forward = observe };
                       Exn.protect
                         ~f:(fun () ->
                           let checked_body, partials =
@@ -5801,47 +5837,64 @@ and specialize_inline_expr
                             ~bubble_to:caller_scope
                             ~escaping_tys:[ ty ]
                             spec_scope;
-                          let fn, ident, slots = finish () in
-                          let partials =
-                            if entered
-                            then
-                              Mode_rules.Function.partial_applications
-                                modes
-                                ~closure
-                                ~arg_modes:fn.arg_modes
-                                ~partial_modes:fn.partial_modes
-                                ~loc
-                            else partials
-                          in
-                          checked_body, partials, fn, ident, slots)
+                          fun () ->
+                            let fn, ident, slots = finish () in
+                            let partials =
+                              if entered
+                              then
+                                Mode_rules.Function.partial_applications
+                                  modes
+                                  ~closure
+                                  ~arg_modes:fn.arg_modes
+                                  ~partial_modes:fn.partial_modes
+                                  ~loc
+                              else partials
+                            in
+                            checked_body, partials, fn, ident, slots)
                         ~finally:(fun () ->
                           Hashtbl.remove spec_scope.local_spec_memo key)
                     in
-                    let (checked_body, partials, fn, ident, slots), made =
+                    let complete, made =
                       match closure with
                       | None -> Mode_rules.Alloc.closure modes at ~loc check
                       | Some closure -> check closure, None
                     in
-                    let fn_args = fn.args in
-                    let var_expr =
-                      apply slots (fun _ ->
-                        expr_node ~loc (Var (Bound (Local ident), [])) fn.ty)
+                    let emit () =
+                      let checked_body, partials, fn, ident, slots =
+                        complete ()
+                      in
+                      let made = if quantified then !allocation else made in
+                      let fn_args = fn.Function_type.args in
+                      let var_expr =
+                        apply slots (fun _ ->
+                          expr_node ~loc (Var (Bound (Local ident), [])) fn.ty)
+                      in
+                      expr_node
+                        ~loc
+                        ~made:{ Typed.Expr.Made.none with made; partials }
+                        (Let
+                           { ident
+                           ; args = List.map fn_args ~f:fst
+                           ; annots
+                           ; result_annot = fn.result_annot
+                           ; mode = mode_annot
+                           ; generalized = false
+                           ; yielding = false
+                           ; body = checked_body
+                           ; in_ = var_expr
+                           })
+                        var_expr.ty
                     in
-                    expr_node
-                      ~loc
-                      ~made:{ Typed.Expr.Made.none with made; partials }
-                      (Let
-                         { ident
-                         ; args = List.map fn_args ~f:fst
-                         ; annots
-                         ; result_annot = fn.result_annot
-                         ; mode = mode_annot
-                         ; generalized = false
-                         ; yielding = false
-                         ; body = checked_body
-                         ; in_ = var_expr
-                         })
-                      var_expr.ty)
+                    match component with
+                    | Some c when quantified ->
+                      let hole =
+                        Typed.Expr.Settled_splice.create
+                          ~code:(expr_node ~loc (Error []) ty)
+                      in
+                      Queue.enqueue c.finish (fun () ->
+                        Typed.Expr.Settled_splice.settle hole (emit ()));
+                      expr_node ~loc (Settled_splice hole) ty
+                    | _ -> emit ())
               in
               res_expr
             in
@@ -5855,7 +5908,19 @@ and specialize_inline_expr
                   ~loc
                   (fun closure -> build (Some closure))
               in
-              { expr with made = { expr.made with made } })))
+              allocation := made;
+              (match component with
+               | Some c when owner ->
+                 (* Propagate each demand once per member before freezing any
+                    argument list, including those of callers already checked. *)
+                 while not (Queue.is_empty c.work) do
+                   (Queue.dequeue_exn c.work) ()
+                 done;
+                 Queue.iter c.finish ~f:(fun finish -> finish ())
+               | _ -> ());
+              if quantified
+              then expr
+              else { expr with made = { expr.made with made } })))
 
 and instantiate_and_defer_implicit
   t
@@ -6015,7 +6080,12 @@ and instantiate_and_defer_implicit
   let params_and_targets, call_ty = peel inst_ty [] in
   let expected_count = List.length params_and_targets in
   let explicit_count = List.length explicit_args in
-  if expected_count = 0 && List.is_empty row_slots
+  if expected_count = 0
+     && List.is_empty row_slots
+     &&
+     match callee with
+     | `Local_fun _ -> false
+     | _ -> true
   then
     expr_fail scope ~loc (Typecheck_error.create ~loc Not_an_implicit_function)
   else if expected_count = 0 && explicit_count > 0

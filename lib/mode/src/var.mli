@@ -247,6 +247,13 @@ val create_generic : Id_source.t -> t
     [atomically]. *)
 val reopen : t -> rank:int -> unit
 
+module Scheme_key : sig
+  type node := t
+  type t [@@deriving compare, equal, sexp_of]
+
+  val create : node list -> t
+end
+
 module Instance : sig
   type var := t
   type t
