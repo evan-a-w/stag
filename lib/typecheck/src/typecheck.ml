@@ -5583,18 +5583,21 @@ and instantiate_and_defer_implicit
   let inst_ty, row_slots =
     Scheme.instantiate_with_rows ~at:loc t ~rank:scope.rank scheme
   in
-  (* A back edge reaches the template before its result is known. Sharing its
-     variables would expose any parameter types inferred later without
-     substituting the caller's arguments. Keep the caller's variables at
-     component rank until the template's checks have fixed its frames. *)
+  (* Even after a template's body returns, its pending checks can still
+     introduce parameter types through shared variables. Substitute those at the
+     call once the template's checks have fixed its frames. *)
   let inst_ty, awaiting =
     match callee with
     | `Toplevel
-        ( { state = In_progress { body = None; pending_implicits; index; _ }; _ }
+        ( { state = In_progress { body; pending_implicits; index; _ }; _ }
         , _
         , _
         , _ )
-      when index < scope.scc.id ->
+      when match body with
+           | None -> index < scope.scc.id
+           | Some _ ->
+             (not scope.in_generic_implicit_body)
+             && Pending_implicits.is_pending pending_implicits ->
       let delayed = Int.Table.create () in
       let inst_ty =
         Type.map_ty
@@ -5613,16 +5616,6 @@ and instantiate_and_defer_implicit
           inst_ty
       in
       inst_ty, Some (pending_implicits, delayed)
-    | `Toplevel
-        ( { state = In_progress { body = Some _; pending_implicits; _ }; _ }
-        , _
-        , _
-        , _ )
-      when (not scope.in_generic_implicit_body)
-           && Pending_implicits.is_pending pending_implicits ->
-      (* The type is available but the template can still be waiting on an
-         ancestor. Its caller's subsequent obligations may use its frame. *)
-      inst_ty, Some (pending_implicits, Int.Table.create ())
     | _ -> inst_ty, None
   in
   let applications = Queue.create () in
@@ -5670,9 +5663,15 @@ and instantiate_and_defer_implicit
   in
   (* Only an unfinished template can have an open extension shared between
      calls. Its abstract types must be visible when a call substitutes them. *)
-  let expose_parameters ty implicit_params =
+  let expose_parameters ty =
+    let rec collect ty params =
+      match Type.canonical_ty ty with
+      | TImplicit { param; body } -> collect body (param :: params)
+      | _ -> ty, params
+    in
     match callee with
     | `Toplevel ({ state = In_progress _; _ }, _, _, _) ->
+      let ty, implicit_params = collect ty [] in
       let literals = Coroutine_id.Hash_set.create () in
       let (Ok () : (unit, Nothing.t) Result.t) =
         Type.iter_frames_ty ty ~f:(fun frame ->
@@ -5696,6 +5695,9 @@ and instantiate_and_defer_implicit
                 ~implicit_params))
     | _ -> ()
   in
+  (* A later parameter's abstract constructor may be applied to an earlier
+     parameter's type. Expose both before substituting either. *)
+  expose_parameters inst_ty;
   let rec peel ?on_rewritten_link ty acc =
     match Type.canonical_ty ty with
     | TImplicit { param; body } ->
@@ -5705,7 +5707,6 @@ and instantiate_and_defer_implicit
           , Option.value_or_thunk rhs ~default:(fun () ->
               Scope.fresh_ty t scope) ))
       in
-      expose_parameters body [ param ];
       let body = substitute ?on_rewritten_link body (param, targets) in
       peel ?on_rewritten_link body ((param, targets) :: acc)
     | _ ->
@@ -6433,8 +6434,7 @@ and instantiate_and_defer_implicit
             scope.pending_implicits
             ~outer:pending_implicits;
           Pending_implicits.after owner (fun () ->
-            if not (Hashtbl.is_empty delayed)
-            then expose_parameters scheme (List.map params_and_targets ~f:fst);
+            if not (Hashtbl.is_empty delayed) then expose_parameters scheme;
             Hashtbl.iter delayed ~f:(fun (original, target) ->
               let ty =
                 List.fold params_and_targets ~init:original ~f:(fun ty param ->

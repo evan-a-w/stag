@@ -752,10 +752,8 @@ let _ = print_endline (Int.to_string (a {M} 2))
   [%expect {| 1 |}]
 ;;
 
-let%expect_test "a recursive template holds a live abstract value" =
-  diff_source
-    ~js:true
-    {|
+let recursive_makers =
+  {|
 module type Mk = sig
   type t
   val make : 'b -> t
@@ -771,6 +769,72 @@ module Small = struct
   let make (_ : 'b) = 7
   let get (_ : 'b) (x : t) = x
 end
+|}
+;;
+
+let%expect_test "a recursive template holds an application to another parameter"
+  =
+  diff_source
+    ~js:true
+    (recursive_makers
+     ^ {|
+module type Wrap = sig
+  type t['a]
+  val make : 'a -> t['a]
+  val get : t['a] -> 'a
+end
+module Pair = struct
+  type t['a] = 'a * int
+  let make x = (x, 2)
+  let get (p : t['a]) = match p with (x, _) -> x
+end
+let helper (_ : unit) : unit =
+  let mut a = go {Big} {Pair} 0 in
+  let mut b = go {Small} {Pair} 0 in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+  print_endline (Int.to_string (Int.add ra rb))
+let go {K : Mk} {W : Wrap} (n : int) =
+  (match n with 0 -> () | _ -> helper ());
+  fun (_ : unit) => (let y = W.make (K.make ()) in yield 0; K.get () (W.get y))
+let _ = helper ()
+|}
+    );
+  [%expect {| 10 |}]
+;;
+
+let%expect_test "a recursive template captures a delayed result" =
+  diff_source
+    (recursive_makers
+     ^ {|
+let size_of_val (_ : 'a) : int = Stag.Layout.size_of (type 'a : Stag.Type.t['a])
+let mk {K : Mk} (n : int) =
+  (match n with 0 -> () | _ -> helper ());
+  K.make ()
+let helper (_ : unit) : unit =
+  let mut a = go {Big} 0 in
+  let mut b = go {Small} 0 in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+  print_endline (Int.to_string (Int.add ra rb))
+let go {K : Mk} (n : int) =
+  let y = mk {K} n in
+  fun (_ : unit) => (yield 0; size_of_val y)
+let _ = helper ()
+|}
+    );
+  [%expect {| 24 |}]
+;;
+
+let%expect_test "a recursive template holds a live abstract value" =
+  diff_source
+    ~js:true
+    (recursive_makers
+     ^ {|
 let go {K : Mk} (n : int) =
   (match n with 0 -> () | _ -> helper ());
   fun (_ : unit) => (let y = K.make () in yield 0; K.get () y)
@@ -783,7 +847,8 @@ let helper (_ : unit) : unit =
   let rb = match resume (&b) () with Return v -> v | Yield n -> n in
   print_endline (Int.to_string (Int.add ra rb))
 let _ = helper ()
-|};
+|}
+    );
   [%expect {| 10 |}]
 ;;
 
