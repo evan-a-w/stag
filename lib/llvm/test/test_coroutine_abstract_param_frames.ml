@@ -830,6 +830,53 @@ let _ = helper ()
   [%expect {| 24 |}]
 ;;
 
+let%expect_test "a recursive template captures a delayed result through a \
+                 generic relay"
+  =
+  diff_source
+    (recursive_makers
+     ^ {|
+let size_of_val (_ : 'a) : int = Stag.Layout.size_of (type 'a : Stag.Type.t['a])
+let mk {K : Mk} (n : int) =
+  (match n with 0 -> () | _ -> helper ());
+  K.make ()
+let helper (_ : unit) : unit =
+  let mut a = relay {Big} 0 in
+  let mut b = relay {Small} 0 in
+  let _ = resume (&a) () in
+  let _ = resume (&b) () in
+  let ra = match resume (&a) () with Return v -> v | Yield n -> n in
+  let rb = match resume (&b) () with Return v -> v | Yield n -> n in
+  print_endline (Int.to_string (Int.add ra rb))
+let relay {J : Mk} (n : int) = go {J} n
+let go {K : Mk} (n : int) =
+  let y = mk {K} n in
+  fun (_ : unit) => (yield 0; size_of_val y)
+let _ = helper ()
+|}
+    );
+  [%expect {| 24 |}]
+;;
+
+let%expect_test "mutually recursive generic relays resolve a delayed result" =
+  diff_source
+    (recursive_makers
+     ^ {|
+let mk {K : Mk} (n : int) =
+  match n with
+  | 1 -> relay {K} 0
+  | _ -> K.make ()
+let relay {J : Mk} (n : int) = go {J} n
+let go {M : Mk} (n : int) = mk {M} n
+let _ =
+  let a = Big.get () (mk {Big} 1) in
+  let b = Small.get () (mk {Small} 1) in
+  print_endline (Int.to_string (Int.add a b))
+|}
+    );
+  [%expect {| 10 |}]
+;;
+
 let%expect_test "a recursive template holds a live abstract value" =
   diff_source
     ~js:true

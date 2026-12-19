@@ -13,6 +13,7 @@ type t =
   ; checks : (unit -> unit) Queue.t
   ; mutable after : (unit -> unit) Queue.t option
   ; mutable forward : t option
+  ; mutable waiting_for : (t * (unit -> unit)) option
   }
 
 let create () =
@@ -20,6 +21,7 @@ let create () =
   ; checks = Queue.create ()
   ; after = Some (Queue.create ())
   ; forward = None
+  ; waiting_for = None
   }
 ;;
 
@@ -63,4 +65,43 @@ let forward t ~outer =
     t.after <- None)
 ;;
 
-let depend_on t ~outer = forward (target t) ~outer
+(* Only one obligation per queue can suspend at a time. When adding a dependency
+   closes a cycle, resume the call waiting on the current definition: its body
+   has just been inferred. Its result can then propagate through the
+   intermediate calls before the new obligation is settled. *)
+let rec resume_cycle t ~current =
+  match (target t).waiting_for with
+  | None -> ()
+  | Some (owner, resume) ->
+    let owner = target owner in
+    if phys_equal owner current then resume () else resume_cycle owner ~current
+;;
+
+let depend_on t ~outer =
+  let t = target t in
+  let outer = target outer in
+  if not (phys_equal t outer)
+  then (
+    forward t ~outer;
+    resume_cycle outer ~current:outer)
+;;
+
+let await t ~owner ~settle ~resume =
+  let t = target t in
+  let owner = target owner in
+  if (not (is_pending owner)) || phys_equal t owner
+  then settle ()
+  else (
+    let rest = create () in
+    let continue () =
+      if Option.is_some rest.waiting_for
+      then (
+        rest.waiting_for <- None;
+        settle ();
+        resume rest)
+    in
+    rest.waiting_for <- Some (owner, continue);
+    forward t ~outer:rest;
+    after owner continue;
+    resume_cycle owner ~current:rest)
+;;

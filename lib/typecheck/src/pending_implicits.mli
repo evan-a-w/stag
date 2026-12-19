@@ -28,8 +28,10 @@ val add_check : t -> (unit -> unit) -> unit
 val run_checks : t -> unit
 val is_pending : t -> bool
 
-(** Resume the caller once every check has run, immediately if already done. *)
-val after : t -> (unit -> unit) -> unit
+(** Suspend the remaining queue until [owner] finishes, then [settle] this
+    obligation and [resume] the queue. If this closes a cycle, first resume the
+    obligation waiting on the definition currently being settled. *)
+val await : t -> owner:t -> settle:(unit -> unit) -> resume:(t -> unit) -> unit
 
 (** Those added to [t] from now on are [outer]'s. A [let] settled within its
     enclosing definition bubbles its obligations out to the enclosing one's;
