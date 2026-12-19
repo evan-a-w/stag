@@ -372,9 +372,12 @@ Because `(a =[y]=> r)['k]` has a compiler-generated frame layout:
   template when its closed signature, including modes, matches. Each call
   supplies its own methods as hidden arguments, so a coroutine returned by
   that call keeps the right closures. This applies to explicitly constrained
-  local implicit structures with immutable monomorphic values and manifest
-  types without parameters. Other local instances keep their exact identity
-  in the specialisation key. The limit on growing specialisations still applies.
+  local implicit structures with immutable values and manifest types
+  without parameters. A polymorphic method such as `id : 'a -> 'a` can be
+  used at several types within the same call. The compiler passes each
+  required instantiation separately. Other local instances keep their exact
+  identity in the specialisation key. The limit on growing specialisations
+  still applies.
 - **First-class modules (`(module S)`):**
   - Package signatures reject `val`s with unresolved `{X : T}` parameters (same rule as polymorphic `val`s in `Package_sig`).
   - Passing local modules (including `let implicit module` and unpacked `(val p)` modules) specialises inline cleanly across Treewalk, Runtime_eval, and LLVM.
