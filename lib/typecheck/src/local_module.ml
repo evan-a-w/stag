@@ -4,7 +4,8 @@ module Evidence_site = struct
   type t =
     { template : Canonical_name.t
     ; site : int list
-    ; signature : Type_key.Moded.t [@hash.ignore]
+    ; signature : Type_key.Moded.t * Type_key.Moded.t * Type_key.Moded.t
+         [@hash.ignore]
     }
   [@@deriving compare, equal, hash, sexp_of]
 end
@@ -495,6 +496,7 @@ let of_compiled_param
               ; locks = []
               ; binder = Local ident
               ; defining = false
+              ; evidence = None
               ; sealed = true
               }
             in
@@ -528,6 +530,7 @@ let of_compiled_param
               ; locks = []
               ; binder = Local tag_ident
               ; defining = false
+              ; evidence = None
               ; sealed = true
               }
             in

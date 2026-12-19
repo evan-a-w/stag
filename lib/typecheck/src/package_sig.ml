@@ -1333,7 +1333,12 @@ let rec convert_sig ?name fresh type_env ~loc (compiled : Compiled_sig.t)
     in
     { Type.self; items; name }
 
-and convert_item fresh type_env ~loc (item : Compiled_sig.Item.t)
+and convert_item
+  ?(evidence = false)
+  fresh
+  type_env
+  ~loc
+  (item : Compiled_sig.Item.t)
   : (Type.package_item, Typecheck_error.t) Result.t
   =
   match item with
@@ -1348,7 +1353,11 @@ and convert_item fresh type_env ~loc (item : Compiled_sig.Item.t)
             ~loc:val_.loc
             (Package_implicit_value { name = val_.name }))
      | _ ->
-       let%map.Result ty = pin_val_modes fresh type_env ~val_ in
+       let%map.Result ty =
+         if evidence && Type.has_generic_variable val_.scheme
+         then Ok val_.scheme
+         else pin_val_modes fresh type_env ~val_
+       in
        Type.PVal
          { name = val_.name
          ; mut_ = val_.mut_
@@ -1370,6 +1379,28 @@ and convert_item fresh type_env ~loc (item : Compiled_sig.Item.t)
   | Implicit_module { name; loc = item_loc; _ } ->
     Error
       (Typecheck_error.create ~loc:item_loc (Package_implicit_module { name }))
+;;
+
+let evidence_key fresh type_env ~viewpoint ~loc ~self items =
+  let%bind.Option items =
+    List.map items ~f:(function
+      | ( Compiled_sig.Item.Type { decl = { kind = Alias _; params = []; _ }; _ }
+        | Val { mut_ = false; _ } ) as item ->
+        convert_item ~evidence:true fresh type_env ~loc item |> Result.ok
+      | _ -> None)
+    |> Option.all
+  in
+  let ty = Type.TPackage { self; items; name = None } in
+  let ty = Type_env.expand_aliases_for_viewpoint fresh type_env ~viewpoint ty in
+  let key ?fix () = Type_key.Moded.of_ty ~expand_abbreviations:true ?fix ty in
+  let bound f =
+    key ~fix:(fun var -> Option.some_if (Mode.Var.is_generic var) (f var)) ()
+  in
+  let lower = bound Mode.Var.lower in
+  let upper = bound Mode.Var.upper in
+  Option.some_if
+    (Type_key.Moded.is_closed lower && Type_key.Moded.is_closed upper)
+    (key (), lower, upper)
 ;;
 
 let of_compiled_sig ?name fresh type_env ~loc compiled =

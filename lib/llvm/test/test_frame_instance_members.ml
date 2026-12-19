@@ -101,6 +101,162 @@ let _ = f { id = 1 } 3
   |}]
 ;;
 
+let show_prelude =
+  {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : int) = Int.to_string x
+end
+|}
+;;
+
+let%expect_test "row evidence survives direct and partial recursive calls" =
+  let test call =
+    diff_source
+      ~js:true
+      (show_prelude
+       ^ {|
+let f {S : Show} (x : S.t) (n : int) (r : {`a : int; ..'r} with ..'r : Copy) =
+  let _ = copy r in
+  print_endline (S.show x);
+  match n with
+  | 0 -> ()
+  | _ ->
+    let implicit module L : Show with type t = int = struct
+      type t = int
+      let show (x : t) = Int.to_string (Int.add x n)
+    end in
+|}
+       ^ call
+       ^ {|
+let _ = f 10 3 {`a = 0; `b = 2}
+|})
+  in
+  test "f 10 (Int.sub n 1) r";
+  test "let g = f 10 in g (Int.sub n 1) r";
+  [%expect {|
+    10
+    13
+    12
+    11
+    10
+    13
+    12
+    11
+  |}]
+;;
+
+let%expect_test "the transparent alias of a fixed argument stabilises" =
+  diff_source
+    ~js:true
+    (show_prelude
+     ^ {|
+let f {S : Show with type t = int} (x : S.t) (n : int) =
+  print_endline (S.show x);
+  match n with
+  | 0 -> ()
+  | _ ->
+    let implicit module L : Show with type t = S.t = struct
+      type t = S.t
+      let show (x : t) = Int.to_string n
+    end in
+    f x (Int.sub n 1)
+let _ = f 10 3
+|}
+    );
+  [%expect {|
+    10
+    3
+    2
+    1
+  |}]
+;;
+
+let%expect_test "quantified members can be unused or instantiated independently"
+  =
+  let test use =
+    diff_source
+      ~js:true
+      ({|
+module type Show = sig
+  type t
+  val id : 'a -> 'a
+  val show : t -> string
+end
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let id x = x
+  let show (x : int) = Int.to_string x
+end
+let f {S : Show} (x : S.t) (n : int) =
+|}
+       ^ use
+       ^ {|
+  print_endline (S.show x);
+  match n with
+  | 0 -> ()
+  | _ ->
+    let implicit module L : Show with type t = int = struct
+      type t = int
+      let id x = print_endline (Int.to_string n); x
+      let show (x : t) = Int.to_string (Int.add x n)
+    end in
+    let g = f 10 in
+    g (Int.sub n 1)
+let _ = f 10 3
+|}
+      )
+  in
+  test "";
+  test "print_endline (Int.to_string (S.id 7)); print_endline (S.id \"ok\");";
+  test
+    "let _ = (match n with 1 -> f x 0 | _ -> ()) in print_endline \
+     (Int.to_string (S.id 7));";
+  [%expect
+    {|
+    10
+    13
+    12
+    11
+    7
+    ok
+    10
+    3
+    7
+    3
+    ok
+    13
+    2
+    7
+    2
+    ok
+    12
+    1
+    7
+    1
+    ok
+    11
+    7
+    10
+    3
+    7
+    13
+    2
+    7
+    12
+    2
+    7
+    12
+    1
+    7
+    11
+  |}]
+;;
+
 let%expect_test "a frame holds only the members its body reaches" =
   diff_source
     ~js:true

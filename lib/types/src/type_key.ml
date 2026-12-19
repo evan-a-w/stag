@@ -230,11 +230,12 @@ module Ctx = struct
     ; active_tys : Int.Hash_set.t
     ; active_structs : Int.Hash_set.t
     ; active_rows : Int.Hash_set.t
+    ; expand_abbreviations : bool
     ; moded : Moded_ctx.t option
     ; fix : Mode.Var.t -> Mode.Const.t option
     }
 
-  let create ?moded ?(fix = fun _ -> None) () =
+  let create ?(expand_abbreviations = false) ?moded ?(fix = fun _ -> None) () =
     { ty_vars = Int.Table.create ()
     ; struct_ids = Int.Table.create ()
     ; row_vars = Int.Table.create ()
@@ -248,6 +249,7 @@ module Ctx = struct
     ; active_tys = Int.Hash_set.create ()
     ; active_structs = Int.Hash_set.create ()
     ; active_rows = Int.Hash_set.create ()
+    ; expand_abbreviations
     ; moded
     ; fix
     }
@@ -429,7 +431,7 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
        else (
          Hash_set.add ctx.active_tys v.id;
          let result =
-           match v.abbreviation with
+           match if ctx.expand_abbreviations then None else v.abbreviation with
            | Some { name; args } ->
              let args = List.map args ~f:(arg ctx) in
              (* The arguments fix the expansion only up to its modes. *)
@@ -735,14 +737,14 @@ module Moded = struct
          | Present | Absent -> false))
   ;;
 
-  let of_ty ?fix t =
+  let of_ty ?expand_abbreviations ?fix t =
     let moded =
       { Moded_ctx.modes = Queue.create ()
       ; vars = Queue.create ()
       ; bounded_by = Queue.create ()
       }
     in
-    let ctx = Ctx.create ~moded ?fix () in
+    let ctx = Ctx.create ?expand_abbreviations ~moded ?fix () in
     let ty = ty ctx t in
     { ty
     ; modes = Queue.to_list moded.modes

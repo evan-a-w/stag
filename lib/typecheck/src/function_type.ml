@@ -45,7 +45,6 @@ let rec nested_funs (body : Source.Expr.t) =
 ;;
 
 let create
-  ?(evidence = [])
   ?(merge = true)
   ?(result = `Fresh)
   ?(c_export = false)
@@ -70,7 +69,7 @@ let create
          | Name name -> Some name
          | Wildcard _ | Ident _ -> None))
       ~error:(fun name -> Duplicate_parameter name));
-  let arity = List.length evidence + List.length args in
+  let arity = List.length args in
   let level_arities = List.map levels ~f:(fun (args, _) -> List.length args) in
   let args = args @ List.concat_map levels ~f:fst in
   List.iter args ~f:(fun (_, (annot : Syntax.Annot.t)) ->
@@ -121,15 +120,8 @@ let create
       (binder, ty, { annot with ty = resolved }, mode), c_int)
   in
   let args = List.map args_with_c ~f:fst in
-  let parameters =
-    List.map evidence ~f:(fun (_, ty, mode) ->
-      Program_env.add_parameter_mode scope.program mode;
-      ty, mode)
-    @ List.map args ~f:(fun (_, ty, _, mode) -> ty, mode)
-  in
-  let arg_c_ints =
-    List.map evidence ~f:(fun _ -> None) @ List.map args_with_c ~f:snd
-  in
+  let parameters = List.map args ~f:(fun (_, ty, _, mode) -> ty, mode) in
+  let arg_c_ints = List.map args_with_c ~f:snd in
   let res_ty, result_annot, res_c_int =
     match result, annot with
     | `Join, None -> Scope.join_ty t scope, None, None
@@ -173,9 +165,7 @@ let create
   in
   let arg_modes = List.map parameters ~f:snd in
   let bound =
-    List.map evidence ~f:(fun (ident, ty, _) ->
-      { Param.ident; ty; binding_name = None }, None)
-    @ List.map args ~f:(fun (binder, ty, resolved, _) ->
+    List.map args ~f:(fun (binder, ty, resolved, _) ->
       let ident = Program_env.bind scope.program binder ty ~level:scope.level in
       ( { Param.ident; ty; binding_name = Source.Binder.binding_name binder }
       , Option.some_if (not (Syntax.Annot.is_none resolved)) (ident, resolved) ))
@@ -207,5 +197,37 @@ let create
   ; res_mode
   ; partial_modes
   ; export_c_ints
+  }
+;;
+
+let prepend scope fn evidence =
+  let partial_modes = List.map evidence ~f:(fun _ -> Scope.arrow_mode scope) in
+  let ty =
+    List.fold_right
+      (List.zip_exn evidence partial_modes)
+      ~init:fn.ty
+      ~f:(fun ((_, arg_ty, arg), res) rest ->
+        Type.TArrow
+          ( arg_ty
+          , rest
+          , { arg = Var arg
+            ; res = Var res
+            ; curry = Var (Scope.arrow_mode scope)
+            } ))
+  in
+  let params =
+    List.map evidence ~f:(fun (ident, ty, mode) ->
+      Program_env.add_parameter_mode scope.Scope.program mode;
+      { Param.ident; ty; binding_name = None })
+  in
+  { fn with
+    ty
+  ; params = params @ fn.params
+  ; args = List.map evidence ~f:(fun (ident, ty, _) -> ident, ty) @ fn.args
+  ; arg_modes = List.map evidence ~f:(fun (_, _, mode) -> mode) @ fn.arg_modes
+  ; partial_modes = partial_modes @ fn.partial_modes
+  ; export_c_ints =
+      Option.map fn.export_c_ints ~f:(fun (args, res) ->
+        List.map evidence ~f:(fun _ -> None) @ args, res)
   }
 ;;
