@@ -34,3 +34,4 @@ module Interface_file = Stag_driver.Interface_file
 module Interface_stub = Stag_typecheck.Interface_stub
 module Timings = Stag_common.Timings
 module Value_name = Stag_types.Value_name
+module Runtime_error = Stag_eval.Runtime_error

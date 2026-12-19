@@ -160,6 +160,15 @@ let of_typecheck_error ?warning (error : Typecheck_error.t) =
           ; message = sprintf "The program's module %s is here" module_
           }
         ]
+    | In_implicit_argument { error; param; declared_at } ->
+      notes error
+      @ [ { Note.loc = declared_at
+          ; message =
+              sprintf
+                "The signature of the implicit parameter %s declares it here"
+                param
+          }
+        ]
     | In_type_splice { generated; error } ->
       notes error
       @ [ { Note.loc = Loc.none
@@ -209,12 +218,11 @@ let of_driver_error : Driver.Error.t -> t = function
   | Typecheck error -> of_typecheck_error error
 ;;
 
-let of_runtime_error error =
-  match Runtime_error.of_error error with
-  | Some ({ loc; kind = _ } as error) ->
-    create ~loc (Runtime_error.message error)
-  | None -> create ~loc:Loc.none (Error.to_string_hum error)
+let of_report (report : Runtime_error.Report.t) =
+  create ~loc:report.loc (Runtime_error.Report.message report)
 ;;
+
+let of_runtime_error error = of_report (Runtime_error.report_of_error error)
 
 let indented output =
   if String.is_empty output
@@ -233,7 +241,7 @@ let of_test_result
   let in_test = sprintf "Expect test %S" name.txt in
   let error =
     Option.map error ~f:(fun error ->
-      let diagnostic = of_runtime_error error in
+      let diagnostic = of_report error in
       let output =
         if String.is_empty output_before_error
         then ""

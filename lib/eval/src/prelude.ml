@@ -70,7 +70,7 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
   in
   let rec type_expr ~shadowed ~splice_shadowed (ty : Syntax.Type_expr.t) =
     match ty.txt with
-    | Var _ -> ()
+    | Var _ | Wildcard -> ()
     | Splice e -> expr_deps ~shadowed:splice_shadowed e
     | Con (path, args) ->
       add_path ~shadowed ~is_module:false path.txt;
@@ -122,13 +122,13 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
       type_expr ~shadowed ~splice_shadowed yield;
       type_expr ~shadowed ~splice_shadowed ret;
       Option.iter frame ~f:(function
-        | Wildcard -> ()
+        | Wildcard _ -> ()
         | Type ty -> type_expr ~shadowed ~splice_shadowed ty)
     | Unboxed_arrow { arg; ret; frame } ->
       type_expr ~shadowed ~splice_shadowed arg;
       type_expr ~shadowed ~splice_shadowed ret;
       Option.iter frame ~f:(function
-        | Wildcard -> ()
+        | Wildcard _ -> ()
         | Type ty -> type_expr ~shadowed ~splice_shadowed ty)
   and row ~shadowed ~splice_shadowed (r : Syntax.Type_expr.row) =
     match r.txt with

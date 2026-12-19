@@ -1228,6 +1228,28 @@ let validate_and_mark_unsized fresh type_env (psig : Type.package_sig) ~loc
         let%map.Result item' =
           match item with
           | Type.PVal ({ name; ty; _ } as v) ->
+            let%bind.Result () =
+              let seals = ref false in
+              ignore
+                (Type.rewrite_frames
+                   ty
+                   ~id:(fun () -> Fresh.id fresh)
+                   ~needs_rewrite:(fun id ->
+                     (match id with
+                      | Sealed { value; ability = Copy | Free; _ } ->
+                        if Module_path.is_prefix value.module_ ~prefix:psig.self
+                        then seals := true
+                      | Sealed { ability = Opaque; _ } -> ()
+                      | Literal _ -> ());
+                     false)
+                   ~rewrite_frame:(fun _ _ -> assert false)
+                 : Type.ty);
+              if !seals
+              then
+                Error
+                  (Typecheck_error.create ~loc (Package_sealed_frame { name }))
+              else Ok ()
+            in
             let%map.Result () =
               check_inner_sizedness
                 ~abstract_types
@@ -1311,7 +1333,12 @@ let rec convert_sig ?name fresh type_env ~loc (compiled : Compiled_sig.t)
     in
     { Type.self; items; name }
 
-and convert_item fresh type_env ~loc (item : Compiled_sig.Item.t)
+and convert_item
+  ?(evidence = false)
+  fresh
+  type_env
+  ~loc
+  (item : Compiled_sig.Item.t)
   : (Type.package_item, Typecheck_error.t) Result.t
   =
   match item with
@@ -1326,7 +1353,11 @@ and convert_item fresh type_env ~loc (item : Compiled_sig.Item.t)
             ~loc:val_.loc
             (Package_implicit_value { name = val_.name }))
      | _ ->
-       let%map.Result ty = pin_val_modes fresh type_env ~val_ in
+       let%map.Result ty =
+         if evidence && Type.has_generic_variable val_.scheme
+         then Ok val_.scheme
+         else pin_val_modes fresh type_env ~val_
+       in
        Type.PVal
          { name = val_.name
          ; mut_ = val_.mut_
@@ -1348,6 +1379,20 @@ and convert_item fresh type_env ~loc (item : Compiled_sig.Item.t)
   | Implicit_module { name; loc = item_loc; _ } ->
     Error
       (Typecheck_error.create ~loc:item_loc (Package_implicit_module { name }))
+;;
+
+let evidence_key fresh type_env ~viewpoint ~loc ~self items =
+  let%bind.Option items =
+    List.map items ~f:(function
+      | ( Compiled_sig.Item.Type { decl = { kind = Alias _; params = []; _ }; _ }
+        | Val { mut_ = false; _ } ) as item ->
+        convert_item ~evidence:true fresh type_env ~loc item |> Result.ok
+      | _ -> None)
+    |> Option.all
+  in
+  let ty = Type.TPackage { self; items; name = None } in
+  let ty = Type_env.expand_aliases_for_viewpoint fresh type_env ~viewpoint ty in
+  Type_key.Moded.closed_scheme ty
 ;;
 
 let of_compiled_sig ?name fresh type_env ~loc compiled =

@@ -85,6 +85,8 @@ type module_ =
   ; mutable compiled_seal : Compiled_sig.t option
   ; macro_depth : int
   ; macro_step : int list
+  ; mutable unfinished_values : int
+  (* Of its declared values and those of the modules in it, not yet inferred. *)
   }
 
 and implicit_module_info =
@@ -179,8 +181,14 @@ and t =
       (* Of a check of a part of a [shared] root (a prelude unit): what the
          checker makes in the shared modules while checking it. *)
   ; hooks : compiled_hooks option
-  (* Of the check viewing it, if its program has none: of another program
-     viewing a [shared] root. *)
+      (* Of the check viewing it, if its program has none: of another program
+         viewing a [shared] root. *)
+  ; argument_views : argument_view list
+  }
+
+and argument_view =
+  { args : Module_path.t list
+  ; seen_from : t
   }
 
 and entry =
@@ -283,6 +291,9 @@ and program =
   ; compiled : compiled_hooks option
   ; owns : (Module_path.t -> bool) option
   ; populated : Module_path.Hash_set.t
+  ; units : Module_path.Hash_set.t
+  (* Modules whose modules are the units of a library: each sees all the others,
+     whatever their order. *)
   }
 
 and compiled_hooks =
@@ -501,6 +512,7 @@ let at_end ?viewer module_ =
   ; hidden = None
   ; layer
   ; hooks = Option.bind viewer ~f:(fun (viewer : program) -> viewer.compiled)
+  ; argument_views = []
   }
 ;;
 
@@ -661,6 +673,7 @@ let create
   ; instance = None
   ; declared = None
   ; compiled_seal = None
+  ; unfinished_values = 0
   ; macro_depth
   ; macro_step
   }
@@ -703,6 +716,7 @@ let create_root
     ; compiled
     ; owns = None
     ; populated = Module_path.Hash_set.create ()
+    ; units = Module_path.Hash_set.create ()
     }
   in
   let module_ =
@@ -1510,6 +1524,7 @@ and register_into
         ; hidden = None
         ; layer = None
         ; hooks = None
+        ; argument_views = []
         }
       in
       (match toplevel.txt with
@@ -1670,7 +1685,8 @@ and functor_module
     ~generated_by
 ;;
 
-let add t toplevels =
+let add ?(units = []) t toplevels =
+  List.iter units ~f:(Hash_set.add t.module_.program.units);
   register
     t.module_
     toplevels
@@ -1946,17 +1962,17 @@ let first splices =
     Position.compare splice.scope.position splice'.scope.position)
 ;;
 
-(* As in OCaml, a module type sees only what is declared before it, even checked
-   once its whole module is declared: from [t], whether [member] is declared
-   later, if a module type, or, with [modules], a module. *)
+(* As in OCaml, a module type sees only the modules declared before it, even
+   checked once its whole module is declared: from [t], with [modules], whether
+   [member] is a module declared later. Module types, like types, are seen from
+   anywhere in their module, a cycle of them being an error. So are a library's
+   units, whatever their order. *)
 let declared_later ~modules (t : t) ((kind, name) : Member.t) =
   let later (declared : t) = Position.before t.position declared.position in
   match t.position, kind with
   | End, _ -> false
-  | At _, Member Module_type ->
-    Option.exists
-      (Hashtbl.find t.module_.module_types name)
-      ~f:(fun (_, _, at) -> later at)
+  | At _, Module when Hash_set.mem t.module_.program.units t.module_.path ->
+    false
   | At _, Module when modules ->
     Option.exists
       (Option.bind
@@ -2287,7 +2303,11 @@ let rec register_compiled_sig
                ; fallback = im.fallback
                ; decl_scope = scope
                });
-        if List.is_empty type_params && List.is_empty implicit_params
+        (* A module of type parameters only is one module, whose members are
+           polymorphic in them; one of implicit parameters has its members per
+           instance. *)
+        ignore type_params;
+        if List.is_empty implicit_params
         then register_compiled_sig ~viewer ~hooks ~declare_structural sub sig_
         else sub.compiled_seal <- Some sig_;
         hooks.declare_item scope item)
@@ -2929,6 +2949,7 @@ let instantiate
       ; hidden = None
       ; layer = None
       ; hooks = None
+      ; argument_views = []
       }
     in
     let arg_paths = List.map args ~f:(fun arg -> arg.path) in
@@ -4873,8 +4894,7 @@ let param_manifest t (module_ : module_) type_name =
    out through polymorphism); otherwise [Transparent]. *)
 let type_visibility
   t
-  ({ Canonical_name.module_; name = type_name } as canonical_name :
-    Canonical_name.t)
+  ({ Canonical_name.module_; name = type_name } : Canonical_name.t)
   : Type_visibility.t
   =
   if Module_path.mentions_self module_ || Module_path.is_local module_
@@ -4888,7 +4908,8 @@ let type_visibility
          raise_s
            [%message
              "Module_scope.type_visibility: unknown module"
-               (canonical_name : Canonical_name.t)]
+               (module_ : Module_path.t)
+               (type_name : string)]
        | Some module_ ->
          let views = seal_views ~direct:true t module_ type_name in
          if List.is_empty views
@@ -5276,22 +5297,47 @@ let find t namespace path ~loc ~unbound =
   find_ordered t namespace path ~loc ~unbound
 ;;
 
+(* Module types are seen from before their declarations: an unqualified [path]
+   at [loc] naming one declared after it, where an enclosing module also has one
+   of that name, is ambiguous to the reader. That enclosing one's name. *)
+(* Of a reference by [path] from [scope] to the module type [name], declared at
+   [declaring]: the module type of an enclosing module [path] named before the
+   declaration, which [name], declared later, shadows there. *)
+let shadowed_outer_module_type scope (path : Decl_path.t) ~loc ~name ~declaring =
+  let rec position_in (from : t) =
+    if phys_equal from.module_ declaring.module_
+    then Some from.position
+    else Option.bind from.module_.enclosing ~f:position_in
+  in
+  match path, position_in scope with
+  | Path [ Name _ ], Some position
+    when Position.before position declaring.position ->
+    let%bind.Option outer = declaring.module_.enclosing in
+    let outer = with_viewer ~viewer:(viewer_of scope) outer in
+    (match
+       find outer Module_type path ~loc ~unbound:(fun path ->
+         Typecheck_error.Kind.Unbound_module_type path)
+     with
+     | Ok outer_name when not (Canonical_name.equal outer_name name) ->
+       Some outer_name
+     | Ok _ | Error _ -> None)
+  | _ -> None
+;;
+
 let named_sig scope (path : Decl_path.t) ~loc =
   let%bind.Result name =
     find scope Module_type path ~loc ~unbound:(fun path ->
       Typecheck_error.Kind.Unbound_module_type path)
   in
-  let is_hidden_or_later =
-    (match scope.hidden with
-     | Some (Member Module_type, hidden_name) ->
-       Canonical_name.equal
-         name
-         (Canonical_name.create scope.module_.path hidden_name)
-     | _ -> false)
-    || (Module_path.equal name.module_ scope.module_.path
-        && declared_later ~modules:false scope (Member Module_type, name.name))
+  let is_hidden =
+    match scope.hidden with
+    | Some (Member Module_type, hidden_name) ->
+      Canonical_name.equal
+        name
+        (Canonical_name.create scope.module_.path hidden_name)
+    | _ -> false
   in
-  if is_hidden_or_later
+  if is_hidden
   then Error (Typecheck_error.create ~loc (Unbound_module_type path))
   else (
     let { Canonical_name.module_; name = mty_name } = name in
@@ -5299,7 +5345,14 @@ let named_sig scope (path : Decl_path.t) ~loc =
       Option.bind (module_at scope module_) ~f:(fun module_ ->
         Hashtbl.find module_.module_types mty_name)
     with
-    | Some (name_loc, mty, scope) -> Ok (name, name_loc, mty, scope)
+    | Some (name_loc, mty, declaring) ->
+      (match shadowed_outer_module_type scope path ~loc ~name ~declaring with
+       | Some outer ->
+         Error
+           (Typecheck_error.create
+              ~loc
+              (Module_type_declared_later { path; later = name_loc; outer }))
+       | None -> Ok (name, name_loc, mty, declaring))
     | None -> Error (Typecheck_error.create ~loc (Unbound_module_type path)))
 ;;
 
@@ -6180,6 +6233,12 @@ let functor_params ?viewer t name =
 
 let is_sealed (t : t) = Option.is_some t.module_.seal
 
+let has_sealed_submodule (t : t) name =
+  match Hashtbl.find t.module_.modules (Name name) with
+  | Some sub -> Option.is_some sub.seal
+  | None -> false
+;;
+
 let seal_info (t : t) : Seal_info.t option =
   let viewer = viewer_of t in
   let from_t scope =
@@ -6558,6 +6617,16 @@ let interface_stub_of t =
 
 let is_declared t = Option.is_some t.module_.declared
 
+let add_unfinished_values t delta =
+  let rec go (module_ : module_) =
+    module_.unfinished_values <- module_.unfinished_values + delta;
+    Option.iter module_.enclosing ~f:(fun enclosing -> go enclosing.module_)
+  in
+  go t.module_
+;;
+
+let values_inferred t = t.module_.unfinished_values = 0
+
 let is_within t ~outer =
   let rec go (m : module_) =
     phys_equal m outer.module_
@@ -6816,6 +6885,14 @@ let find_module_ordered ?(functor_ok = false) t path ~loc =
 
 let find_type_ordered t path ~loc ~unbound =
   find_ordered ~modules_ordered:true t Type path ~loc ~unbound
+;;
+
+let local_functor_body (t : t) =
+  let m = followed t.module_ in
+  match m.functor_, m.enclosing with
+  | Some { params; result; body; compiled = None }, Some enclosing ->
+    Some (enclosing, params, result, body)
+  | _ -> None
 ;;
 
 let functor_definition (t : t) =
@@ -7142,4 +7219,26 @@ let create_synth_module ~within ~name ~types ~values : t =
 
 let with_viewer_of ~viewer (target : t) : t =
   with_viewer ~viewer:(viewer_of viewer) target
+;;
+
+module Argument_view = struct
+  type nonrec t = argument_view =
+    { args : Module_path.t list
+    ; seen_from : t
+    }
+end
+
+let with_argument_view view t =
+  { t with argument_views = view :: t.argument_views }
+;;
+
+let argument_views t = t.argument_views
+
+let rec resolver_of t path =
+  match
+    List.find t.argument_views ~f:(fun view ->
+      List.mem view.args path ~equal:Module_path.equal)
+  with
+  | Some view -> resolver_of view.seen_from path
+  | None -> t
 ;;

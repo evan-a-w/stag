@@ -506,7 +506,7 @@ let compile ~target ~output ~js_externs ~limits project name =
 
 let compiled_dir = corrections_dir ^/ "compiled"
 
-let test_target project ~mode ~limits ~check (target : Project.Target.t) =
+let test_target project ~mode ~jobs ~limits ~check (target : Project.Target.t) =
   let root = Project.root project in
   match check target with
   | None ->
@@ -516,11 +516,23 @@ let test_target project ~mode ~limits ~check (target : Project.Target.t) =
     |> Result.combine_errors_unit
     |> Result.iter_error ~f:(report project);
     false
+  | Some (_ : Driver.t)
+    when target.stanza.compiled_only
+         &&
+         match (mode : Test_and_correct.Mode.t) with
+         | Interpreted | Differential _ -> true
+         | Compiled _ | Js -> false ->
+    printf
+      "%s: tests skipped: (compiled_only) runs them with -compiled or -js only\n"
+      (Project.Target.name target);
+    true
   | Some driver ->
     Interpreter.set_output (Driver.interpreter driver) print_string;
     let outcome =
       Test_and_correct.run
         ~mode
+        ~jobs
+        ~js_externals:(Program.js_externals project target)
         ~cache_dir:(root ^/ compiled_dir)
         ?program_source:(Program.program_source project target)
         ~limits
@@ -558,7 +570,13 @@ let corrections_dir_exists project =
 
 let not_a_directory () = error (sprintf "%s is not a directory" corrections_dir)
 
-let test ?(mode = Test_and_correct.Mode.Interpreted) ~limits project names =
+let test
+  ?(mode = Test_and_correct.Mode.Interpreted)
+  ?(jobs = 1)
+  ~limits
+  project
+  names
+  =
   let has_tests (target : Project.Target.t) =
     match target.stanza.kind with
     | Library | Test -> true
@@ -589,8 +607,14 @@ let test ?(mode = Test_and_correct.Mode.Interpreted) ~limits project names =
         (test_target
            project
            ~mode
+           ~jobs
            ~limits
-           ~check:(checker ~stale_are_errors:true ~limits project))
+           ~check:
+             (checker
+                ~interpreter:(Test_and_correct.Mode.interpreter mode)
+                ~stale_are_errors:true
+                ~limits
+                project))
 ;;
 
 let bench_dir = corrections_dir ^/ "bench"

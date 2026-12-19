@@ -352,6 +352,7 @@ type t =
   ; owners : Owners.t
   ; tail_scratch : Tail_scratch.t
   ; mutable output : string -> unit
+  ; mutable input : In_channel.t
   ; mutable argv : string list
   ; mutable phase : Phase.t
   }
@@ -380,6 +381,7 @@ let create_with_config ?gc_config ~stamps () =
   ; owners = Owners.create ()
   ; tail_scratch = Tail_scratch.create ()
   ; output = Out_channel.output_string stdout
+  ; input = In_channel.stdin
   ; argv = []
   ; phase = Run_time
   }
@@ -401,6 +403,12 @@ let shadow_stack_depth t = Rt.shadow_depth (Runtime_state.rt t.state)
 let live_root_count t = Root_table.live_count (Runtime_state.root_table t.state)
 let set_output t output = t.output <- output
 let set_argv t argv = t.argv <- argv
+
+let with_input t input ~f =
+  let previous = t.input in
+  t.input <- input;
+  Exn.protect ~f ~finally:(fun () -> t.input <- previous)
+;;
 
 let with_output t output ~f =
   let previous = t.output in
@@ -436,7 +444,10 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
 ;;
 
 let[@inline] slot_addr frame (slot : Slot.t) = Addr.add frame slot.offset
-let[@inline] io t : Prim.Io.t = { output = t.output; argv = t.argv }
+
+let[@inline] io t : Prim.Io.t =
+  { output = t.output; input = t.input; argv = t.argv }
+;;
 
 let[@cold] raise_runtime_error ~loc message =
   raise
@@ -1611,6 +1622,13 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
   | Let { slot; body; in_ } | Let_mut { slot; body; in_ } ->
     eval_into_slot t frame body slot;
     eval_expr t frame in_ ~tail ~dst
+  | Empty_cell { content_layout; content_ty } ->
+    let blk =
+      Runtime_state.alloc_block t.state ~placement:Heap content_layout
+    in
+    Runtime_state.register_cell t.state blk content_ty;
+    Memory.store_addr dst blk;
+    Done
   | Let_mut_cell
       { slot; value_slot; content_layout; content_ty; placement; body; in_ } ->
     eval_into_slot t frame body value_slot;
@@ -1670,10 +1688,14 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
       ~f:(fun () ->
         ignore (eval_expr t frame body ~tail:false ~dst : Step_result.t));
     Done
-  | Machine { entry; blocks } ->
+  | Machine { entry; blocks; loc } ->
     let rec run expr : Step_result.t =
       match eval_expr t frame expr ~tail:false ~dst with
-      | Goto block -> run blocks.(block)
+      | Goto block ->
+        (* A loop of the coroutine's body: as a tail call would be. *)
+        (match Budget.tail_step t.budget ~loc with
+         | Ok () -> run blocks.(block)
+         | Error err -> raise (Eval_failed err))
       | (Done | Tail_call) as result -> result
     in
     run entry
@@ -2920,7 +2942,12 @@ and force_global t gid : unit Or_error.t =
                       g.name
                       (Runtime_error.Raised.to_string_for_message exn)))
             | Some
-                { kind = Message _ | Reached_error | Exited _ | Abstract_type _
+                { kind =
+                    ( Message _
+                    | Reached_error
+                    | Exited _
+                    | Abstract_type _
+                    | Exceeded _ )
                 ; loc = _
                 }
             | None -> error

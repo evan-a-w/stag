@@ -184,7 +184,12 @@ let%expect_test "next" = print_int 1; [%expect {| 1 |}]
     {xxx|
     ((name (error @ t.stag:1:16-23))
      (mismatches (((loc t.stag:3:11-18) (expected (" 2 ")) (actual 1))))
-     (error (("Uncaught exception Division_by_zero" @ t.stag:4:12-25))))
+     (error
+      (((loc t.stag:4:12-25)
+        (kind
+         (Uncaught
+          ((name (prelude.Division_by_zero)) (payload Empty)
+           (diagnostic Division_by_zero))))))))
     ((name (next @ t.stag:7:16-22)) (mismatches ()) (error ()))
     corrected:
     let%expect_test "error" =
@@ -373,7 +378,9 @@ let%expect_test "output before a runtime error" =
   [%expect
     {xxx|
     ((name (error @ t.stag:1:16-23)) (mismatches ())
-     (error (("Match failure: no case matches the value 2" @ t.stag:5:2-22)))
+     (error
+      (((loc t.stag:5:2-22)
+        (kind (Message "Match failure: no case matches the value 2")))))
      (output_before_error before))
     (no corrections)
     |xxx}]

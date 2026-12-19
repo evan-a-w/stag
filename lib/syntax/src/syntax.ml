@@ -201,6 +201,8 @@ module Defs = struct
 
   and type_expr_desc =
     | Var of string
+    | Wildcard
+    (** [_]: only as an annotation's type, a type to infer, each its own. *)
     | Con of Decl_path.t Located.t * type_arg list
     | Arrow of type_expr * type_expr
     | Curried_arrow of type_expr * Mode_expr.t * type_expr
@@ -258,7 +260,8 @@ module Defs = struct
         } (** [a => b], [(a => b)['k]], or [(a => b)[_]]. *)
 
   and frame =
-    | Wildcard
+    | Wildcard of Frame_ability.t
+    (** [_], [_ : Free] or [_ : Copy]: what it allows only in a signature. *)
     | Type of type_expr
 
   and row = row_desc Located.t
@@ -675,6 +678,7 @@ module Type_expr = struct
 
   type desc = type_expr_desc =
     | Var of string
+    | Wildcard
     | Con of Decl_path.t Located.t * arg list
     | Arrow of t * t
     | Curried_arrow of t * Mode_expr.t * t
@@ -712,7 +716,7 @@ module Type_expr = struct
 
   module Frame = struct
     type t = frame =
-      | Wildcard
+      | Wildcard of Frame_ability.t
       | Type of type_expr
 
     let sexp_of_t = sexp_of_frame

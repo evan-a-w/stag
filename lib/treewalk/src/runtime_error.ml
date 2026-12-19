@@ -5,7 +5,21 @@ let kind =
   Raised.Kind.create
     ~name:"Treewalk.Value.t"
     ~sexp_of:Value.sexp_of_t
-    ~to_string_for_message:Value.to_string_for_message
+    ~describe:(fun value ->
+      let name, args =
+        match value with
+        | Value.Construct ({ name; _ }, args) -> Some name, args
+        | Dynamic_exn { name; args; _ } -> Some name, args
+        | _ -> None, []
+      in
+      let payload : Uncaught.Payload.t =
+        match args with
+        | [] -> Empty
+        | [ Value.String s ] -> Text s
+        | [ Int i ] -> Integer i
+        | _ -> Unreported
+      in
+      { name; payload; diagnostic = Value.to_string_for_message value })
 ;;
 
 let raise_exn ~loc exn = raise_exn ~loc (Raised.create kind exn)

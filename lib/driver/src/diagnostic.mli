@@ -44,6 +44,9 @@ val of_driver_error : Driver.Error.t -> t
 (** An error of evaluation, located if it is a [Runtime_error]. *)
 val of_runtime_error : Error.t -> t
 
+(** At the report's location, its message. *)
+val of_report : Runtime_error.Report.t -> t
+
 (** Why the test failed other than by mismatches, which [corrected] corrects:
     its runtime error, with the output since the last [[%expect]], and each
     [[%expect]] reached with different outputs. *)

@@ -67,6 +67,7 @@ module Synth_key : sig
       | Record of (string * t option) list
       | Variant of (string * t option) list
       | Coroutine_frame of t option list
+      | Sealed_frame of Frame_id.t * t option list
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -100,6 +101,7 @@ module Synth_builder : sig
     ; arg : Typed.Ident.t
     ; build :
         resolve_toplevel:(Toplevel_binding.t -> Typed.Toplevel_ident.t)
+        -> defer:(fn_ty:Type.ty -> (unit -> Typed.Expr.t) -> Typed.Expr.t)
         -> Typed.Expr.t
     }
 end
@@ -112,6 +114,34 @@ module Functor_body_implicit_key : sig
     ; site : int list
     ; slot : Implicit_evidence.Slot.t
     }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
+(** The site of an implicit argument in the code of a toplevel ([template]), by
+    [Implicit_specialize.index_sites]. *)
+module Implicit_body_key : sig
+  type t =
+    { template : Canonical_name.t
+    ; loc : Loc.t
+    ; site : int list
+    ; slot : Implicit_evidence.Slot.t
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
+module Implicit_body_choice : sig
+  type t = (Implicit_evidence.Decision.t, Error_sink.Reported.t) Result.t
+end
+
+(** A site of the code of a toplevel ([Template]) or of a functor's body. *)
+module Body_site : sig
+  type t =
+    | Template of Implicit_body_key.t
+    | Functor_body of Functor_body_implicit_key.t
   [@@deriving compare, equal, hash, sexp_of]
 
   include Hashable.S_plain with type t := t
@@ -223,9 +253,8 @@ type t = private
   ; frames : Frames.t
   (** What each frame type of the program stands for, shared with [interpreter],
       which lays frames out. *)
-  ; polymorphic_reaches : Typed.Ident.t list Typed.Ident.Table.t
-  (** Of each generalised local in scope, what its definition refers to
-      ([Suspension_plan.definition_reaches]). *)
+  ; polymorphic_locals : Polymorphic_local.t Typed.Ident.Table.t
+  (** Of each generalised local in scope. *)
   ; compiling_module_types : Canonical_name.Hash_set.t
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
   ; compiling_seals : Typecheck_error.t Queue.t Module_path.Table.t
@@ -237,11 +266,26 @@ type t = private
   ; pending_specializations : Toplevel_binding.t Queue.t
   ; synth_modules : Synth_entry.t Synth_key.Table.t
   ; synth_builders : Synth_builder.t Typed.Toplevel_ident.Table.t
+  ; synth_instances : ([ `Free | `Copy ] * Type.ty) Module_path.Table.t
+  (** The modules the checker makes as [Free] or [Copy] instances, and of what
+      type. *)
   ; mutable next_synth_id : int
   ; mutable specialize_depth : int
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; matched_seals : Module_path.Hash_set.t
+  (** The modules whose seals are matched, or being matched. *)
+  ; failed_seals : Error_sink.Reported.t Module_path.Table.t
+  (** Of those, the ones whose match reported an error ([matching_seal]). *)
+  ; module_values : Toplevel_binding.t Lazy.t Queue.t Module_path.Table.t
+  (** The values each module declares, its submodules' included
+      ([add_module_value]). *)
+  ; mutable match_frame_seal :
+      viewpoint:Module_scope.t -> Frame_id.t -> [ `Ready | `Not_ready ]
+  ; frame_instances : Frames.Sealed.Instances.t Frame_id.Table.t
+  (** The [Frame_template] instances of sealed frames users free or copy, made
+      on their first use, maybe before their seal is matched. *)
   ; mutable evaluate_sig_splice :
       Module_scope.t
       -> Syntax.Expr.t
@@ -257,6 +301,13 @@ type t = private
   ; sig_macros : Sig_macro.t list Loc.Table.t
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
+  ; implicit_body_choices : Implicit_body_choice.t Implicit_body_key.Table.t
+  (** What the generic check of a toplevel's code chose for its implicit
+      arguments, which its specialisations replay. *)
+  ; frame_members : Held_members.t Body_site.Table.t
+  (** At the [Frame_members] slot of each coroutine literal: the members of the
+      implicit parameters around it its frame holds ([Frame_members.t]), as the
+      generic check of its code decided. *)
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
   ; emission_owners : Canonical_name.t option Stack.t
   ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t
@@ -459,6 +510,14 @@ val set_import : t -> (Module_path.t -> bool) -> unit
 (** Triggers lazy import of the prelude unit owning [path], if any. *)
 val import_module : t -> Module_path.t -> unit
 
+module Replay_slice : sig
+  type t
+end
+
+(** The decisions of generic checks owned by this unit, for specialisations
+    checked by importers. *)
+val replay_slice : t -> own:(Module_path.t -> bool) -> Replay_slice.t
+
 (** Adds a unit of the prelude, as checked in a [t] of its own: its toplevels,
     finished, its declarations, its components, and its errors, and tells
     [interpreter] of its types and components. *)
@@ -470,6 +529,7 @@ val add_unit
   -> toplevels:(Canonical_name.t * Toplevel_binding.t) list
   -> types:Type_env.Slice.t
   -> implicits:Implicit_entry.Slice.t
+  -> replay:Replay_slice.t
   -> type_decls:(Canonical_name.t * Signature.Type_decl.t) list
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> mutable_idents:Typed.Ident.t list
@@ -583,6 +643,24 @@ val record_seal_module_types
     [path] failed to compile, returns its error witness. *)
 val failed_seal_witness : t -> Module_path.t -> Error_sink.Reported.t option
 
+(** [f ()], matching the seal of the module at [path] (or a functor instance's
+    signature): recording it as failed if [f] reports an error, muted or not. *)
+val matching_seal : t -> Module_path.t -> f:(unit -> 'a) -> 'a
+
+(** An error of the seal of the module at [path], or of a module enclosing it:
+    its match's ([matching_seal]), or its signature's ([failed_seal_witness]). *)
+val failed_seal : t -> Module_path.t -> Error_sink.Reported.t option
+
+(** Records [toplevel] as declared by the module at [path] (and so by the
+    modules enclosing it). *)
+val add_module_value : t -> Module_path.t -> Toplevel_binding.t Lazy.t -> unit
+
+(** The values the module at [path] declares, its submodules' included. *)
+val module_values : t -> Module_path.t -> Toplevel_binding.t Lazy.t list
+
+(** The innermost check ([checking]) whose component is still being inferred. *)
+val innermost_open_check : t -> Scc_frame.t option
+
 (** Registers the callback invoked by [Implicit_env] to lazily register all
     [implicit module] declarations in a module on demand. *)
 val set_ensure_module_implicits : t -> (Module_scope.t -> unit) -> unit
@@ -590,6 +668,23 @@ val set_ensure_module_implicits : t -> (Module_scope.t -> unit) -> unit
 (** Ensures all [implicit module] declarations directly in [scope] are
     registered in [t.implicit_store]. *)
 val ensure_module_implicits : t -> Module_scope.t -> unit
+
+val set_match_frame_seal
+  :  t
+  -> (viewpoint:Module_scope.t -> Frame_id.t -> [ `Ready | `Not_ready ])
+  -> unit
+
+(** Matches the seal that seals [frame], if not yet matched: of the module it is
+    of, or of the functor instance it is of. Its record ([Frames.find_sealed])
+    is then there, unless the seal failed. [`Not_ready] if the module's values
+    are not all inferred yet (some are in the recursive component being
+    checked): matching it now would see types not yet generalised, so it is left
+    to its turn. *)
+val match_frame_seal
+  :  t
+  -> viewpoint:Module_scope.t
+  -> Frame_id.t
+  -> [ `Ready | `Not_ready ]
 
 (** Registers the callback that evaluates a signature splice [include .~e] at
     compile time. *)
@@ -658,6 +753,9 @@ val add_implicit_specialization
     name. *)
 val fresh_synth_id : t -> int
 
+(** Adds a toplevel the checker makes, checked on demand as one written. *)
+val add_toplevel : t -> Toplevel_binding.t -> unit
+
 (** Registers a compiler-synthesised toplevel and its builder in [t.toplevels]
     and [t.synth_builders]. *)
 val add_synth_toplevel : t -> Toplevel_binding.t -> Synth_builder.t -> unit
@@ -677,6 +775,26 @@ val find_functor_body_implicit
   :  t
   -> Functor_body_implicit_key.t
   -> Functor_body_implicit_val.resolved option
+
+(** Records what the generic check of a toplevel's code chose at [key]. *)
+val record_implicit_body_choice
+  :  t
+  -> Implicit_body_key.t
+  -> Implicit_body_choice.t
+  -> unit
+
+(** An unsuccessful choice carries its diagnostic. A missing entry means the
+    generic check did not visit this site. *)
+val find_implicit_body_choice
+  :  t
+  -> Implicit_body_key.t
+  -> Implicit_body_choice.t option
+
+(** Records the [Frame_members.t] the generic check of the code at [key]
+    decided. *)
+val record_frame_members : t -> Body_site.t -> Held_members.t -> unit
+
+val find_frame_members : t -> Body_site.t -> Held_members.t option
 
 (** Runs [f] with [owner] as the active emission owner ([Some cn] while checking
     a specialization or synthesized toplevel, [None] while checking a regular

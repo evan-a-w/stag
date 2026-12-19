@@ -176,6 +176,8 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
   let rec check_ty (ty : Type_expr.t) =
     match ty.txt with
     | Var name -> check_ty_var ~allow_mode:false ~loc:ty.loc name
+    | Wildcard ->
+      Some (Typecheck_error.create ~loc:ty.loc Type_wildcard_outside_annotation)
     | Con (_, args) -> List.find_map args ~f:check_arg
     | Arrow (a, b) -> Option.first_some (check_ty a) (check_ty b)
     | Curried_arrow (a, m, b) ->
@@ -246,7 +248,7 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
            (Option.first_some
               (check_ty ret)
               (Option.bind frame ~f:(function
-                | Wildcard -> None
+                | Wildcard _ -> None
                 | Type ty -> check_ty ty))))
     | Unboxed_arrow { arg; ret; frame } ->
       Option.first_some
@@ -254,7 +256,7 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
         (Option.first_some
            (check_ty ret)
            (Option.bind frame ~f:(function
-             | Wildcard -> None
+             | Wildcard _ -> None
              | Type ty -> check_ty ty)))
   and check_mty (mty : Syntax.Module_type.t) =
     match mty.txt with

@@ -182,3 +182,24 @@ let check_same ?(argv = []) source =
           ~js_body:(compile_body_only source : string)];
   print_string js_res.stdout
 ;;
+
+let check_each ?(argv = []) source =
+  let tw_out =
+    match run_treewalk ~argv source with
+    | Ok s -> s
+    | Error err ->
+      raise_s [%message "Treewalk evaluation failed" (err : Error.t)]
+  in
+  let js_res = run_js ~args:argv source in
+  if js_res.exit_code <> 0 || not (String.is_empty js_res.stderr)
+  then
+    raise_s
+      [%message
+        "Node execution failed"
+          (js_res : Run_result.t)
+          ~js_body:(compile_body_only source : string)];
+  print_endline "treewalk:";
+  print_string tw_out;
+  print_endline "js:";
+  print_string js_res.stdout
+;;

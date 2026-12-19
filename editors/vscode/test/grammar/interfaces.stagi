@@ -68,3 +68,10 @@ val bounded : 'a @ 'm[<= global, >= portable] -> 'b @ _[>= gc, >= stage('m)] wit
 (*                                                      ^^ keyword.operator.comparison.stag
 (*                                                                      ^^ entity.name.type.parameter.stag
 (*                                                                                              ^^ keyword.operator.comparison.stag
+val gen : int -> (unit =[int]=> int)[_ : Copy]
+(*                                   ^ variable.language.wildcard.stag
+(*                                     ^ keyword.operator.colon.stag
+(*                                       ^^^^ entity.name.type.module.stag
+val gen_free : (unit =[int]=> int)[_ : Free]
+(*                                 ^ variable.language.wildcard.stag
+(*                                     ^^^^ entity.name.type.module.stag

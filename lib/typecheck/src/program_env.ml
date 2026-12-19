@@ -98,6 +98,7 @@ module Synth_key = struct
       | Record of (string * t option) list
       | Variant of (string * t option) list
       | Coroutine_frame of t option list
+      | Sealed_frame of Frame_id.t * t option list
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -134,6 +135,7 @@ module Synth_builder = struct
     ; arg : Typed.Ident.t
     ; build :
         resolve_toplevel:(Toplevel_binding.t -> Typed.Toplevel_ident.t)
+        -> defer:(fn_ty:Type.ty -> (unit -> Typed.Expr.t) -> Typed.Expr.t)
         -> Typed.Expr.t
     }
 end
@@ -147,6 +149,37 @@ module Functor_body_implicit_key = struct
       ; site : int list
       ; slot : Implicit_evidence.Slot.t
       }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Implicit_body_key = struct
+  module T = struct
+    type t =
+      { template : Canonical_name.t
+      ; loc : Loc.t
+      ; site : int list
+      ; slot : Implicit_evidence.Slot.t
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Implicit_body_choice = struct
+  type t = (Implicit_evidence.Decision.t, Error_sink.Reported.t) Result.t
+end
+
+module Body_site = struct
+  module T = struct
+    type t =
+      | Template of Implicit_body_key.t
+      | Functor_body of Functor_body_implicit_key.t
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -232,7 +265,7 @@ type t =
   ; mutable next_self_id : int
   ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
   ; frames : Frames.t
-  ; polymorphic_reaches : Typed.Ident.t list Typed.Ident.Table.t
+  ; polymorphic_locals : Polymorphic_local.t Typed.Ident.Table.t
   ; compiling_module_types : Canonical_name.Hash_set.t
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
   ; compiling_seals : Typecheck_error.t Queue.t Module_path.Table.t
@@ -245,11 +278,18 @@ type t =
   ; pending_specializations : Toplevel_binding.t Queue.t
   ; synth_modules : Synth_entry.t Synth_key.Table.t
   ; synth_builders : Synth_builder.t Typed.Toplevel_ident.Table.t
+  ; synth_instances : ([ `Free | `Copy ] * Type.ty) Module_path.Table.t
   ; mutable next_synth_id : int
   ; mutable specialize_depth : int
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; matched_seals : Module_path.Hash_set.t
+  ; failed_seals : Error_sink.Reported.t Module_path.Table.t
+  ; module_values : Toplevel_binding.t Lazy.t Queue.t Module_path.Table.t
+  ; mutable match_frame_seal :
+      viewpoint:Module_scope.t -> Frame_id.t -> [ `Ready | `Not_ready ]
+  ; frame_instances : Frames.Sealed.Instances.t Frame_id.Table.t
   ; mutable evaluate_sig_splice :
       Module_scope.t
       -> Syntax.Expr.t
@@ -265,6 +305,8 @@ type t =
   ; sig_macros : Sig_macro.t list Loc.Table.t
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
+  ; implicit_body_choices : Implicit_body_choice.t Implicit_body_key.Table.t
+  ; frame_members : Held_members.t Body_site.Table.t
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
   ; emission_owners : Canonical_name.t option Stack.t
   ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t
@@ -355,6 +397,17 @@ let mark t =
   { Mark.reported = Error_sink.mark t.sinks.reports
   ; muted = Error_sink.mark t.sinks.muted
   }
+;;
+
+let reported_or_muted_since t ~(since : Mark.t) =
+  match
+    ( Error_sink.since t.sinks.reports ~since:since.reported
+    , Error_sink.since t.sinks.muted ~since:since.muted )
+  with
+  | (reported, { Report.explanation; _ }) :: _, _ ->
+    Some (Option.value explanation ~default:reported)
+  | [], (reported, _) :: _ -> Some reported
+  | [], [] -> None
 ;;
 
 let reported_since t ~(since : Mark.t) =
@@ -760,7 +813,12 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
                 (Error_sink.Reported.assume Reached_error))
          | ( None
            , ( Some
-                 { kind = Message _ | Raised _ | Exited _ | Abstract_type _
+                 { kind =
+                     ( Message _
+                     | Raised _
+                     | Exited _
+                     | Abstract_type _
+                     | Exceeded _ )
                  ; loc = _
                  }
              | None ) ) -> Error (error runtime_error))
@@ -828,7 +886,7 @@ let create
       ; next_self_id = 0
       ; compiled_module_types = Canonical_name.Table.create ()
       ; frames
-      ; polymorphic_reaches = Typed.Ident.Table.create ()
+      ; polymorphic_locals = Typed.Ident.Table.create ()
       ; compiling_module_types = Canonical_name.Hash_set.create ()
       ; compiled_seals = Module_path.Table.create ()
       ; compiling_seals = Module_path.Table.create ()
@@ -839,11 +897,17 @@ let create
       ; pending_specializations = Queue.create ()
       ; synth_modules = Synth_key.Table.create ()
       ; synth_builders = Typed.Toplevel_ident.Table.create ()
+      ; synth_instances = Module_path.Table.create ()
       ; next_synth_id = 0
       ; specialize_depth = 0
       ; registered_implicit_modules = Module_path.Hash_set.create ()
       ; registering_implicit_modules = Module_path.Hash_set.create ()
       ; ensure_module_implicits = (fun _ -> ())
+      ; matched_seals = Module_path.Hash_set.create ()
+      ; failed_seals = Module_path.Table.create ()
+      ; module_values = Module_path.Table.create ()
+      ; match_frame_seal = (fun ~viewpoint:_ _ -> `Ready)
+      ; frame_instances = Frame_id.Table.create ()
       ; evaluate_sig_splice =
           (fun _ _ ~loc:_ ->
             raise_s [%message "Program_env.evaluate_sig_splice: unset"])
@@ -853,6 +917,8 @@ let create
             raise_s [%message "Program_env.evaluate_sig_macro_fn: unset"])
       ; sig_macros = Loc.Table.create ()
       ; functor_body_implicits = Functor_body_implicit_key.Table.create ()
+      ; implicit_body_choices = Implicit_body_key.Table.create ()
+      ; frame_members = Body_site.Table.create ()
       ; emission_deps = Canonical_name.Table.create ()
       ; emission_owners = Stack.create ()
       ; collecting_emission_deps = Stack.create ()
@@ -883,6 +949,41 @@ let set_import t import =
 
 let import_module t path = ignore (Imports.import t.imports path : bool)
 
+module Replay_slice = struct
+  type t =
+    { templates : (Implicit_body_key.t * Implicit_body_choice.t) list
+    ; functors :
+        (Functor_body_implicit_key.t * Functor_body_implicit_val.t) list
+    ; frames : (Body_site.t * Held_members.t) list
+    }
+end
+
+let replay_slice t ~own =
+  let template (key : Implicit_body_key.t) = own key.template.module_ in
+  let functor_body (key : Functor_body_implicit_key.t) = own key.body_module in
+  let frame = function
+    | Body_site.Template key -> template key
+    | Functor_body key -> functor_body key
+  in
+  let slice table belongs =
+    Hashtbl.fold table ~init:[] ~f:(fun ~key ~data acc ->
+      if belongs key then (key, data) :: acc else acc)
+  in
+  { Replay_slice.templates = slice t.implicit_body_choices template
+  ; functors = slice t.functor_body_implicits functor_body
+  ; frames = slice t.frame_members frame
+  }
+;;
+
+let add_replay_slice t (slice : Replay_slice.t) =
+  let add table entries =
+    List.iter entries ~f:(fun (key, data) -> Hashtbl.add_exn table ~key ~data)
+  in
+  add t.implicit_body_choices slice.templates;
+  add t.functor_body_implicits slice.functors;
+  add t.frame_members slice.frames
+;;
+
 let add_unit
   t
   ~name
@@ -891,6 +992,7 @@ let add_unit
   ~toplevels
   ~types
   ~implicits
+  ~replay
   ~type_decls
   ~sccs
   ~mutable_idents
@@ -898,6 +1000,7 @@ let add_unit
   =
   Type_env.add_slice t.type_env types;
   Implicit_entry.Store.add_slice t.implicit_store implicits;
+  add_replay_slice t replay;
   List.iter type_decls ~f:(fun (name, decl) ->
     Interpreter.add_type_decl t.interpreter ~name ~decl);
   List.iter toplevels ~f:(fun (name, (toplevel : Toplevel_binding.t)) ->
@@ -1180,12 +1283,52 @@ let failed_seal_witness t path =
       ~f:Compiled_sig.witness)
 ;;
 
+let matching_seal t path ~f =
+  let since = mark t in
+  let result = f () in
+  Option.iter (reported_or_muted_since t ~since) ~f:(fun reported ->
+    Hashtbl.set t.failed_seals ~key:path ~data:reported);
+  result
+;;
+
+let add_module_value t path toplevel =
+  let rec go path =
+    Queue.enqueue
+      (Hashtbl.find_or_add t.module_values path ~default:Queue.create)
+      toplevel;
+    Option.iter (Module_path.split_last path) ~f:(fun (parent, _) -> go parent)
+  in
+  go path
+;;
+
+let module_values t path =
+  Option.value_map
+    (Hashtbl.find t.module_values path)
+    ~default:[]
+    ~f:Queue.to_list
+;;
+
+let innermost_open_check t =
+  Stack.find t.checking ~f:(fun (scc : Scc_frame.t) ->
+    Component.is_open scc.component)
+;;
+
+let rec failed_seal t path =
+  match Hashtbl.find t.failed_seals path, failed_seal_witness t path with
+  | Some reported, _ | None, Some reported -> Some reported
+  | None, None ->
+    Option.bind (Module_path.split_last path) ~f:(fun (parent, _) ->
+      failed_seal t parent)
+;;
+
 let set_ensure_module_implicits t f = t.ensure_module_implicits <- f
 
 let ensure_module_implicits t scope =
   build_declaration (fun () -> t.ensure_module_implicits scope)
 ;;
 
+let set_match_frame_seal t f = t.match_frame_seal <- f
+let match_frame_seal t ~viewpoint frame = t.match_frame_seal ~viewpoint frame
 let set_evaluate_sig_splice t f = t.evaluate_sig_splice <- f
 
 let evaluate_sig_splice t module_ (expr : Syntax.Expr.t) ~loc =
@@ -1335,6 +1478,13 @@ let fresh_synth_id t =
   id
 ;;
 
+let add_toplevel t (tl : Toplevel_binding.t) =
+  Hashtbl.set
+    t.toplevels
+    ~key:(Typed.Toplevel_ident.name tl.ident)
+    ~data:(Lazy.from_val tl)
+;;
+
 let add_synth_toplevel t (tl : Toplevel_binding.t) (builder : Synth_builder.t) =
   Hashtbl.set
     t.toplevels
@@ -1351,21 +1501,46 @@ let with_specialize_depth t ~f =
     ~finally:(fun () -> t.specialize_depth <- next - 1)
 ;;
 
-let record_functor_body_implicit t key resolved =
-  Hashtbl.update t.functor_body_implicits key ~f:(function
-    | None -> Functor_body_implicit_val.Same resolved
-    | Some (Same prev) ->
-      if Functor_body_implicit_val.equal_resolved prev resolved
-      then Same prev
-      else Varies
-    | Some Varies -> Varies)
+let record_choice table key resolved =
+  Hashtbl.update
+    table
+    key
+    ~f:(fun (prev : Functor_body_implicit_val.t option) ->
+      match prev with
+      | None -> Same resolved
+      | Some (Same prev) ->
+        if Implicit_evidence.Decision.equal prev resolved
+        then Same prev
+        else Varies
+      | Some Varies -> Varies)
 ;;
 
-let find_functor_body_implicit t key =
-  match Hashtbl.find t.functor_body_implicits key with
-  | Some (Same r) -> Some r
+let find_choice table key =
+  match Hashtbl.find table key with
+  | Some (Functor_body_implicit_val.Same r) -> Some r
   | Some Varies | None -> None
 ;;
+
+let record_functor_body_implicit t key resolved =
+  record_choice t.functor_body_implicits key resolved
+;;
+
+let find_functor_body_implicit t key = find_choice t.functor_body_implicits key
+
+(* A template's generic check is what its specialisations replay: a later check
+   of it (a recheck) supersedes an earlier one. *)
+let record_implicit_body_choice t key resolved =
+  Hashtbl.set t.implicit_body_choices ~key ~data:resolved
+;;
+
+let find_implicit_body_choice t key = Hashtbl.find t.implicit_body_choices key
+
+(* As [record_implicit_body_choice]: a recheck supersedes an earlier check. *)
+let record_frame_members t key members =
+  Hashtbl.set t.frame_members ~key ~data:members
+;;
+
+let find_frame_members t key = Hashtbl.find t.frame_members key
 
 let with_emission_owner t owner ~f =
   Stack.push t.emission_owners owner;

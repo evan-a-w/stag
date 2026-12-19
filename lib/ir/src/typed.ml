@@ -713,6 +713,33 @@ module Expr = struct
     ;;
   end
 
+  module Instance_slot = struct
+    type 'e t =
+      { member : Held_members.Member.t
+      ; ident : Ident.t
+      ; value : 'e option
+      }
+    [@@deriving sexp_of]
+
+    let may_hold slots held =
+      List.filter slots ~f:(fun slot -> Held_instances.may_hold held slot.member)
+    ;;
+
+    let held_exn slots held =
+      List.filter slots ~f:(fun slot ->
+        Held_instances.holds_exn held slot.member)
+    ;;
+
+    let held_idents_exn slots held =
+      List.map (held_exn slots held) ~f:(fun slot -> slot.ident)
+    ;;
+
+    let bound slots =
+      List.filter_map slots ~f:(fun slot ->
+        Option.map slot.value ~f:(fun _ -> slot.ident))
+    ;;
+  end
+
   module Desc = struct
     type 'e t =
       | Lit of Syntax.Lit.t
@@ -843,6 +870,8 @@ module Expr = struct
           ; unboxed_closure : bool [@sexp.bool]
           ; body : 'e
           ; reached : Ident.t list [@sexp.list]
+          ; instances : 'e Instance_slot.t list [@sexp.list]
+          ; held : Held_instances.t
           }
       | Yield of 'e
       | Coroutine_frame of
@@ -856,6 +885,7 @@ module Expr = struct
           ; child_is_ptr : bool [@sexp.bool]
           ; arg : 'e
           ; resume : 'e
+          ; local_instance : bool [@sexp.bool]
           ; yield_ty : Type.ty
           }
       | Expect of string Located.t
@@ -992,10 +1022,23 @@ module Expr = struct
           in
           M.return (Desc.Fun { fun_ with body })
         | Coroutine coroutine ->
-          let%bindl_fun body =
-            f (Child.binding (Pattern.idents coroutine.arg)) coroutine.body
+          let held = Instance_slot.may_hold coroutine.instances coroutine.held in
+          let%bindl_fun instances =
+            all coroutine.instances ~f:(fun (slot : _ Instance_slot.t) ->
+              match slot.value with
+              | Some value
+                when Held_instances.may_hold coroutine.held slot.member ->
+                let%bindl_fun value = same value in
+                M.return { slot with value = Some value }
+              | Some _ | None -> M.return slot)
           in
-          M.return (Desc.Coroutine { coroutine with body })
+          let%bindl_fun body =
+            f
+              (Child.binding
+                 (Pattern.idents coroutine.arg @ Instance_slot.bound held))
+              coroutine.body
+          in
+          M.return (Desc.Coroutine { coroutine with instances; body })
         | Yield e ->
           let%bindl_fun e = same e in
           M.return (Desc.Yield e)
@@ -1012,12 +1055,14 @@ module Expr = struct
             all live ~f:(fun slots -> all slots ~f:instance)
           in
           M.return (Desc.Coroutine_frame { op; frame; captures; live })
-        | Yield_from { child; child_is_ptr; arg; resume; yield_ty } ->
+        | Yield_from
+            { child; child_is_ptr; arg; resume; local_instance; yield_ty } ->
           let%bindl_fun child = same child in
           let%bindl_fun arg = same arg in
           let%bindl_fun resume = same resume in
           M.return
-            (Desc.Yield_from { child; child_is_ptr; arg; resume; yield_ty })
+            (Desc.Yield_from
+               { child; child_is_ptr; arg; resume; local_instance; yield_ty })
         | Annotated (e, annot) ->
           let%bindl_fun e = same e in
           M.return (Desc.Annotated (e, annot))
@@ -1222,6 +1267,13 @@ module Expr = struct
         Coroutine
           { coroutine with
             arg = Pattern.map_types coroutine.arg ~owner ~f
+          ; instances =
+              List.map coroutine.instances ~f:(fun slot ->
+                match slot.value with
+                | None -> slot
+                | Some value ->
+                  map_ident slot.ident;
+                  { slot with value = Some (sub value) })
           ; body = sub coroutine.body
           }
       | Yield e -> Yield (sub e)
@@ -1233,12 +1285,14 @@ module Expr = struct
           ; captures = List.map captures ~f:instance
           ; live = List.map live ~f:(List.map ~f:instance)
           }
-      | Yield_from { child; child_is_ptr; arg; resume; yield_ty } ->
+      | Yield_from
+          { child; child_is_ptr; arg; resume; local_instance; yield_ty } ->
         Yield_from
           { child = sub child
           ; child_is_ptr
           ; arg = sub arg
           ; resume = sub resume
+          ; local_instance
           ; yield_ty = f yield_ty
           }
       | Annotated (e, annot) -> Annotated (sub e, annot)
@@ -1402,6 +1456,45 @@ module Expr = struct
     | _ -> t
   ;;
 
+  let bind_held_instances t =
+    match t.desc with
+    | Coroutine coroutine
+      when List.exists coroutine.instances ~f:(fun slot ->
+             Option.is_some slot.value) ->
+      let held = Instance_slot.held_exn coroutine.instances coroutine.held in
+      let literal =
+        { t with
+          desc =
+            Coroutine
+              { coroutine with
+                instances =
+                  List.map held ~f:(fun slot -> { slot with value = None })
+              }
+        }
+      in
+      Some
+        (List.fold_right held ~init:literal ~f:(fun slot in_ ->
+           match slot.value with
+           | None -> in_
+           | Some body ->
+             { in_ with
+               desc =
+                 Let
+                   { ident = slot.ident
+                   ; args = []
+                   ; annots = []
+                   ; result_annot = None
+                   ; mode = None
+                   ; generalized = false
+                   ; yielding = false
+                   ; body
+                   ; in_
+                   }
+             ; made = Made.none
+             }))
+    | _ -> None
+  ;;
+
   let sub_exprs t =
     List.rev (fold_children t ~init:[] ~f:(fun acc _ e -> e :: acc))
   ;;
@@ -1495,8 +1588,14 @@ module Expr = struct
     | Match { cases; exception_cases; scrutinee = _ } ->
       case_patterns cases;
       case_patterns exception_cases [@nontail]
-    | Coroutine { arg; reached; _ } ->
+    | Coroutine { arg; reached; instances; held; _ } ->
       List.iter reached ~f:(fun ident -> f (Ref.Binder (Local ident)));
+      List.iter
+        (Instance_slot.may_hold instances held)
+        ~f:(fun (slot : _ Instance_slot.t) ->
+          match slot.value with
+          | None -> f (Ref.Binder (Local slot.ident))
+          | Some _ -> ());
       pattern arg [@nontail]
     | _ -> ()
   ;;
@@ -1521,6 +1620,12 @@ module Expr = struct
       | Binder binder -> if f binder then found := true
       | Free _ -> ());
     !found || (List.exists (sub_exprs t) ~f:(refers_to ~f) [@nontail])
+  ;;
+
+  let refers_to_itself ~ident body =
+    refers_to body ~f:(function
+      | Local id -> Ident.equal id ident
+      | Toplevel _ -> false)
   ;;
 end
 

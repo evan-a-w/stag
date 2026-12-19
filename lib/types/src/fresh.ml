@@ -6,6 +6,7 @@ module Cons = struct
     ; variances : Variance.of_con
     ; crossing : ?viewpoint:Module_path.t option -> Type.ty -> Mode.Crossing.t
     ; current_viewpoint : unit -> Module_path.t option
+    ; seen_through : Canonical_name.t -> Type.arg list -> Type.ty option
     }
 
   let conservative =
@@ -13,6 +14,7 @@ module Cons = struct
     ; variances = (fun _ -> None)
     ; crossing = (fun ?viewpoint:_ _ -> Mode.Crossing.none)
     ; current_viewpoint = (fun () -> None)
+    ; seen_through = (fun _ _ -> None)
     }
   ;;
 end

@@ -211,6 +211,24 @@ val find_module_alias : t -> string -> Module_alias.t option
     the module at [target]. *)
 val instantiate_top : Fresh.t -> target:Module_path.t -> t -> t
 
+(** [instantiate_top] for a seal of the module at [frames_at] by [target]'s
+    module (an alias): the frames the signature seals are [frames_at]'s, which
+    users see, distinct from any of [target]'s own. *)
+val instantiate_top_at
+  :  Fresh.t
+  -> target:Module_path.t
+  -> frames_at:Module_path.t
+  -> t
+  -> t
+
+(** The result of the functor [t] applied to [args], the instance at [at]. *)
+val apply
+  :  Fresh.t
+  -> t
+  -> args:Module_path.t list
+  -> at:Module_path.t
+  -> t option
+
 (** Descends [t] along [segments] (entering [Module] items, instantiating
     [Functor] items on [Apply], or selecting a functor parameter). *)
 val descend : Fresh.t -> t -> Module_path.segment list -> t option
@@ -248,8 +266,16 @@ val substitute_root_ty
   -> Type.ty
   -> Type.ty
 
-(** Applies [Module_path.substitute] throughout [t]. *)
-val substitute_paths : Fresh.t -> (Module_path.t * Module_path.t) list -> t -> t
+(** Applies [Module_path.substitute] throughout [t]. With [frame_substitution],
+    the frames the signature seals are of the values at its paths rather than
+    [substitution]'s: of the paths an alias's seal gives them, distinct from its
+    target's own. *)
+val substitute_paths
+  :  ?frame_substitution:(Module_path.t * Module_path.t) list
+  -> Fresh.t
+  -> (Module_path.t * Module_path.t) list
+  -> t
+  -> t
 
 val substitute_paths_ty
   :  Fresh.t

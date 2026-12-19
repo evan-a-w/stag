@@ -19,6 +19,7 @@ type t =
   | Transmute
   | Opaque_identity
   | Array_length
+  | Array_capacity
   | Array_get
   | Array_set
   | Array_make
@@ -77,6 +78,7 @@ let arity = function
   | Transmute
   | Opaque_identity
   | Array_length
+  | Array_capacity
   | Array_pop
   | Array_clear
   | Array_copy
@@ -135,6 +137,7 @@ let name = function
   | Transmute -> "transmute"
   | Opaque_identity -> "opaque_identity"
   | Array_length -> "array_length"
+  | Array_capacity -> "array_capacity"
   | Array_get -> "array_get"
   | Array_set -> "array_set"
   | Array_make -> "array_make"
@@ -196,6 +199,7 @@ let public_info =
   | Transmute -> erasable [ "Unsafe" ] "transmute"
   | Opaque_identity -> erasable [ "Sys" ] "opaque_identity"
   | Array_length -> erasable [ "Array" ] "length"
+  | Array_capacity -> erasable [ "Array" ] "capacity"
   | Array_get -> erasable [ "Array" ] "get"
   | Array_set -> erasable [ "Array" ] "set"
   | Array_make -> erasable [ "Array" ] "make"
@@ -323,7 +327,7 @@ let ty t ~var ~row ~mode =
         ; curry = Arrow_modes.default_curry
         } )
   | Transmute -> Type.arrow (var ()) (var ())
-  | Array_length ->
+  | Array_length | Array_capacity ->
     let elem = var () in
     Type.arrow (Type.array elem) Type.int
   | Array_get ->

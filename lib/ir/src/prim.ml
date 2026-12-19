@@ -82,6 +82,7 @@ end
 module Io = struct
   type t =
     { output : string -> unit
+    ; input : In_channel.t
     ; argv : string list
     }
 end
@@ -234,17 +235,11 @@ let prerr kind short_name to_string =
 
 (* Reading stdin flushes stdout, so a prompt shows before the program waits. *)
 let read_stdin kind short_name result read =
-  prim
-    ~run_time_only:true
-    kind
-    short_name
-    [ Unit ]
-    result
-    (fun ~io:_ -> function
+  prim ~run_time_only:true kind short_name [ Unit ] result (fun ~io -> function
     | [ Unit ] ->
       sys_error (fun () ->
         Out_channel.flush stdout;
-        read In_channel.stdin)
+        read io.input)
     | _ -> None)
 ;;
 

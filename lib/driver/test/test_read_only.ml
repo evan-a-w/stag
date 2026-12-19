@@ -70,10 +70,10 @@ let%expect_test "read_only is deep: writes through any projection are rejected" 
     box: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:33-40)
     element: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:42-49)
     Array.get: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:42-59)
-    Array.iter: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:63-66), then it is dereferenced (at t.stag:5:63-66), then it is read from a pointer's cell, which may hold it (at t.stag:5:63-66), then its type turned out to be ptr['_a], which has pointers, then p is used (at t.stag:5:63-64), then p is passed to the function (at t.stag:5:53-72), then it is passed to a function (at <prelude>:385:8-15), then it is read from an array (at <prelude>:385:10-15), then it is read from a pointer's cell, which may hold it (at <prelude>:385:10-15), then a is used (at <prelude>:385:10-11), then a is passed to the function (at <prelude>:381:4-389:21)
+    Array.iter: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:63-66), then it is dereferenced (at t.stag:5:63-66), then it is read from a pointer's cell, which may hold it (at t.stag:5:63-66), then its type turned out to be ptr['_a], which has pointers, then p is used (at t.stag:5:63-64), then p is passed to the function (at t.stag:5:53-72), then it is passed to a function (at <prelude>:386:8-15), then it is read from an array (at <prelude>:386:10-15), then it is read from a pointer's cell, which may hold it (at <prelude>:386:10-15), then a is used (at <prelude>:386:10-11), then a is passed to the function (at <prelude>:382:4-390:21)
     Array.copy: but must be at most writable, because it is mutated
     Array.copy element: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:42-62)
-    Array.map: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:62-65), then it is dereferenced (at t.stag:5:62-65), then it is read from a pointer's cell, which may hold it (at t.stag:5:62-65), then its type turned out to be ptr['_a], which has pointers, then p is used (at t.stag:5:62-63), then p is passed to the function (at t.stag:5:52-71), then it is passed to a function (at <prelude>:397:17-26), then it is read from an array (at <prelude>:397:20-25), then it is read from a pointer's cell, which may hold it (at <prelude>:397:20-25), then a is used (at <prelude>:397:20-21), then a is passed to the function (at <prelude>:392:4-401:21)
+    Array.map: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:62-65), then it is dereferenced (at t.stag:5:62-65), then it is read from a pointer's cell, which may hold it (at t.stag:5:62-65), then its type turned out to be ptr['_a], which has pointers, then p is used (at t.stag:5:62-63), then p is passed to the function (at t.stag:5:52-71), then it is passed to a function (at <prelude>:398:17-26), then it is read from an array (at <prelude>:398:20-25), then it is read from a pointer's cell, which may hold it (at <prelude>:398:20-25), then a is used (at <prelude>:398:20-21), then a is passed to the function (at <prelude>:393:4-402:21)
     address: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:33-43)
     offset: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:33-42)
     Ptr.at: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:33-50)
@@ -300,5 +300,111 @@ let%expect_test "lifted raw_ptr keeps read_only access" =
     lifted raw_ptr @ read_only: but must be at most writable, because it is annotated writable (at t.stag:5:63-71)
     lifted raw_ptr in closure: but must be at most writable, because it is annotated writable (at t.stag:5:72-80)
     lifted raw_ptr kept read_only: ok
+    |}]
+;;
+
+let%expect_test "Eq, Ord and Show take read_only arguments" =
+  (* A cutoff comparing an old and a new value it must not change (sink's gap
+     H), at instances of the prelude and of a user's type. *)
+  each
+    [ ( "equal"
+      , "let f {E : Eq} (a : E.t @ local read_only) (b : E.t @ local \
+         read_only) = E.equal a b" )
+    ; ( "prelude equal"
+      , "let f {E : Eq} (a : E.t @ local read_only) (b : E.t @ local \
+         read_only) = equal a b" )
+    ; ( "compare and show"
+      , "let f {O : Ord} {S : Show with type t = O.t} (a : O.t @ local \
+         read_only) (b : O.t @ local read_only) = (O.compare a b, S.show a)" )
+    ; ( "a list of pointers"
+      , "implicit module Ptr_eq : Eq with type t = ptr[int] = struct\n\
+        \  type t = ptr[int]\n\
+        \  let equal (a : t @ local read_only) (b : t @ local read_only) = \
+         Int.equal a.* b.*\n\
+         end\n\
+         let f (a : list[ptr[int]] @ local read_only) (b : list[ptr[int]] @ \
+         local read_only) = equal a b" )
+    ; ( "an instance that writes its arguments"
+      , "module W : Eq with type t = ptr[int] = struct\n\
+        \  type t = ptr[int]\n\
+        \  let equal (a : t @ local) (b : t @ local) = (a.* <- 0; Int.equal \
+         a.* b.*)\n\
+         end" )
+    ];
+  [%expect
+    {|
+    equal: ok
+    prelude equal: ok
+    compare and show: ok
+    a list of pointers: ok
+    an instance that writes its arguments: The value equal has type ptr[int] @ local -> ptr[int] @ local -> bool, which is not as general as the type ptr[int] @ local read_only -> ptr[int] @ local read_only -> bool of the signature
+    |}]
+;;
+
+let print_diagnostics contents =
+  match
+    Driver.check_files
+      ~interpreter:Treewalk.interpreter
+      [ { Source_file.path = "t.stag"; contents } ]
+  with
+  | Ok _ -> print_endline "ok"
+  | Error error ->
+    print_string
+      (Diagnostic.list_to_string_hum
+         ~contents:(fun _ -> Some contents)
+         (List.map error ~f:Diagnostic.of_driver_error))
+;;
+
+let%expect_test "a module of the wrong modes passed as an implicit argument is \
+                 reported at the argument"
+  =
+  let source =
+    {|module W = struct
+  type t = ptr[int]
+  let equal (a : t @ local) (b : t @ local) = (a.* <- 0; Int.equal a.* b.*)
+end
+let same {E : Eq} (a : E.t) (b : E.t) = E.equal a b
+let f (p : ptr[int]) = same {W} p p
+|}
+  in
+  print_diagnostics source;
+  [%expect
+    {|
+    File "t.stag", line 6, characters 29-30:
+    6 | let f (p : ptr[int]) = same {W} p p
+                                     ^
+    Error: The value equal has type ptr[int] @ local -> ptr[int] @ local -> bool, which is not as general as the type ptr[int] @ local read_only -> ptr[int] @ local read_only -> bool of the signature (of the argument to the implicit parameter E)
+    File "t.stag", line 3, characters 2-75:
+    3 |   let equal (a : t @ local) (b : t @ local) = (a.* <- 0; Int.equal a.* b.*)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    File "<prelude>", line 37, characters 2-64:
+    Note: The signature of the implicit parameter E declares it here
+    |}]
+;;
+
+let%expect_test "a module of the wrong modes passed to an implicit functor is \
+                 reported at the application"
+  =
+  print_diagnostics
+    {|module W = struct
+  type t = ptr[int]
+  let equal (a : t @ local) (b : t @ local) = (a.* <- 0; Int.equal a.* b.*)
+end
+implicit module Pair {E : Eq} : Eq with type t = E.t * E.t = struct
+  type t = E.t * E.t
+  let equal (a : t @ local read_only) (b : t @ local read_only) =
+    match a, b with
+    | (a1, a2), (b1, b2) -> (match E.equal a1 b1 with true -> E.equal a2 b2 | false -> false)
+end
+let same {E : Eq} (a : E.t) (b : E.t) = E.equal a b
+let f (p : ptr[int]) = same {Pair(W)} (p, p) (p, p)
+|};
+  [%expect
+    {|
+    File "t.stag", line 12, characters 29-36:
+    12 | let f (p : ptr[int]) = same {Pair(W)} (p, p) (p, p)
+                                      ^^^^^^^
+    Error: The argument for the parameter E of T.Pair does not match its signature: The value equal has type ptr[int] @ local -> ptr[int] @ local -> bool, which is not as general as the type ptr[int] @ local read_only -> ptr[int] @ local read_only -> bool of the signature
     |}]
 ;;

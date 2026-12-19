@@ -43,6 +43,29 @@ type t =
 [@@deriving compare, equal, hash]
 
 let create ~file ~start ~stop = { file = File.of_string file; start; stop }
+
+(* By file name, as [File.t]s are only meaningful in the process that interned
+   them. *)
+include
+  Binable.Of_binable_without_uuid [@alert "-legacy"]
+    (struct
+      type t = string * (int * int * int) * (int * int * int)
+      [@@deriving bin_io]
+    end)
+    (struct
+      type nonrec t = t
+
+      let to_binable { file; start; stop } =
+        let pos (#{ line; col; offset } : Pos.t) = line, col, offset in
+        File.to_string file, pos start, pos stop
+      ;;
+
+      let of_binable (file, start, stop) =
+        let pos (line, col, offset) : Pos.t = #{ line; col; offset } in
+        create ~file ~start:(pos start) ~stop:(pos stop)
+      ;;
+    end)
+
 let file_name t = File.to_string t.file
 let sort_by l ~f = List.stable_sort l ~compare:(Comparable.lift compare ~f)
 let start_of_file file = { file; start = Pos.start (); stop = Pos.start () }

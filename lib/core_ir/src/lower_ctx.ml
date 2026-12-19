@@ -148,6 +148,7 @@ module Poly_capture = struct
     ; owner : Typed.Allocation.Owner.t option
     ; viewpoint : Module_path.t option
     ; parent_subst : Stag_runtime_eval.Mono_type.Subst.t
+    ; parent_default_poly : bool
     ; sub_idents : Typed.Ident.t list
     }
   [@@deriving sexp_of]
@@ -177,8 +178,9 @@ module Prog_ctx = struct
     ; mutable next_global_id : int
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
     ; exn_names : string Queue.t
-    ; exn_id_map : int Canonical_name.Table.t
-    ; eval_generative_exn_ids : int Int.Table.t
+    ; exn_id_map : (int * Type.ty array option) Canonical_name.Table.t
+    ; eval_generative_exn_ids :
+        (int * Canonical_name.t * Type.ty array) Int.Table.t
     ; externs : Extern_decl.t Queue.t
     ; extern_memo : Extern_id.t Extern_key.Table.t
     ; mutable fns : Func.t Fn_id.Map.t
@@ -215,16 +217,19 @@ module Prog_ctx = struct
     =
     let exn_names = Queue.create () in
     let exn_id_map = Canonical_name.Table.create () in
-    let register_builtin idx name =
+    let register_builtin idx name args =
       Queue.enqueue exn_names name;
-      Hashtbl.set exn_id_map ~key:(Canonical_name.prelude [] name) ~data:idx
+      Hashtbl.set
+        exn_id_map
+        ~key:(Canonical_name.prelude [] name)
+        ~data:(idx, Some args)
     in
     if not freestanding
     then (
-      register_builtin 0 "Division_by_zero";
-      register_builtin 1 "Invalid_argument";
-      register_builtin 2 "Failure";
-      register_builtin 3 "Sys_error");
+      register_builtin 0 "Division_by_zero" [||];
+      register_builtin 1 "Invalid_argument" [| Type.string |];
+      register_builtin 2 "Failure" [| Type.string |];
+      register_builtin 3 "Sys_error" [| Type.string |]);
     { eval_lower
     ; freestanding
     ; statics = Static_id.Map.empty
@@ -575,18 +580,26 @@ module Prog_ctx = struct
     add_global_with_init t ~init:Zero ~name ~bytes ~align ~ptr_bitmap ~mutable_
   ;;
 
-  let intern_exn t name =
-    Hashtbl.find_or_add t.exn_id_map name ~default:(fun () ->
-      let id = Queue.length t.exn_names in
-      Queue.enqueue t.exn_names (Canonical_name.to_string_hum name);
-      id)
+  let intern_exn ?arg_tys t name =
+    let id, known =
+      Hashtbl.find_or_add t.exn_id_map name ~default:(fun () ->
+        let id = Queue.length t.exn_names in
+        Queue.enqueue t.exn_names (Canonical_name.to_string_hum name);
+        id, arg_tys)
+    in
+    if Option.is_none known && Option.is_some arg_tys
+    then Hashtbl.set t.exn_id_map ~key:name ~data:(id, arg_tys);
+    id
   ;;
 
-  let intern_fresh_exn t ~eval_id ~name =
-    Hashtbl.find_or_add t.eval_generative_exn_ids eval_id ~default:(fun () ->
-      let id = Queue.length t.exn_names in
-      Queue.enqueue t.exn_names name;
-      id)
+  let intern_fresh_exn t ~eval_id ~name ~arg_tys =
+    let id, _, _ =
+      Hashtbl.find_or_add t.eval_generative_exn_ids eval_id ~default:(fun () ->
+        let id = Queue.length t.exn_names in
+        Queue.enqueue t.exn_names (Canonical_name.to_string_hum name);
+        id, name, arg_tys)
+    in
+    id
   ;;
 
   let intern_extern t ~symbol ~(signature : C_signature.t) =

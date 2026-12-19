@@ -27,3 +27,4 @@ module Frame_id = Stag_types.Frame_id
 module Coroutine_modes = Stag_types.Coroutine_modes
 module Prelude_name = Stag_types.Prelude_name
 module Module_path = Stag_types.Module_path
+module Frame_ability = Stag_types.Frame_ability

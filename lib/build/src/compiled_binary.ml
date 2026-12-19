@@ -77,6 +77,7 @@ end
 
 type t =
   { path : string
+  ; exceptions : Core_ir.Lower.Harness.Exceptions.t
   ; expect_points : string Located.t array
   }
 
@@ -118,7 +119,7 @@ let build
         ; lib
         }
   in
-  let%bind.Or_error program, expect_points =
+  let%bind.Or_error program, expect_points, exceptions =
     lower
       ?runtime_codegen
       driver
@@ -178,5 +179,5 @@ let build
         | Core_unix.Unix_error _ -> ());
       built)
   in
-  { path; expect_points = Array.of_list expect_points }
+  { path; exceptions; expect_points = Array.of_list expect_points }
 ;;

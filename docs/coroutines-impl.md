@@ -218,6 +218,26 @@ dereference `p.*`, an address `&c`, a literal — applied to a written argument:
 
 Any other callee is ordinary application.
 
+### Recursive initialisers
+
+A recursive value can suspend while building closures that refer to it.
+From declaration until initialisation, the frame holds a `Pending` cell.
+It owns no value to free. Once initialised the same cell has ordinary
+`Cell` storage at subsequent suspensions. Automatic `Copy` is unavailable
+for a frame that can hold a pending cell because existing closures would
+still point at the original cell.
+
+Cancellation can also reach the unfinished cell through a destructor
+that calls a saved closure. The plan follows dependencies from the cell
+through local bindings, pattern bindings and block arguments. For any
+such value held across a suspension while the cell is pending, automatic
+frame `Free` requires a trivial `Free` operation.
+
+A shallow assignment shares the cell and its initialisation guard. The first
+resume to finish the initialiser publishes its value. A later attempt to
+initialise the same cell raises `Coroutine_done` after evaluating the
+initialiser, preserving the value already seen by its closures.
+
 ## `Free` and `Copy` of frames (`Implicit_synth`)
 
 A literal's frame (`TFrame (Literal id)`) gets `Free`/`Copy` when everything it
@@ -228,8 +248,63 @@ instance, and the body is `Typed.Expr.Desc.Coroutine_frame { op; frame;
 captures; live }`: the instance of each capture and of each value live at each
 suspension (`Coroutine_frame_info.Layout`, the plan's order), `None` where
 trivial. `Copy` is refused for a frame capturing a `let mut` from outside (a
-copy would share its cell). A sealed frame is abstract: it has none (see
-plans.md). Treewalk and Milestone B's backends run the same table.
+copy would share its cell). The frame frees its captures in every state,
+`Done` included, by convention owning them: a body must not free, return, yield
+or store a capture with a non-trivial `Free` (it hands out `copy t`), which
+the checker doesn't enforce (docs/uniqueness.md is the planned design). Treewalk and Milestone B's
+backends run the same table.
+
+A literal in a function with implicit parameters holds, first, the values of
+the implicit arguments its body reaches (of each `val` of the parameter's
+signature without type variables of its own, `Instance_param`: those it names,
+as `C.copy`, and all of those of a parameter or module of it chosen as an
+implicit argument in it), by reference (`Instance` storage), alike in every
+check of the function: the generic one, a static specialisation (where each is
+bound by a `let` around the literal) and an inline one with a local instance
+(where the frame holds the instance's own local). The generic check decides
+which (`Frame_members.decide`) once its body's implicit arguments are chosen,
+in a pending check. A local alias can change the path of a chosen module,
+so this check also recognises its values by binder identity. The generic
+check expands calls to local implicit functions within the coroutine to
+include the outer locals those functions capture.
+Each checked literal has its own write-once
+`Held_instances` decision, even when a copy shares the literal's id.
+Until that decision, walks see every candidate slot so the frame extension
+retains all the variables it might need. Engines use
+`Typed.Expr.bind_held_instances` to bind just the chosen values.
+In a recursive group the body may be available while its implicit calls
+still depend on another member of the group. Specialisation waits for the
+pending checks to finish. If the caller's component has been absorbed in
+the meantime, the active member takes responsibility for any new checks.
+The generic check records the decision with its implicit choices
+(`Program_env.record_frame_members`), and each specialisation replays it
+(`Implicit_specialize.frame_members_at`), so the layout doesn't depend on the
+argument. A `Copy` or `Free` of a frame leaves out what it holds by reference
+(`Coroutine_frame_info.held_at`), so choosing one doesn't depend on the
+decision either. A call's specialisation gives out frames of
+its own literal where the function's type has the generic check's literal (or
+a sealed frame standing for it): `subtypes_specialisation` checks the two are
+laid out alike (`Frame_decl.same_shape`) and hold the same types once each
+declaration is instantiated at the arguments the code gives it (`same_held`),
+and records both as resumed through the frame, not by type
+(`Frames.mark_resumed_through_frame`). The parameters' abstract types (a
+`{C : Copy}` whose `C.t` is left abstract) that the generic check's literal
+holds by value are arguments of its frame (`Frames.instance_types`, appended
+to the extension; `Frame_decl.abstract_self_types` makes them the
+declaration's variables), so each specialisation substitutes its argument's
+types for them, and the frame is laid out by them. Each distinct application
+of an abstract constructor gets its own variable. For example, `K.t[int]`
+and `K.t[string]` can have different layouts. The call interprets the
+applications once it has resolved the implicit argument. For a local
+implicit function, the checker adds these types to the frame extension
+before generalising the function so that each call substitutes its own
+arguments. Only the remaining tail of the extension is shared.
+A local instance's `val` with type variables
+of its own is instantiated at each use, so a coroutine holds what it refers
+to apart (`Frame_decl.held_apart`): a specialisation to such an instance is
+laid out otherwise, an error (`Specialised_coroutine_layout`) naming the
+value. A sealed frame is abstract: it is not resumed by type either (see
+plans.md).
 
 ## Packages' existential types
 

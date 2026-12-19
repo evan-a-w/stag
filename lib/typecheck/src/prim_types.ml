@@ -215,7 +215,7 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
       ( contents
       , Type.box contents
       , { arg = Var arg; res = Var res; curry = Arrow_modes.default_curry } )
-  | Array_length ->
+  | Array_length | Array_capacity ->
     let elem = fresh_sized_ty () in
     Type.TArrow
       (Type.array elem, Type.int, Mode_rules.array_length (Scope.modes scope))

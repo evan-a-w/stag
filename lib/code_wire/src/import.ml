@@ -16,4 +16,5 @@ module Type_table = Stag_types.Type_table
 module Canonical_name = Stag_types.Canonical_name
 module Coroutine_id = Stag_types.Coroutine_id
 module Frame_id = Stag_types.Frame_id
+module Frame_ability = Stag_types.Frame_ability
 module Coroutine_modes = Stag_types.Coroutine_modes

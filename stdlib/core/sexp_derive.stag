@@ -180,6 +180,7 @@ let validate_ty (ctx : Context.t) ty =
     raise (failure ctx.generator "code has no sexp conversion")
   | Stag.Type_expr.Record _ ->
     raise (failure ctx.generator "polymorphic records are not supported")
+  | Stag.Type_expr.Wildcard
   | Stag.Type_expr.Mut _
   | Stag.Type_expr.Immut _
   | Stag.Type_expr.Maybe_mut _

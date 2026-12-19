@@ -375,6 +375,7 @@ type t =
   (** Variances of declarations, by declaration and viewpoint. *)
   ; mutable import : Module_path.t -> bool
   ; declare_on_demand : (unit -> unit) Module_path.Table.t
+  ; declare_later : (unit -> unit) Canonical_name.Table.t
   (** What declares the types of a signature being elaborated, by its path. *)
   ; mutable found : (Canonical_name.t -> unit) option
   ; mutable attribute : Attribute.t
@@ -445,6 +446,7 @@ let create_tables
   ; variances = Viewed_key.Table.create ()
   ; import = (fun _ -> false)
   ; declare_on_demand = Module_path.Table.create ()
+  ; declare_later = Canonical_name.Table.create ()
   ; found = None
   ; attribute = { within = (fun _ f -> f ()) }
   ; seal_lookup = (fun ~viewpoint:_ _ -> None)
@@ -582,7 +584,7 @@ let resolve_type
 let rec has_splice (expr : Type_expr.t) =
   match expr.txt with
   | Splice _ -> true
-  | Var _ -> false
+  | Var _ | Wildcard -> false
   | Con (_, args) ->
     List.exists args ~f:(function
       | Ty ty -> has_splice ty
@@ -618,13 +620,13 @@ let rec has_splice (expr : Type_expr.t) =
     || has_splice yield
     || has_splice ret
     || Option.exists frame ~f:(function
-      | Wildcard -> false
+      | Wildcard _ -> false
       | Type ty -> has_splice ty)
   | Unboxed_arrow { arg; ret; frame } ->
     has_splice arg
     || has_splice ret
     || Option.exists frame ~f:(function
-      | Wildcard -> false
+      | Wildcard _ -> false
       | Type ty -> has_splice ty)
 
 and mty_has_splice (mty : Syntax.Module_type.t) =
@@ -725,16 +727,27 @@ let find t table name =
     | Some _ as found -> found
     | None ->
       let module_ = name.Canonical_name.module_ in
-      (match Hashtbl.find t.declare_on_demand module_ with
+      (match Hashtbl.find_and_remove t.declare_later name with
        | Some declare ->
          declare ();
          Hashtbl.find table name
-       | None -> if t.import module_ then Hashtbl.find table name else None)
+       | None ->
+         (match Hashtbl.find t.declare_on_demand module_ with
+          | Some declare ->
+            declare ();
+            Hashtbl.find table name
+          | None -> if t.import module_ then Hashtbl.find table name else None))
   in
   (match t.found, found with
    | Some on_found, Some _ -> on_found name
    | _ -> ());
   found
+;;
+
+let fresh t = t.fresh
+
+let declare_later t name declare =
+  Hashtbl.set t.declare_later ~key:name ~data:declare
 ;;
 
 let set_found t on_found = t.found <- Some on_found
@@ -877,7 +890,7 @@ module Annotation_vars = struct
     (** Each side written [exclave(m)] or with bounds, not yet constrained, as
         that depends on where the side is in the type it is of: its variable,
         and its base's. *)
-    ; frame_wildcards : (Type.ty, Nothing.t) Type.Var.t Queue.t
+    ; frame_wildcards : Frame_wildcard.t Queue.t
     ; implicit_instance : Implicit_instance.t option
     }
 
@@ -906,14 +919,24 @@ module Annotation_vars = struct
     }
   ;;
 
-  let frame_wildcard t =
-    let var = Fresh.var t.fresh ~rank:t.rank in
-    t.env.attach_sized_ty var;
-    Queue.enqueue t.frame_wildcards var;
-    Type.TVar var
+  let frame_wildcard t ~(ability : Frame_ability.t) ~loc =
+    match ability with
+    | (Free | Copy) when not t.signature ->
+      Error (Typecheck_error.create ~loc Frame_ability_outside_signature)
+    | Opaque | Free | Copy ->
+      let var = Fresh.var t.fresh ~rank:t.rank in
+      t.env.attach_sized_ty var;
+      Queue.enqueue t.frame_wildcards { Frame_wildcard.var; ability; loc };
+      Ok (Type.TVar var)
   ;;
 
   let frame_wildcards t = Queue.to_list t.frame_wildcards
+
+  let ty_wildcard t ~loc =
+    if t.signature
+    then Error (Typecheck_error.create ~loc Type_wildcard_outside_annotation)
+    else Ok (Type.TVar (Fresh.var t.fresh ~rank:t.rank))
+  ;;
 
   let register_unsized_constraints t constraints =
     List.iter constraints ~f:(function
@@ -956,15 +979,15 @@ module Annotation_vars = struct
       pre_register_unsized t yield;
       pre_register_unsized t ret;
       Option.iter frame ~f:(function
-        | Wildcard -> ()
+        | Wildcard _ -> ()
         | Type ty -> pre_register_unsized t ty)
     | Unboxed_arrow { arg; ret; frame } ->
       pre_register_unsized t arg;
       pre_register_unsized t ret;
       Option.iter frame ~f:(function
-        | Wildcard -> ()
+        | Wildcard _ -> ()
         | Type ty -> pre_register_unsized t ty)
-    | Var _ | Package _ | Splice _ -> ()
+    | Var _ | Wildcard | Package _ | Splice _ -> ()
 
   and pre_register_unsized_row t (row : Syntax.Type_expr.row) =
     match row.txt with
@@ -1136,6 +1159,8 @@ let resolve_arg (param : Type_decl.Param.t) (arg : Type_expr.arg)
   match param, arg with
   | Mode _, Ty { txt = Var name; loc } ->
     Some (Mode (Located.create ~loc (Mode_expr.Var (Named name))))
+  | Mode _, Ty { txt = Wildcard; loc } ->
+    Some (Mode (Located.create ~loc (Mode_expr.Var Anonymous)))
   | Mode _, Ty { txt = Con ({ txt = Path path; _ }, []); loc } ->
     Option.map (atom_of_path path) ~f:(fun atom ->
       Type_expr.Mode (Located.create ~loc (Mode_expr.Atoms [ atom ])))
@@ -1319,10 +1344,17 @@ module Vars = struct
 
   (* A coroutine's frame written [_] or not at all: a declaration has no
      variables to give it. *)
-  let frame_wildcard t ~loc : (Type.ty, Typecheck_error.t) Result.t =
+  let frame_wildcard t ~ability ~loc : (Type.ty, Typecheck_error.t) Result.t =
     match t with
     | Params _ -> error ~loc Frame_wildcard_in_declaration
-    | Annotation vars -> Ok (Annotation_vars.frame_wildcard vars)
+    | Annotation vars -> Annotation_vars.frame_wildcard vars ~ability ~loc
+  ;;
+
+  (* [_] as a type: any, of no layout of its own. *)
+  let ty_wildcard t ~loc : (Type.ty, Typecheck_error.t) Result.t =
+    match t with
+    | Params _ -> error ~loc Type_wildcard_outside_annotation
+    | Annotation vars -> Annotation_vars.ty_wildcard vars ~loc
   ;;
 
   (* A curried arrow's result written without a mode, with its arrow's [curry]:
@@ -2305,12 +2337,18 @@ let rec elaborate'
     | Some (Type ty) ->
       let%map.Result ty, syntax = elaborate ty in
       ty, Some (Type_expr.Frame.Type syntax)
-    | None | Some Wildcard ->
-      let%map.Result ty = Vars.frame_wildcard vars ~loc in
+    | None ->
+      let%map.Result ty = Vars.frame_wildcard vars ~ability:Opaque ~loc in
+      ty, written
+    | Some (Wildcard ability) ->
+      let%map.Result ty = Vars.frame_wildcard vars ~ability ~loc in
       ty, written
   in
   let%map.Result ty, txt =
     match expr.txt with
+    | Wildcard ->
+      let%map.Result ty = Vars.ty_wildcard vars ~loc in
+      ty, expr.txt
     | Var name ->
       let shadowed_by_param =
         match vars with
@@ -3584,7 +3622,6 @@ let is_unsized_abstract t (name : Canonical_name.t) =
   | Some viewpoint ->
     (not (Module_path.mentions_self name.module_))
     && (not (Module_path.is_local name.module_))
-    && Option.is_some (Module_scope.at_path viewpoint name.module_)
     && Module_scope.Type_visibility.equal
          (Module_scope.type_visibility viewpoint name)
          Abstract_unsized
@@ -3611,7 +3648,6 @@ let is_abstract_from_viewpoint t (name : Canonical_name.t) =
   | Some viewpoint ->
     (not (Module_path.mentions_self name.module_))
     && (not (Module_path.is_local name.module_))
-    && Option.is_some (Module_scope.at_path viewpoint name.module_)
     && Module_scope.Type_visibility.is_abstract
          (Module_scope.type_visibility viewpoint name)
 ;;
@@ -4179,7 +4215,6 @@ let con t ~viewpoint name args =
   let unexpanded = Type.TCon (name, args) in
   let is_abstract () =
     (not (Module_path.mentions_self name.module_))
-    && Option.is_some (Module_scope.at_path viewpoint name.module_)
     && Module_scope.Type_visibility.is_abstract
          (Module_scope.type_visibility viewpoint name)
   in
@@ -5407,7 +5442,7 @@ let decl_reaches_splice t root =
   and expr_reaches_splice module_ ~by_value (expr : Type_expr.t) =
     match expr.txt with
     | Splice _ -> true
-    | Var _ -> false
+    | Var _ | Wildcard -> false
     | Arrow (a, b) | Curried_arrow (a, _, b) ->
       expr_reaches_splice module_ ~by_value:false a
       || expr_reaches_splice module_ ~by_value:false b
@@ -5446,13 +5481,13 @@ let decl_reaches_splice t root =
       || expr_reaches_splice module_ ~by_value:false yield
       || expr_reaches_splice module_ ~by_value:false ret
       || Option.exists frame ~f:(function
-        | Wildcard -> false
+        | Wildcard _ -> false
         | Type ty -> expr_reaches_splice module_ ~by_value ty)
     | Unboxed_arrow { arg; ret; frame } ->
       expr_reaches_splice module_ ~by_value:false arg
       || expr_reaches_splice module_ ~by_value:false ret
       || Option.exists frame ~f:(function
-        | Wildcard -> false
+        | Wildcard _ -> false
         | Type ty -> expr_reaches_splice module_ ~by_value ty)
     | Con (path, args) ->
       (match Module_scope.peek module_ Type path.txt with
@@ -5795,77 +5830,6 @@ let view_member
     view_member_with_seals t module_ ~type_name ~seals ~f
 ;;
 
-let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
-  =
-  let is_alias_decl (decl : Decl.t) =
-    match decl.compiled with
-    | Some { kind = Alias _; _ } -> true
-    | Some { kind = Variant _ | Record _ | Abstract | Abstract_unsized; _ } ->
-      false
-    | None -> seen_as_alias decl ~viewpoint
-  in
-  let needs_open_con name =
-    match Module_scope.unview_for_viewpoint viewpoint name with
-    | Some target_cn -> Option.is_some (find t t.types target_cn)
-    | None ->
-      Module_scope.seen_through_own_seal viewpoint name
-      && Module_scope.Type_visibility.equal
-           (Module_scope.type_visibility viewpoint name)
-           Transparent
-      && Option.exists (find t t.types name) ~f:is_alias_decl
-  in
-  Type.rewrite_cons
-    ty
-    ~id:(fun () -> Fresh.id fresh)
-    ~needs_rewrite:needs_open_con
-    ~rewrite_con:(fun ~expanding name args' ->
-      let name_changed, name' =
-        match Module_scope.unview_for_viewpoint viewpoint name with
-        | Some target when Option.is_some (find t t.types target) ->
-          true, target
-        | Some _ | None -> false, name
-      in
-      let expanded =
-        if (name_changed || Module_scope.seen_through_own_seal viewpoint name')
-           && not (Set.mem expanding name')
-        then (
-          match Module_scope.type_visibility viewpoint name' with
-          | Transparent ->
-            (match
-               Option.map (find t t.types name') ~f:(seen_compiled ~viewpoint)
-             with
-             | Some { compiled = Some { params; kind = Alias body; _ }; _ }
-               when List.length params = List.length args' ->
-               Some
-                 (Compiled_sig.substitute_params fresh ~params ~args:args' body)
-             | Some { compiled = Some _; _ } -> None
-             | Some decl ->
-               (match seen_alias t decl ~viewpoint ~args:args', decl with
-                | Some expanded, _ -> Some expanded
-                | None, ({ decl = { kind = Alias body; _ }; _ } as seen)
-                  when List.length seen.decl.params = List.length args' ->
-                  (match
-                     viewed t ~viewpoint (fun () ->
-                       expand
-                         t
-                         seen
-                         ~args:args'
-                         ~expansions:(Canonical_name.Table.create ())
-                         body)
-                   with
-                   | Ok (expanded_ty, _) -> Some expanded_ty
-                   | Error _ -> None)
-                | _ -> None)
-             | None -> None)
-          | Abstract | Abstract_unsized | Hidden -> None)
-        else None
-      in
-      match expanded with
-      | Some expanded_ty -> `Expand (name', expanded_ty)
-      | None ->
-        if name_changed then `Replace (Type.TCon (name', args')) else `Unchanged)
-;;
-
 let expand_aliases_for_viewpoint
   fresh
   t
@@ -5986,6 +5950,103 @@ let expand_aliases_for_viewpoint
       ty
   in
   expand_ty ~expanding:Canonical_name.Set.empty ty
+;;
+
+let open_type_for_viewpoint_once
+  fresh
+  t
+  ~(viewpoint : Module_scope.t)
+  (ty : Type.ty)
+  =
+  let is_alias_decl (decl : Decl.t) =
+    match decl.compiled with
+    | Some { kind = Alias _; _ } -> true
+    | Some { kind = Variant _ | Record _ | Abstract | Abstract_unsized; _ } ->
+      false
+    | None -> seen_as_alias decl ~viewpoint
+  in
+  let needs_open_con name =
+    match Module_scope.unview_for_viewpoint viewpoint name with
+    | Some target_cn -> Option.is_some (find t t.types target_cn)
+    | None ->
+      Module_scope.seen_through_own_seal viewpoint name
+      && Module_scope.Type_visibility.equal
+           (Module_scope.type_visibility viewpoint name)
+           Transparent
+      && Option.exists (find t t.types name) ~f:is_alias_decl
+  in
+  Type.rewrite_cons
+    ty
+    ~id:(fun () -> Fresh.id fresh)
+    ~needs_rewrite:needs_open_con
+    ~rewrite_con:(fun ~expanding name args' ->
+      let name_changed, name' =
+        match Module_scope.unview_for_viewpoint viewpoint name with
+        | Some target when Option.is_some (find t t.types target) ->
+          true, target
+        | Some _ | None -> false, name
+      in
+      let expanded =
+        if (name_changed || Module_scope.seen_through_own_seal viewpoint name')
+           && not (Set.mem expanding name')
+        then (
+          match Module_scope.type_visibility viewpoint name' with
+          | Transparent ->
+            (match
+               Option.map (find t t.types name') ~f:(seen_compiled ~viewpoint)
+             with
+             | Some { compiled = Some { params; kind = Alias body; _ }; _ }
+               when List.length params = List.length args' ->
+               Some
+                 (Compiled_sig.substitute_params fresh ~params ~args:args' body)
+             | Some { compiled = Some _; _ } -> None
+             | Some decl ->
+               (match seen_alias t decl ~viewpoint ~args:args', decl with
+                | Some expanded, _ -> Some expanded
+                | None, ({ decl = { kind = Alias body; _ }; _ } as seen)
+                  when List.length seen.decl.params = List.length args' ->
+                  (match
+                     viewed t ~viewpoint (fun () ->
+                       expand
+                         t
+                         seen
+                         ~args:args'
+                         ~expansions:(Canonical_name.Table.create ())
+                         body)
+                   with
+                   | Ok (expanded_ty, _) -> Some expanded_ty
+                   | Error _ -> None)
+                | _ -> None)
+             | None -> None)
+          | Abstract | Abstract_unsized | Hidden -> None)
+        else None
+      in
+      match expanded with
+      | Some expanded_ty -> `Expand (name', expanded_ty)
+      | None ->
+        if name_changed then `Replace (Type.TCon (name', args')) else `Unchanged)
+;;
+
+(* A caller may itself be specialised. Open through each distinct view once, in
+   call order, before applying the definition's own visibility. Local
+   specialisations can share a tail of views with their callers. *)
+let open_type_for_viewpoint fresh t ~viewpoint ty =
+  let seen = ref [] in
+  let rec open_from ty viewpoint =
+    let ty =
+      List.fold
+        (Module_scope.argument_views viewpoint)
+        ~init:ty
+        ~f:(fun ty (view : Module_scope.Argument_view.t) ->
+          if List.mem !seen view ~equal:phys_equal
+          then ty
+          else (
+            seen := view :: !seen;
+            open_from ty view.seen_from))
+    in
+    open_type_for_viewpoint_once fresh t ~viewpoint ty
+  in
+  open_from ty viewpoint
 ;;
 
 let view_seen_field ?seals ?(views = []) t module_ (field : Field.t) ~loc =
@@ -6602,6 +6663,14 @@ let create
           in
           mode_crossing_at ~viewpoint t ty)
     ; current_viewpoint
+    ; seen_through =
+        (fun name args ->
+          Option.bind t.viewpoint ~f:(fun viewpoint ->
+            match
+              open_type_for_viewpoint fresh t ~viewpoint (TCon (name, args))
+            with
+            | TCon (name', _) when Canonical_name.equal name name' -> None
+            | opened -> Some opened))
     };
   Set_once.set_exn
     t.layouts

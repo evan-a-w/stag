@@ -11,7 +11,7 @@ let stag_rule ~interfaces file =
    %s.corrected
    (chdir
     ..
-    (run %%{bin:stag} test -print-corrected -fuel 100000000 -time-limit 120s -max-depth 100000 %s)))))
+    (run %%{bin:stag} test -print-corrected -fuel 100000000 -time-limit none -max-depth 100000 %s)))))
 
 (rule
  (alias runtest)

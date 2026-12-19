@@ -31,6 +31,7 @@ let make_prelude_rt () =
 
     let set_output t = Treewalk.set_output t.inner
     let set_argv t = Treewalk.set_argv t.inner
+    let with_input t = Treewalk.with_input t.inner
     let with_output t = Treewalk.with_output t.inner
     let set_limits t = Treewalk.set_limits t.inner
     let set_check_code t = Treewalk.set_check_code t.inner
@@ -661,7 +662,9 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
     let list_layout =
       Runtime_types.layout rt list_str_ty |> Result.ok |> Option.value_exn
     in
-    let io : Prim.Io.t = { output = ignore; argv = [ "a"; "b" ] } in
+    let io : Prim.Io.t =
+      { output = ignore; input = In_channel.stdin; argv = [ "a"; "b" ] }
+    in
     let concat_res =
       let bld = Frame_layout.Builder.create ~with_owner:false () in
       let sep_slot = Frame_layout.Builder.alloc bld Slot.ptr_layout in
@@ -851,6 +854,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; owner = None
          ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
+         ; parent_default_poly = false
          ; level = 1
          });
   Lower.add_persistent
@@ -876,6 +880,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; owner = None
          ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
+         ; parent_default_poly = false
          ; level = 1
          });
   (* Poly_value evaluated at most once per concrete instantiation *)
@@ -896,6 +901,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; owner = None
          ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
+         ; parent_default_poly = false
          ; level = 0
          });
   let f_int_ty =
@@ -1168,6 +1174,7 @@ let%expect_test "Lower Part A: Mut and monomorphic Value toplevel \
 
     let set_output t = Treewalk.set_output t.inner
     let set_argv t = Treewalk.set_argv t.inner
+    let with_input t = Treewalk.with_input t.inner
     let with_output t = Treewalk.with_output t.inner
     let set_limits t = Treewalk.set_limits t.inner
     let set_check_code t = Treewalk.set_check_code t.inner
@@ -1314,6 +1321,7 @@ let caller (u : unit) =
          ; owner = None
          ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
+         ; parent_default_poly = false
          ; level = 0
          });
   let expr =

@@ -19,9 +19,19 @@ val yield : Canonical_name.t
 val box : Canonical_name.t
 val call : Canonical_name.t
 val resume : Canonical_name.t
+
+(** The module type of an implicit a [yield_from] of a user coroutine resumes it
+    through. *)
+val coroutine : Canonical_name.t
+
 val call_read_only : Canonical_name.t
 val copy : Canonical_name.t
 val free : Canonical_name.t
+
+(** The prelude's [copy] and [free] functions, of an implicit [Copy] or [Free]. *)
+val copy_value : Canonical_name.t
+
+val free_value : Canonical_name.t
 val list : Canonical_name.t
 val offset : Canonical_name.t
 val option : Canonical_name.t
@@ -197,6 +207,10 @@ module Stag : sig
     end
 
     module Frame : sig
+      val t : Canonical_name.t
+    end
+
+    module Frame_ability : sig
       val t : Canonical_name.t
     end
 

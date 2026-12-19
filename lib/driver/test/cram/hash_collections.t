@@ -6,8 +6,8 @@ A custom key module keeps its equality through resizing and collisions.
   > module S = Core.Hash_set
   > module Collide : Hash with type t = int = struct
   >   type t = int
-  >   let equal (a : int @ local) (b : int @ local) = Int.equal (Int.abs a) (Int.abs b)
-  >   let hash (_ : int @ local) = Int.min_value
+  >   let equal (a : int @ local read_only) (b : int @ local read_only) = Int.equal (Int.abs a) (Int.abs b)
+  >   let hash (_ : int @ local read_only) = Int.min_value
   > end
   > module Pair = Pair_hash (Collide) (Int_hash)
   > let main =

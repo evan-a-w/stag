@@ -199,6 +199,7 @@ module Quote_capture = struct
         ; viewpoint : Module_path.t option
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         }
     | Generic_value of
         { body : Typed.Expr.t
@@ -208,6 +209,7 @@ module Quote_capture = struct
         ; viewpoint : Module_path.t option
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         }
     | Persistent_value of
         { persistent_ident : Typed.Ident.t
@@ -246,6 +248,7 @@ module Quote_capture = struct
           ; viewpoint : Module_path.t option
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
+          ; parent_default_poly : bool
           }
       | Generic_value of
           { body : Typed.Expr.t
@@ -255,6 +258,7 @@ module Quote_capture = struct
           ; viewpoint : Module_path.t option
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
+          ; parent_default_poly : bool
           }
       | Persistent_value of
           { persistent_ident : Typed.Ident.t
@@ -589,6 +593,10 @@ module Expr = struct
         ; body : t
         ; in_ : t
         }
+    | Empty_cell of
+        { content_layout : Layout.t
+        ; content_ty : Type.ty
+        }
     | Let_mut_cell of
         { slot : Slot.t
         ; value_slot : Slot.t
@@ -622,6 +630,7 @@ module Expr = struct
     | Machine of
         { entry : t
         ; blocks : t array
+        ; loc : Loc.t
         }
     | Goto of int
     | Match of
@@ -809,6 +818,7 @@ module Expr_children = struct
     | Type_val _
     | Expect _
     | Error _
+    | Empty_cell _
     | Fresh_exn _ -> ()
     | Call_direct { args; _ }
     | Prim_op { args; _ }
@@ -867,7 +877,7 @@ module Expr_children = struct
       sub first;
       f ~tail:true second
     | Region { body; _ } | Exclave body -> sub body
-    | Machine { entry; blocks } ->
+    | Machine { entry; blocks; loc = _ } ->
       sub entry;
       subs blocks
     | Match { scrutinee; cases = normal; exception_cases; _ } ->
@@ -899,7 +909,7 @@ module Expr_children = struct
   ;;
 end
 
-let machine ~entry ~blocks =
+let machine ~entry ~blocks ~loc =
   let errors = Queue.create () in
   let rec check ~tail (e : Expr.t) =
     match e with
@@ -919,7 +929,7 @@ let machine ~entry ~blocks =
   check ~tail:true entry;
   Array.iter blocks ~f:(check ~tail:true);
   if Queue.is_empty errors
-  then Ok (Expr.Machine { entry; blocks })
+  then Ok (Expr.Machine { entry; blocks; loc })
   else
     Or_error.error_s
       [%message

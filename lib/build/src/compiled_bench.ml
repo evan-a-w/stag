@@ -1,5 +1,4 @@
 open! Import
-module Runtime_error = Stag_eval.Runtime_error
 
 module Server = struct
   module Process = struct
@@ -41,14 +40,16 @@ module Server = struct
     let process =
       Runner_process.spawn
         ~prog:t.binary.path
+        ~use_path:false
+        ~args:[]
         ~env:
           [ ( "STAG_BENCH_FAKE_TICK_NS"
             , Option.value_map t.fake_clock ~default:"0" ~f:(fun tick ->
                 Int.to_string (Time_ns.Span.to_int_ns tick)) )
           ]
-        ~stdin_pipe:true
         ~stdout:"/dev/null"
         ~stderr:(stderr_path t)
+        ()
     in
     let process = { Process.process; session = None } in
     t.process <- Some process;

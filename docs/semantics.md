@@ -66,6 +66,43 @@ is rejected by the backend (the interpreter supports everything).
   locality, as does changing the modes of what a `ptr` holds. Treewalk,
   whose values have no layout, doesn't support it.
 
+### Sizes
+
+`Stag.Layout.size_of` gives the bytes of a value of a type as the backend
+running the program represents it, so code deciding by sizes (a budget of
+bytes) decides by what that backend actually spends:
+
+- Treewalk, Runtime_eval and native code: the native layout above.
+- JavaScript (`Stag_js.Js_size`): each value is a slot of 8 bytes, a JS
+  primitive (`int` a BigInt, `bool`, a `char` number, `unit` `undefined`, a
+  string) or a reference to what it doesn't hold (`ptr`, `box`, `array`,
+  closures, exceptions, packages, meta values). What native code holds inline
+  is an object or array the backend allocates for it, held by reference: a
+  slot for the reference, and 16 bytes of header plus a slot per property or
+  element of what it points to. A tuple is an array of its components, a
+  record an object of its fields, a constructor an object of its tag and
+  arguments (as large as the variant's largest), a structural variant an
+  object of its tag and payload, and a coroutine frame an object of its step,
+  state, captures and live values (each an array, the live values as large as
+  the largest suspension's; cells, polymorphic locals and implicit arguments'
+  values by reference).
+
+JavaScript doesn't monomorphise, so polymorphic code takes the sizes it reads
+at run time (`Stag_js.Layout_needs`). A size is computed from what it is made
+of (`Js_size.Size`): the sizes of the instances of type variables, of the
+entries of row variables, and whether presence variables are present. A
+binder, a toplevel or a generalised local `let` (function or value), takes
+those of the variables it generalises that its code reads, itself or through
+what it refers to, as leading arguments: its dictionary. Every reference to
+it, called, partially applied or as a value, passes them at its instance, so
+closures, coroutines and higher-order uses see the right ones. A generalised
+value taking a dictionary is evaluated once per instance, on first use; one
+bound to a wildcard is never evaluated, as it has no effect. A closure made at
+compile time and lifted into the program takes its dictionary likewise. A size
+is never a guess: a type that depends on no binder's variables (as `'a` in
+`Stag.Layout.size_of (type 'a : Stag.Type.t['a])` in a function of type
+`unit -> int`) fails to compile, located at the type.
+
 ## Recursive types
 
 Nothing is boxed implicitly: a type whose by-value layout would be infinite
@@ -292,6 +329,13 @@ callback must be `@ static`: a
 Callbacks are not implemented yet.
 
 Tail calls are guaranteed in tail position (LLVM `tailcc` + `musttail`).
+
+## Values referring to themselves
+
+A local `let` value may refer to itself within the closures it makes, as in
+`let p = (1, fun () -> p)` or `let v : int -> int = fun n -> ... v ...`: every
+engine binds it before evaluating it, to the value it evaluates to. A use of
+it outside a closure is rejected statically.
 
 ## Toplevel initialization
 
@@ -958,6 +1002,12 @@ them to agree.
   end, each `[%expect]` reached and each uncaught exception, with the offsets
   of stdout and stderr then, to a descriptor the host passes
   (`STAG_HOST_FD`), or a bench server (see `c_runtime/stag_harness.c`).
+  `stag test -js` runs a JavaScript program (`Stag_js.Compile.emit_test_runner`)
+  writing the same markers. Native exception markers carry the runtime ID,
+  an optional payload and the diagnostic. The host resolves static IDs to
+  canonical names using the table produced by lowering. Differential tests
+  compare those names and any payload both runners can report. A missing
+  identity counts as a difference.
 
 ## GC
 

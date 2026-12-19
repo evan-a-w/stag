@@ -99,9 +99,12 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.box: abstract type
     prelude.call: value : {F : Fn_mut} -> ptr[F.t] @ local -> F.arg -> F.ret
     prelude.resume: value : {C : Coroutine} -> ptr[C.t] @ local -> C.arg -> step[C.yield, C.ret]
+    prelude.Coroutine: module type
     prelude.call_read_only: value : {F : Fn} -> ptr[F.t] @ local read_only -> F.arg -> F.ret
     prelude.Copy: module type
     prelude.Free: module type
+    prelude.copy: value : {C : Copy} -> C.t -> C.t
+    prelude.free: value : {F : Free} -> F.t @ local -> unit
     prelude.list: variant type
     prelude.offset: abstract type
     prelude.option: variant type
@@ -149,6 +152,7 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.Stag.Type_expr.Bound.t: variant type
     prelude.Stag.Type_expr.Bound_lock.t: variant type
     prelude.Stag.Type_expr.Frame.t: variant type
+    prelude.Stag.Type_expr.Frame_ability.t: variant type
     prelude.Stag.Type_expr.Row.t: variant type
     prelude.Stag.Type_ref.t: abstract type
     prelude.Stag.Type_ref.Path.Prelude: constructor of type t

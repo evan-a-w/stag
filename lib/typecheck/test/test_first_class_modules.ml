@@ -26,6 +26,7 @@ module Noop_interpreter : Interpreter_intf.S = struct
   let create ~stamps:_ () = ()
   let set_output () _ = ()
   let set_argv () _ = ()
+  let with_input () _ ~f = f ()
   let with_output () _ ~f = f ()
   let set_limits () _ = ()
   let set_check_code () _ = ()

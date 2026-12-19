@@ -31,7 +31,8 @@ val local_module_of_static
     [template] applied to static [resolved_args]. The specialised binding is
     registered in [program.implicit_specializations], [program.toplevels], and
     [program.pending_specializations] before its body is checked, supporting
-    direct and mutual recursion. *)
+    direct and mutual recursion. The specialisation sees the arguments' own
+    types as [viewpoint] does ([Module_scope.with_argument_views]). *)
 val specialize_toplevel_static
   :  ?row_keys:Type_key.row list
   -> ?bound_row_scheme:Implicit_resolve.Resolved.t Row_argument.t
@@ -49,6 +50,11 @@ val index_sites
   -> Syntax.Expr.t
   -> Syntax.Expr.t * (Syntax.Expr.t -> int list option)
 
+val index_module_sites
+  :  parent:int list
+  -> Syntax.Toplevel.t list
+  -> Syntax.Toplevel.t list * (Syntax.Expr.t -> int list option)
+
 val replay_functor_body_implicit
   :  ?specialized:bool
   -> Implicit_resolve.Context.t
@@ -64,6 +70,22 @@ val resolve_at_site
   -> Implicit_resolve.Context.t
   -> Implicit_resolve.Obligation.t
   -> (Implicit_resolve.Resolved.t, Typecheck_error.t) Result.t
+
+(** Where the [Frame_members.t] of the coroutine literal at [loc], checked in
+    [scope], comes from. *)
+module Frame_members_at : sig
+  type t =
+    | Unrecorded
+    (** Code with no implicit parameters around it, or whose checks don't replay
+        one another's (or whose generic check recorded none): the frame holds
+        every member. *)
+    | Replayed of Frame_members.t (** As the generic check decided. *)
+    | Decided_at of Program_env.Body_site.t
+    (** This is the generic check, which decides it once the body's implicit
+        arguments are chosen, and records it at the site. *)
+end
+
+val frame_members_at : Scope.t -> loc:Loc.t -> Frame_members_at.t
 
 val should_introduce
   :  Scope.t

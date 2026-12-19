@@ -188,8 +188,9 @@ val create_root
 
 (** Adds the members of [toplevels], declared in the root module [t], once,
     creating their modules. Those whose names are not unique (a member per
-    module, a parameter per type) are reported instead. *)
-val add : t -> Syntax.Toplevel.t list -> unit
+    module, a parameter per type) are reported instead. The modules of each of
+    [units] are a library's units, which see each other whatever their order. *)
+val add : ?units:Module_path.t list -> t -> Syntax.Toplevel.t list -> unit
 
 (** The declarations of [t]'s module, in order, an include's in its place, once
     generated. *)
@@ -396,6 +397,10 @@ end
 
 (** Whether [t]'s module is sealed by a signature it is written with or given. *)
 val is_sealed : t -> bool
+
+(** Whether [t] declares a submodule [name] (not a functor's parameter) sealed
+    by a signature, as written ([module M : S = ...], an alias included). *)
+val has_sealed_submodule : t -> string -> bool
 
 (** Returns how to compile the seal of [t]'s module, if it is sealed. *)
 val seal_info : t -> Seal_info.t option
@@ -712,6 +717,14 @@ val param_of : t -> Module_path.t option
     in): its values are declared, not defined. *)
 val interface_stub_of : t -> Module_path.t option
 
+(** Counts [delta] more of [t]'s declared values (and those of the modules
+    enclosing it) as not yet inferred ([Toplevel_binding.set_state]). *)
+val add_unfinished_values : t -> int -> unit
+
+(** Whether all the declared values of [t]'s module, and of the modules in it,
+    are inferred. *)
+val values_inferred : t -> bool
+
 (** Whether [t]'s module is made of its signature's items: a functor's
     parameter, or a module known by its interface only. *)
 val is_declared : t -> bool
@@ -837,6 +850,14 @@ val find_type_ordered
   -> loc:Loc.t
   -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
   -> (Canonical_name.t, Typecheck_error.t) Result.t
+
+val local_functor_body
+  :  t
+  -> (t
+     * (Syntax.Name.t * Syntax.Module_type.t) list
+     * Syntax.Module_type.t option
+     * Syntax.Toplevel.t list)
+       option
 
 (** If [t] is a functor module, returns its declaring scope, parameter
     signatures, and optional result signature. *)
@@ -965,3 +986,22 @@ val create_synth_module
     [type_visibility] can see modules of [viewer]'s program while lexical lookup
     stays in [target]). *)
 val with_viewer_of : viewer:t -> t -> t
+
+(** The caller's viewpoint for opening types in a specialisation. *)
+module Argument_view : sig
+  type nonrec t =
+    { args : Module_path.t list
+    ; seen_from : t
+    }
+end
+
+val with_argument_view : Argument_view.t -> t -> t
+
+(** Of [with_argument_view], innermost specialisation first. *)
+val argument_views : t -> Argument_view.t list
+
+(** The viewpoint that first resolved the implicit argument [path] of the
+    specialisations [t] is in (the call that made the outermost one passing it
+    on), or [t] itself. An argument is resolved there, never again by what an
+    inner specialisation's code can see. *)
+val resolver_of : t -> Module_path.t -> t

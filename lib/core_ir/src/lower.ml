@@ -4,6 +4,21 @@ open Lower_ctx
 
 let is_layout_empty layout = Layout.bytes layout = 0
 
+let test_payload_field eval_lower = function
+  | Some [||] -> 'e'
+  | Some [| ty |] ->
+    (match
+       Type_layout_util.expand_ty (Eval_lower.runtime_types eval_lower) ty
+     with
+     | Type.TCon (name, []) ->
+       (match Builtin_type.find_kind name with
+        | Some Int -> 'i'
+        | Some String -> 's'
+        | _ -> '-')
+     | _ -> '-')
+  | _ -> '-'
+;;
+
 module Const_scalar_eval = struct
   module Reloc = struct
     type t =
@@ -655,6 +670,9 @@ let lower_intrinsic_saturated
     Ok ()
   | Array_length ->
     Lower_array.lower_length ctx ~arr:args.(0).addr ~dst;
+    Ok ()
+  | Array_capacity ->
+    Lower_array.lower_capacity ctx ~arr:args.(0).addr ~dst;
     Ok ()
   | Array_get ->
     let%map info = require_array_info () in
@@ -2259,14 +2277,14 @@ let lower_expr
                 ~src:(Fn_ctx.slot_addr ctx slot)
                 ~dst:(Builder.ptr_add_const b Raw dst place.offset));
             Fn_ctx.write_plan_tag ctx plan ~dst)
-      | Construct_exn { name; payload_layout; args; arg_tys = _ } ->
+      | Construct_exn { name; payload_layout; args; arg_tys } ->
         let%bind () =
           Array.fold args ~init:(Ok ()) ~f:(fun acc (_, slot, sub) ->
             let%bind () = acc in
             lower_into_slot sub slot)
         in
         if_live (fun () ->
-          let exn_id = Prog_ctx.intern_exn ctx.prog name in
+          let exn_id = Prog_ctx.intern_exn ~arg_tys ctx.prog name in
           let payload_words = round_up_word (Layout.bytes payload_layout) / 8 in
           let hdr =
             emit_fixed_header
@@ -2328,6 +2346,12 @@ let lower_expr
       | Let { slot; body; in_ } | Let_mut { slot; body; in_ } ->
         let%bind () = lower_into_slot body slot in
         lower_expr ctx in_ ~tail ~dst_layout ~dst
+      | Empty_cell { content_layout; content_ty = _ } ->
+        let blk =
+          Fn_ctx.alloc_layout_block ctx ~placement:Heap content_layout
+        in
+        Builder.store b ~ptr:dst ~offset:0 ~value:blk (Ptr Gc);
+        Ok ()
       | Let_mut_cell
           { slot
           ; value_slot
@@ -2888,6 +2912,7 @@ let lower_expr
                   ; viewpoint
                   ; captures = sub_caps
                   ; parent_subst
+                  ; parent_default_poly
                   } ->
                 flatten_poly
                   ~ident:cap.ident
@@ -2900,6 +2925,7 @@ let lower_expr
                   ~owner
                   ~viewpoint
                   ~parent_subst
+                  ~parent_default_poly
                   ~sub_caps
               | Generic_value
                   { body = val_body
@@ -2909,6 +2935,7 @@ let lower_expr
                   ; viewpoint
                   ; captures = sub_caps
                   ; parent_subst
+                  ; parent_default_poly
                   } ->
                 flatten_poly
                   ~ident:cap.ident
@@ -2919,6 +2946,7 @@ let lower_expr
                   ~owner
                   ~viewpoint
                   ~parent_subst
+                  ~parent_default_poly
                   ~sub_caps
             and flatten_poly
               ~ident
@@ -2929,6 +2957,7 @@ let lower_expr
               ~owner
               ~viewpoint
               ~parent_subst
+              ~parent_default_poly
               ~sub_caps
               =
               let sub_list = Array.to_list sub_caps in
@@ -2949,6 +2978,7 @@ let lower_expr
                   ; owner
                   ; viewpoint
                   ; parent_subst
+                  ; parent_default_poly
                   ; sub_idents
                   }
               in
@@ -3383,15 +3413,21 @@ let lower_expr
           Prog_ctx.intern_cstr ctx.prog (Canonical_name.to_string_hum name)
         in
         let name_ptr = Builder.emit_val b (Ptr Raw) (Static_addr name_cstr) in
-        let id =
-          Builder.emit_val
-            b
-            I64
-            (Runtime_call { fn = Exn_fresh_id; args = [ name_ptr ] })
+        let call =
+          match ctx.prog.expect_points with
+          | None ->
+            Instr.Op.Runtime_call { fn = Exn_fresh_id; args = [ name_ptr ] }
+          | Some _ ->
+            let declaration =
+              Builder.const_int b (Prog_ctx.intern_exn ctx.prog name)
+            in
+            Runtime_call
+              { fn = Test_exn_fresh_id; args = [ name_ptr; declaration ] }
         in
+        let id = Builder.emit_val b I64 call in
         Builder.store b ~ptr:dst ~offset:0 ~value:id I64;
         Ok ()
-      | Dynamic_exn_construct { source; payload_layout; args; arg_tys = _ } ->
+      | Dynamic_exn_construct { source; payload_layout; args; arg_tys } ->
         let%bind () =
           match source with
           | Static _ -> Ok ()
@@ -3406,7 +3442,8 @@ let lower_expr
         if_live (fun () ->
           let exn_id =
             match source with
-            | Static cn -> Builder.const_int b (Prog_ctx.intern_exn ctx.prog cn)
+            | Static cn ->
+              Builder.const_int b (Prog_ctx.intern_exn ~arg_tys ctx.prog cn)
             | Tag_expr { slot; _ } ->
               Builder.load b ~ptr:(Fn_ctx.slot_addr ctx slot) ~offset:0 I64
             | Pkg_slot { pkg_slot; place; _ } ->
@@ -3420,6 +3457,18 @@ let lower_expr
               let pkg_raw = Builder.as_raw b pkg_blk in
               Builder.load b ~ptr:pkg_raw ~offset:place.offset I64
           in
+          (match source, ctx.prog.expect_points with
+           | (Tag_expr _ | Pkg_slot _), Some _ ->
+             let field =
+               Builder.const_int
+                 b
+                 (Char.to_int
+                    (test_payload_field ctx.prog.eval_lower (Some arg_tys)))
+             in
+             Builder.emit_void
+               b
+               (Runtime_call { fn = Test_exn_field; args = [ exn_id; field ] })
+           | _ -> ());
           let payload_words = round_up_word (Layout.bytes payload_layout) / 8 in
           let hdr =
             emit_fixed_header
@@ -4114,7 +4163,8 @@ let collect_reachable_new
     | External_val _
     | Type_val _
     | Expect _
-    | Error _ -> ()
+    | Error _
+    | Empty_cell _ -> ()
     | Self_closure -> Option.iter current_fn ~f:mark_closure
     | Global { id; _ } ->
       mark_global id;
@@ -4324,6 +4374,10 @@ let dedup_idents idents =
 ;;
 
 module Harness = struct
+  module Exceptions = struct
+    type t = (Canonical_name.t * char) Int.Map.t
+  end
+
   module Bench_session = struct
     type t =
       { param : (Typed.Ident.t * Typed.Expr.t) option
@@ -4384,44 +4438,61 @@ let call_init_fns b init_fns =
     Builder.emit_void b (Direct_call { callee = fid; args = [] }))
 ;;
 
-(* Runs the tests from the index [Test_start_index] on, each between markers,
-   reporting an exception it raises, see [c_runtime/stag_harness.c]. *)
+(* Runs the tests the host asks for, each between markers, reporting an
+   exception it raises, see [c_runtime/stag_harness.c]. *)
 let lower_test_main (prog : Prog_ctx.t) ~entry_fn ~init_fns ~test_fns =
   let b = Builder.create ~id:entry_fn ~name:"stag_main" ~ret:None in
   let entry_bb, _ = Builder.new_block b () in
   Builder.switch_to b entry_bb;
-  let start =
-    Builder.emit_val b I64 (Runtime_call { fn = Test_start_index; args = [] })
-  in
+  runtime_call b Test_init [];
   call_init_fns b init_fns;
   runtime_call b Test_marker [ cstr_arg prog b "ready" ];
   let exn_slot = Builder.alloc_exn_slot b in
-  List.iteri test_fns ~f:(fun i fid ->
-    let next_bb, _ = Builder.new_block b () in
-    let run_bb, _ = Builder.new_block b () in
-    Builder.terminate
-      b
-      (Branch
-         { cond = Builder.icmp b Sle start (Builder.const_int b i)
-         ; then_ = run_bb
-         ; then_args = []
-         ; else_ = next_bb
-         ; else_args = []
-         });
-    Builder.switch_to b run_bb;
-    runtime_call b Test_marker [ cstr_arg prog b (sprintf "start %d" i) ];
-    with_exn_frame b exn_slot ~on_raise:(fun () ->
-      let exn = take_pending_exn b in
-      runtime_call
-        b
-        Test_marker_exn
-        [ cstr_arg prog b (sprintf "exn %d" i); exn ];
-      Builder.terminate b (Jump { target = next_bb; args = [] }));
-    Builder.emit_void b (Direct_call { callee = fid; args = [] });
-    Builder.emit_void b (Exn_pop exn_slot);
-    runtime_call b Test_marker [ cstr_arg prog b (sprintf "end %d" i) ];
-    Builder.terminate b (Jump { target = next_bb; args = [] });
-    Builder.switch_to b next_bb);
+  let loop_bb, _ = Builder.new_block b () in
+  let dispatch_bb, _ = Builder.new_block b () in
+  let unknown_bb, _ = Builder.new_block b () in
+  let exit_bb, _ = Builder.new_block b () in
+  Builder.terminate b (Jump { target = loop_bb; args = [] });
+  Builder.switch_to b loop_bb;
+  let index =
+    Builder.emit_val b I64 (Runtime_call { fn = Test_next_index; args = [] })
+  in
+  Builder.terminate
+    b
+    (Branch
+       { cond = Builder.icmp b Slt index (Builder.const_int b 0)
+       ; then_ = exit_bb
+       ; then_args = []
+       ; else_ = dispatch_bb
+       ; else_args = []
+       });
+  let cases =
+    List.mapi test_fns ~f:(fun i fid ->
+      let run_bb, _ = Builder.new_block b () in
+      Builder.switch_to b run_bb;
+      runtime_call b Test_marker [ cstr_arg prog b (sprintf "start %d" i) ];
+      with_exn_frame b exn_slot ~on_raise:(fun () ->
+        let exn = take_pending_exn b in
+        runtime_call
+          b
+          Test_marker_exn
+          [ cstr_arg prog b (sprintf "exn %d" i); exn ];
+        Builder.terminate b (Jump { target = loop_bb; args = [] }));
+      Builder.emit_void b (Direct_call { callee = fid; args = [] });
+      Builder.emit_void b (Exn_pop exn_slot);
+      runtime_call b Test_marker [ cstr_arg prog b (sprintf "end %d" i) ];
+      Builder.terminate b (Jump { target = loop_bb; args = [] });
+      Int64.of_int i, run_bb, [])
+  in
+  Builder.switch_to b dispatch_bb;
+  Builder.terminate
+    b
+    (Switch
+       { scrutinee = index; cases; default = unknown_bb; default_args = [] });
+  Builder.switch_to b unknown_bb;
+  runtime_call b Test_marker [ cstr_arg prog b "unknown" ];
+  Builder.terminate b (Jump { target = loop_bb; args = [] });
+  Builder.switch_to b exit_bb;
   runtime_call b Test_marker [ cstr_arg prog b "done" ];
   Builder.terminate b (Return None);
   Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb)
@@ -4942,7 +5013,10 @@ let lower_program
       let prog =
         Prog_ctx.create
           ~freestanding
-          ~expect_points:(Option.is_some harness)
+          ~expect_points:
+            (match harness with
+             | Some (Harness.Expect_tests _) -> true
+             | None | Some (Bench_server _) -> false)
           ?runtime_codegen
           eval_lower
       in
@@ -5073,7 +5147,19 @@ let with_harness eval_lower ?state ?runtime_codegen ~toplevels harness =
     ~harness:(Some harness)
     ?runtime_codegen
     ()
-  |> Or_error.map ~f:(fun (program, expect_points, _) -> program, expect_points)
+  |> Or_error.map ~f:(fun (program, expect_points, lowered) ->
+    let exceptions : Harness.Exceptions.t =
+      Hashtbl.to_alist lowered.prog.exn_id_map
+      |> List.map ~f:(fun (name, (id, args)) ->
+        id, (name, test_payload_field eval_lower args))
+      |> List.append
+           (List.map
+              (Hashtbl.data lowered.prog.eval_generative_exn_ids)
+              ~f:(fun (id, name, args) ->
+                id, (name, test_payload_field eval_lower (Some args))))
+      |> Int.Map.of_alist_exn
+    in
+    program, expect_points, exceptions)
 ;;
 
 module Jit = struct

@@ -23,18 +23,28 @@ evaluation (compile time, evaluation, each test); they are unlimited by default.
 
 `stag test -compiled` (and `stag-build test -compiled`) runs the tests in a
 native binary instead, linked with `-runtime c|stag` (default `c`) and built
-with `-O 0..3` (default 2), cached in `_stag/compiled/` by the digest of the
+with `-O 0..3` (default 0), cached in `_stag/compiled/` by the digest of the
 program, those options and the clang. The program's toplevels run in the
 binary too. Its output and corrections are as interpreted, except that a
-test's uncaught exception is located at the test, not where it was raised, and
-its payload is only printed if it is a single string. A test that crashes the
+test's uncaught exception points to the test declaration. The runner can
+report a single string or a statically identified integer argument. It marks
+other payloads as unreported. A test that crashes the
 binary, exits or takes longer than `-time-limit` fails, with its output up to
 then, and the tests after it run in a new binary, whose toplevels are evaluated
 again (their output not shown again): state that earlier tests changed is not
 seen by later ones. A toplevel that takes longer than `-time-limit` fails the
 run. `-fuel` and `-max-depth` don't apply. `-differential` runs the tests both
 interpreted (correcting by its results) and compiled, and reports where they,
-or the toplevels' output, differ, failing.
+or the toplevels' output, differ, failing. For uncaught exceptions it compares
+canonical names and any payload reported by both runners. Test workers read
+EOF on standard input.
+
+`stag test -js` (and `stag-build test -js`) runs the tests compiled to
+JavaScript instead, by `node` from `PATH`, as `-compiled` runs them in a binary
+(with the same protocol, so the same output, corrections and handling of
+exits and timeouts). The program is checked as `compile --target=js` checks
+it, and in stag-build imports the stanzas' `(js_externals)`, so tests can call
+`[@@js]` externals, which no other mode can.
 
 A compiled program can only `Stag.Code.run` code (see
 [docs/syntax.md](docs/syntax.md#running-code)) if built with
@@ -99,6 +109,13 @@ The field `(runtime_codegen)` lets the target's compiled binary (`test
 -compiled`, `bench -compiled`) run code with `Stag.Code.run`, as
 `stag compile -runtime-codegen` does (see above).
 
+The field `(compiled_only)` runs the target's tests only compiled: `test`
+(and `test -differential`) typechecks the target but skips running its tests,
+saying so, and `test -compiled` and `test -js` run them. It suits tests too
+slow to interpret. It concerns only how `test` runs expect tests: `compile
+--target=js` compiles executables, whose expect tests never run, so the field
+changes nothing there.
+
 ```
 stag-build build [-explain]  # typecheck every stanza
 stag-build exec NAME         # typecheck and evaluate an executable
@@ -122,6 +139,17 @@ checks the target), its correction written and promoted the same way. `promote` 
 leaving it, a correction whose source is not in the project or has changed
 since. Executables cannot take arguments yet (`exec NAME -- ARGS` is
 rejected). Nothing else is written: programs are interpreted.
+
+`stag-build test -j N` runs the tests of up to `N` files at once (default: the
+number of cores), in every mode. For every `N`, including 1, each file's tests
+run in order in a process of their own, forked after the program's toplevels
+are evaluated (or, compiled and in JavaScript, in a runner of their own, which
+evaluates them again, their output shown once): a test sees what earlier tests
+of its file did, but **not what tests of other files did**, so tests can't
+rely on state changed by another file's tests. Diagnostics, diffs and
+corrections are printed in the same order, and are the same, for every `N`. A
+test that crashes its process (eg. by overflowing the stack) fails, after the
+output it printed, and the tests after it in its file run in a new process.
 
 ## Benchmarking
 

@@ -4,8 +4,10 @@ open Js_ast
 
 module Hooks = struct
   type t =
-    { emit_closure :
-        cell_idents:Typed.Ident.Set.t
+    { takes_dictionary : Typed.Ident.t -> Treewalk.Value.t -> bool
+    ; emit_closure :
+        dictionary:Typed.Ident.t option
+        -> cell_idents:Typed.Ident.Set.t
         -> ident_map:Ident.t Typed.Ident.Map.t
         -> args:Typed.Ident.t list
         -> body:Typed.Expr.t
@@ -47,7 +49,8 @@ type t =
   ; mutable arrays :
       (Treewalk.Value.t Treewalk.Value.Array_buf.t * Ident.t) list
   ; mutable elem_bufs : (Treewalk.Value.t array * Expr.t) list
-  ; mutable closures : (Treewalk.Value.t * Ident.t) list
+  ; mutable closures :
+      ((Treewalk.Value.t * Typed.Ident.t option) * Ident.t) list
   ; mutable coroutines : (Treewalk.Value.coroutine * Ident.t) list
   }
 
@@ -334,6 +337,15 @@ let collect_mutated_locals (expr : Typed.Expr.t) : Typed.Ident.Set.t =
   Typed.Ident.Set.of_hash_set mutated
 ;;
 
+let dictionary_of t ident value =
+  Option.some_if (t.hooks.takes_dictionary ident value) ident
+;;
+
+let is_function : Treewalk.Value.t -> bool = function
+  | Function _ -> true
+  | _ -> false
+;;
+
 let rec lift_slot
   t
   ~(ty_opt : Type.ty option)
@@ -379,7 +391,10 @@ and lift_elem_buf t ?(elem_ty_opt = None) (arr : Treewalk.Value.t array)
       Queue.enqueue t.inits (Stmt.Assign (Expr.Index (expr, Expr.Int i), item)));
     expr
 
+(* With [dictionary], the value of a binder that takes a dictionary
+   ([Layout_needs]): a function of it. *)
 and lift_value
+  ?dictionary
   t
   ~(ty_opt : Type.ty option)
   ~(is_exn_tag : bool)
@@ -597,12 +612,24 @@ and lift_value
       |> Or_error.all
     in
     Expr.Array items
+  | _ when Option.is_some dictionary && not (is_function value) ->
+    Or_error.error_s
+      [%message
+        "Stag_js.Persistent: a compile-time value of polymorphic code that \
+         sizes its type variables, not a function"
+          (dictionary : Typed.Ident.t option)]
   | Function { args; body; env; _ } ->
-    (match find_phys t.closures value with
+    (match
+       List.Assoc.find
+         t.closures
+         (value, dictionary)
+         ~equal:(fun (v, d) (v', d') ->
+           phys_equal v v' && Option.equal Typed.Ident.equal d d')
+     with
      | Some js_id -> Ok (Expr.Ident js_id)
      | None ->
        let js_id = fresh_id t "fn" in
-       t.closures <- (value, js_id) :: t.closures;
+       t.closures <- ((value, dictionary), js_id) :: t.closures;
        Queue.enqueue t.decls (Stmt.Let (js_id, None));
        let mutated_in_body = collect_mutated_locals body in
        let free_locals =
@@ -638,7 +665,12 @@ and lift_value
                          (id : Typed.Ident.t)]
                  | This cap_val ->
                    let%map cap_expr =
-                     lift_value t ~ty_opt:cap_ty ~is_exn_tag:false cap_val
+                     lift_value
+                       ?dictionary:(dictionary_of t id cap_val)
+                       t
+                       ~ty_opt:cap_ty
+                       ~is_exn_tag:false
+                       cap_val
                    in
                    let cap_id =
                      match cap_expr with
@@ -654,7 +686,7 @@ and lift_value
                    cells, Map.set imap ~key:id ~data:cap_id))
        in
        let%map closure_expr =
-         t.hooks.emit_closure ~cell_idents ~ident_map ~args ~body
+         t.hooks.emit_closure ~dictionary ~cell_idents ~ident_map ~args ~body
        in
        Queue.enqueue t.fn_inits (Stmt.Assign (Expr.Ident js_id, closure_expr));
        Expr.Ident js_id)
@@ -676,7 +708,8 @@ and lift_value
                 ] ));
        let plan_mutated =
          List.fold
-           (Suspension_plan.exprs co.plan)
+           (Suspension_plan.exprs co.plan
+            @ List.map (Suspension_plan.bindings co.plan) ~f:(fun b -> b.body))
            ~init:Typed.Ident.Set.empty
            ~f:(fun acc e -> Set.union acc (collect_mutated_locals e))
        in
@@ -712,7 +745,13 @@ and lift_value
                    [%message
                      "Persistent: coroutine capture slot is uninitialized"
                        (id : Typed.Ident.t)]
-               | This v -> lift_value t ~ty_opt:cap_ty ~is_exn_tag:false v))
+               | This v ->
+                 lift_value
+                   ?dictionary:(dictionary_of t id v)
+                   t
+                   ~ty_opt:cap_ty
+                   ~is_exn_tag:false
+                   v))
          |> Or_error.all
        in
        let%bind step_name =
@@ -789,16 +828,25 @@ and lift_value
   | Type target_ty_expr ->
     let bytes =
       match
-        Option.bind
-          ty_opt
-          ~f:(Type_util.layout_bytes_of_type_arg t.runtime_types)
+        Option.bind ty_opt ~f:(Type_util.bytes_of_type_arg t.runtime_types)
       with
-      | Some b -> b
-      | None ->
-        Type_util.layout_bytes_of_type_expr t.runtime_types target_ty_expr
-        |> Option.value ~default:8L
+      | Some bytes -> Some bytes
+      | None -> Type_util.bytes_of_type_expr t.runtime_types target_ty_expr
     in
-    Ok (Expr.Object [ "$type", Expr.Bool true; "$bytes", Expr.Bigint bytes ])
+    (match bytes with
+     | Some (Ok bytes) ->
+       Ok (Expr.Object [ "$type", Expr.Bool true; "$bytes", Expr.Bigint bytes ])
+     | Some (Error (error : Runtime_types.Error.t)) ->
+       Or_error.error_s
+         [%message
+           "Stag.Layout.size_of: the JavaScript backend can't size a \
+            compile-time type value"
+             (error : Runtime_types.Error.t)]
+     | None ->
+       Or_error.error_s
+         [%message
+           "Stag_js.Persistent: a compile-time type value names no type"
+             (target_ty_expr : Syntax.Type_expr.t)])
   | Ref _ | Code _ | Sealed_expr _ ->
     Ok (Expr.Object [ "$meta", Expr.Bool true ])
 ;;
@@ -828,7 +876,14 @@ let lift_ident t ~is_cell ~is_exn_tag (ident : Typed.Ident.t)
             "Persistent: could not find slot for persistent local"
               (ident : Typed.Ident.t)])
     else (
-      let%map expr = lift_value t ~ty_opt ~is_exn_tag value in
+      let%map expr =
+        lift_value
+          ?dictionary:(dictionary_of t ident value)
+          t
+          ~ty_opt
+          ~is_exn_tag
+          value
+      in
       let js_id =
         match expr with
         | Expr.Ident id -> id

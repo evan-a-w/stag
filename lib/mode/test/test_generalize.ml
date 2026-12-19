@@ -9,6 +9,48 @@ let ok result =
   | Error error -> print_s [%message "unexpected" (error : Error.t)]
 ;;
 
+let%expect_test "scheme keys retain constraints across fresh node numbering" =
+  let ids = Id_source.create () in
+  let layouts = Id_source.create () in
+  let key constrain =
+    let a = Var.create ids ~rank:1 in
+    let b = Var.create ids ~rank:1 in
+    let c = Var.create ids ~rank:1 in
+    ok (constrain a b c);
+    let vars = [ a; b; c ] in
+    Var.generalize vars ~rank:0;
+    Var.Scheme_key.create vars
+  in
+  let edge a b _ = Var.submode a b (reason "edge") in
+  let meet a b c = Var.submode_meets a b c (reason "meet") in
+  let guarded layout a b _ =
+    Var.submode
+      ~crossing:(Crossing.while_pointer_free layout)
+      a
+      b
+      (reason "guard")
+  in
+  let layout = Layout.create layouts in
+  let same a b = Var.Scheme_key.equal (key a) (key b) in
+  let plain _ _ _ = Ok () in
+  let compare label a b = printf "%s equal = %b\n" label (same a b) in
+  compare "fresh nodes" edge edge;
+  compare "missing edge" edge plain;
+  compare "reversed edge" edge (fun a b c -> edge b a c);
+  compare "missing meet" meet plain;
+  compare "shared guard" (guarded layout) (guarded layout);
+  compare "distinct guards" (guarded layout) (guarded (Layout.create layouts));
+  [%expect
+    {|
+    fresh nodes equal = true
+    missing edge equal = false
+    reversed edge equal = false
+    missing meet equal = false
+    shared guard equal = true
+    distinct guards equal = false
+  |}]
+;;
+
 let print_result result = print_s [%sexp (result : (unit, Error.t) Result.t)]
 let show vars = List.iter vars ~f:(fun var -> print_s [%sexp (var : Var.t)])
 

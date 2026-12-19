@@ -5,15 +5,30 @@ module Held = struct
     type t =
       | Value
       | Cell
+      | Pending
       | Static
+      | Instance
     [@@deriving sexp_of, compare, equal]
   end
 
   type t =
     { ty : Type.ty
     ; storage : Storage.t
+    ; depends_on_pending : bool
     }
   [@@deriving sexp_of]
+
+  let owns_value t =
+    match t.storage with
+    | Value | Cell -> true
+    | Static | Instance | Pending -> false
+  ;;
+
+  let is_stored t =
+    match t.storage with
+    | Value | Cell | Pending | Instance -> true
+    | Static -> false
+  ;;
 end
 
 module Layout = struct
@@ -28,18 +43,9 @@ type t =
   { args : Type.ty list
   ; held : Held.t list
   ; layout : Layout.t
+  ; held_apart : string list
   }
 [@@deriving sexp_of]
-
-let same_shape a b =
-  List.length a.args = List.length b.args
-  && List.equal
-       Held.Storage.equal
-       (List.map a.held ~f:(fun (held : Held.t) -> held.storage))
-       (List.map b.held ~f:(fun (held : Held.t) -> held.storage))
-  && List.equal Int.equal a.layout.captures b.layout.captures
-  && List.equal (List.equal Int.equal) a.layout.live b.layout.live
-;;
 
 module Case = struct
   type t =
@@ -60,16 +66,37 @@ end
 
 let cases { held; layout = { captures; live }; _ } =
   let held = Array.of_list held in
-  let stored =
-    List.filter ~f:(fun index ->
-      match held.(index).storage with
-      | Value | Cell -> true
-      | Static -> false)
-  in
+  let stored = List.filter ~f:(fun index -> Held.is_stored held.(index)) in
   ((Case.Start, stored captures)
    :: List.mapi live ~f:(fun i live ->
      Case.Suspended i, stored (captures @ live)))
-  @ [ Done, []; Running, [] ]
+  @ [ Done, stored captures; Running, [] ]
+;;
+
+let stored_layout { held; layout = { captures; live }; _ } =
+  let held = Array.of_list held in
+  let stored = List.filter ~f:(fun index -> Held.is_stored held.(index)) in
+  { Layout.captures = stored captures; live = List.map live ~f:stored }
+;;
+
+(* What a frame of each case holds, by storage: [Static] values are not in it. *)
+let stored t =
+  let held = Array.of_list t.held in
+  List.map (cases t) ~f:(fun (case, indices) ->
+    ( case
+    , List.map indices ~f:(fun index ->
+        held.(index).storage, held.(index).depends_on_pending) ))
+;;
+
+let same_shape a b =
+  List.length a.args = List.length b.args
+  && List.equal
+       (Tuple2.equal
+          ~eq1:Case.equal
+          ~eq2:
+            (List.equal (Tuple2.equal ~eq1:Held.Storage.equal ~eq2:Bool.equal)))
+       (stored a)
+       (stored b)
 ;;
 
 module Resume = struct
@@ -85,3 +112,31 @@ module Resume = struct
     | _ -> None
   ;;
 end
+
+let abstract_self_types t ~id =
+  let vars = ref [] in
+  let abstract ty =
+    Type.rewrite_cons
+      ty
+      ~id
+      ~needs_rewrite:(fun (name : Canonical_name.t) ->
+        Module_path.is_self name.module_)
+      ~rewrite_con:(fun ~expanding:_ name args ->
+        if not (Module_path.is_self name.module_)
+        then `Unchanged
+        else (
+          let app = Type.TCon (name, args) in
+          match List.Assoc.find !vars app ~equal:Type.same_ty_structurally with
+          | Some var -> `Replace var
+          | None ->
+            let var = Type.TVar (Type.Var.create (id ()) Generic) in
+            vars := (app, var) :: !vars;
+            `Replace var))
+  in
+  { t with
+    args = List.map t.args ~f:abstract
+  ; held =
+      List.map t.held ~f:(fun (held : Held.t) ->
+        { held with ty = abstract held.ty })
+  }
+;;

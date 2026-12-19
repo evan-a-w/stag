@@ -13,6 +13,9 @@ module Cons : sig
     ; variances : Variance.of_con
     ; crossing : ?viewpoint:Module_path.t option -> Type.ty -> Mode.Crossing.t
     ; current_viewpoint : unit -> Module_path.t option
+    ; seen_through : Canonical_name.t -> Type.arg list -> Type.ty option
+    (** The type the current viewpoint sees the constructor applied to the
+        arguments as, if a seal hides it elsewhere but not from there. *)
     }
 
   (** Of none: those of every parameter are taken to be stored by value and

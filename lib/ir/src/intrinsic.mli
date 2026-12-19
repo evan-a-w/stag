@@ -30,6 +30,9 @@ type t =
   (** ['a -> 'a], which compiled code computes and the optimiser can't see
       through *)
   | Array_length (** [array['a] @ local -> int] *)
+  | Array_capacity
+  (** [array['a] @ local -> int]: how many elements it holds before a push grows
+      it. *)
   | Array_get (** [array['a] @ local -> int -> 'a] *)
   | Array_set (** [array['a] @ local -> int -> 'a -> unit] *)
   | Array_make (** [int -> 'a -> array['a]] *)

@@ -558,6 +558,66 @@ let _ =
     |}]
 ;;
 
+let%expect_test "a suspended recursive initialiser prevents automatic Copy" =
+  run
+    {|
+let f _ =
+  let mut co = fun (_ : int) =>
+    let p = ((yield 1), fun (n : int) -> match n with 0 -> 0 | _ -> (match p with (x, h) -> Int.add x (h (Int.sub n 1)))) in
+    (match p with (_, h) -> h 2)
+  in
+  copy co
+|};
+  [%expect
+    {|
+    File "a.stag", line 7, characters 2-6:
+    7 |   copy co
+          ^^^^
+    Error: No implicit `Copy` for (int =[int]=> int)[<coroutine at a.stag:3:15-5:32>]: the coroutine can suspend while initialising a recursive value whose closures share its unfinished cell
+    |}]
+;;
+
+let%expect_test "a destructor cannot invoke a closure over an unfinished cell" =
+  let check h =
+    run
+      (sprintf
+         {|
+type thunk = { run : int -> int }
+type pair = { h : thunk; x : int }
+implicit module Thunk : Free with type t = thunk = struct
+  type t = thunk
+  let free (t : t @ local) = print_endline (Int.to_string (t.run 1))
+end
+let make = fun (i : int) =>
+  let p = { h = %s; x = yield 1 } in
+  p.h.run 3
+let _ =
+  let mut c = make in
+  (match resume (&c) 0 with Yield _ -> () | Return _ -> ());
+  free c
+|}
+         h)
+  in
+  check "{ run = fun (n : int) -> Int.add n p.x }";
+  [%expect
+    {|
+    File "a.stag", line 14, characters 2-6:
+    14 |   free c
+           ^^^^
+    Error: No implicit `Free` for (int =[int]=> int)[<coroutine at a.stag:8:11-10:11>]: freeing a value held by the coroutine could access an unfinished recursive cell
+    |}];
+  check
+    "(match i with 0 -> { run = fun (n : int) -> Int.add n p.x } | _ -> let _ \
+     = yield 0 in { run = fun n -> n })";
+  [%expect
+    {|
+    File "a.stag", line 14, characters 2-6:
+    14 |   free c
+           ^^^^
+    Error: No implicit `Free` for (int =[int]=> int)[<coroutine at a.stag:8:11-10:11>]: freeing a value held by the coroutine could access an unfinished recursive cell
+    |}]
+;;
+
 let%expect_test "frames without Copy" =
   run
     {|
@@ -1217,11 +1277,11 @@ let _ =
     File "a.stag", line 22, characters 14-18:
     22 |   let mut b = copy a in
                        ^^^^
-    Error: No implicit `Copy` for (unit =[int]=> int)[<frame 0 of A.B.make>]: the coroutine's frame is sealed by a signature, which does not say what it holds
+    Error: No implicit `Copy` for (unit =[int]=> int)[<frame 0 of A.B.make>]: the coroutine's frame is sealed by a signature, which does not say it allows `Copy` (as `[_ : Copy]` would)
     File "a.stag", line 25, characters 2-6:
     25 |   free b
            ^^^^
-    Error: No implicit `Free` for (unit =[int]=> int)[<frame 0 of A.B.make>]: the coroutine's frame is sealed by a signature, which does not say what it holds
+    Error: No implicit `Free` for (unit =[int]=> int)[<frame 0 of A.B.make>]: the coroutine's frame is sealed by a signature, which does not say it allows `Free` (as `[_ : Free]` would)
     |}];
   (* As in another file, which sees only the interface. *)
   File_check.check_files
@@ -1237,8 +1297,226 @@ let make (n : int) = fun (_ : unit) => yield n; Int.add n 1
     File "c.stag", line 1, characters 34-38:
     1 | let f _ = let mut a = A.make 5 in copy a
                                           ^^^^
-    Error: No implicit `Copy` for (unit =[int]=> int)[<frame 0 of A.make>]: the coroutine's frame is sealed by a signature, which does not say what it holds
+    Error: No implicit `Copy` for (unit =[int]=> int)[<frame 0 of A.make>]: the coroutine's frame is sealed by a signature, which does not say it allows `Copy` (as `[_ : Copy]` would)
     |}]
+;;
+
+let%expect_test "a frame sealed [_ : Copy] is copied as its implementation's" =
+  run
+    {|
+module A : sig
+  val make : int -> (unit =[int]=> int)[_ : Copy]
+  val wrap : 'a -> (unit =[int]=> 'a)[_ : Copy]
+  val freed : int -> (unit =[int]=> int)[_ : Free]
+end = struct
+  let make (n : int) = fun (_ : unit) => (let r = Box.make n in yield r.*; Int.add r.* 1)
+  let wrap (x : 'a) = fun (_ : unit) => (yield 0; x)
+  let freed (n : int) = fun (_ : unit) => (yield n; n)
+end
+
+(* Sealed again, through [A]'s seal. *)
+module B : sig
+  val make : int -> (unit =[int]=> int)[_ : Copy]
+end = struct
+  let make = A.make
+end
+
+let show s =
+  match s with
+  | Yield n -> print_endline (Int.to_string n)
+  | Return n -> print_endline (String.append "return " (Int.to_string n))
+
+let _ =
+  let mut a = B.make 5 in
+  show (a ());
+  let mut b = copy a in
+  show (a ());
+  show (b ());
+  free b;
+  let mut w = A.wrap "w" in
+  let _ = w () in
+  let mut w2 = copy w in
+  (match w2 () with
+   | Return s -> print_endline s
+   | Yield _ -> ());
+  free w;
+  let mut f = A.freed 3 in
+  show (f ());
+  free f
+|};
+  [%expect
+    {|
+    module A : sig
+      module A : sig
+        val make : int -> (unit =[int]=> int)[<frame 0 of A.A.make : Copy>]
+        val wrap : 'a -> (unit =[int]=> 'a)[<frame 0 of A.A.wrap : Copy>]
+        val freed : int -> (unit =[int]=> int)[<frame 0 of A.A.freed : Free>]
+      end
+      module B : sig
+        val make : int -> (unit =[int]=> int)[<frame 0 of A.B.make : Copy>]
+      end
+      val show : step[int, int] -> unit
+      val _ : unit
+    end
+    --- output ---
+    5
+    return 6
+    return 6
+    w
+    3
+    |}];
+  (* [_ : Free] allows freeing, not copying. *)
+  run
+    {|
+module A : sig
+  val freed : int -> (unit =[int]=> int)[_ : Free]
+end = struct
+  let freed (n : int) = fun (_ : unit) => (yield n; n)
+end
+
+let f _ = let mut a = A.freed 5 in copy a
+|};
+  [%expect
+    {|
+    File "a.stag", line 8, characters 35-39:
+    8 | let f _ = let mut a = A.freed 5 in copy a
+                                           ^^^^
+    Error: No implicit `Copy` for (unit =[int]=> int)[<frame 0 of A.A.freed : Free>]: the coroutine's frame is sealed by a signature, which does not say it allows `Copy` (as `[_ : Copy]` would)
+    |}];
+  (* As in another file, which sees only the interface. *)
+  File_check.check_files
+    ~run:true
+    [ ( "a.stag"
+      , {|
+let make (n : int) = fun (_ : unit) => (let r = Box.make n in yield r.*; Int.add r.* 1)
+|}
+      )
+    ; "a.stagi", {|val make : int -> (unit =[int]=> int)[_ : Copy]|}
+    ; ( "c.stag"
+      , {|
+let _ =
+  let mut a = A.make 5 in
+  let _ = a () in
+  let mut b = copy a in
+  match a (), b () with
+  | Return x, Return y -> print_endline (Int.to_string (Int.add x y))
+  | _ -> ()
+|}
+      )
+    ];
+  [%expect
+    {|
+    module A : sig
+      val make : int -> (unit =[int]=> int)[<frame 0 of A.make : Copy>]
+    end
+    module C : sig
+      val _ : unit
+    end
+    --- output ---
+    12
+    |}]
+;;
+
+let%expect_test "a frame sealed [_ : Copy] must allow it" =
+  (* Its implementation holds a closure across a suspension. *)
+  run
+    {|
+module A : sig
+  val make : int -> (unit =[int]=> int)[_ : Copy]
+  val shared : int -> (unit =[int]=> int)[_ : Free]
+end = struct
+  let make (n : int) = fun (_ : unit) =>
+    let f (x : int) = Int.add x n in
+    yield 0;
+    f 1
+  let shared (n : int) = fun (_ : unit) => (yield n; n)
+end
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 2-49:
+    3 |   val make : int -> (unit =[int]=> int)[_ : Copy]
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The signature says the frame of make's coroutine type number 1 allows [Copy], but its implementation's frame does not: in what the frame holds (1): closures and code values have automatic `Free` but not automatic `Copy`
+    |}];
+  (* Only a signature says what users may do with a frame it seals, and only
+     with one it gives. *)
+  run {|
+let id (c : (unit =[int]=> int)[_ : Copy]) = c
+|};
+  [%expect
+    {|
+    File "a.stag", line 2, characters 12-41:
+    2 | let id (c : (unit =[int]=> int)[_ : Copy]) = c
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: A frame's ability, as in [(a =[y]=> r)[_ : Copy]], is only allowed in a signature, where it says what users may do with the frame it seals
+    |}];
+  run
+    {|
+module A : sig
+  val run : (unit =[int]=> int)[_ : Copy] -> int
+end = struct
+  let run _ = 1
+end
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 12-41:
+    3 |   val run : (unit =[int]=> int)[_ : Copy] -> int
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: A frame's ability, as in [(a =[y]=> r)[_ : Copy]], is only allowed on a frame the signature seals: one its value gives, not one it takes
+    |}];
+  run
+    {|
+module A : sig
+  val make : int -> (unit =[int]=> int)[_ : Clone]
+end = struct
+  let make (n : int) = fun (_ : unit) => (yield n; n)
+end
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 44-49:
+    3 |   val make : int -> (unit =[int]=> int)[_ : Clone]
+                                                    ^^^^^
+    Error: A sealed frame allows `Copy` or `Free`, not `Clone`
+    |}]
+;;
+
+let%expect_test "an inferred interface says what a frame allows" =
+  match
+    Source_helpers.check_files
+      [ ( "a.stag"
+        , {|
+let make (n : int) = fun (_ : unit) => (let r = Box.make n in yield r.*; Int.add r.* 1)
+let wrap (x : 'a) = fun (_ : unit) => (yield 0; x)
+let closure (n : int) = fun (_ : unit) =>
+  let f (x : int) = Int.add x n in
+  yield 0;
+  f 1
+let mut_cell (_ : unit) =
+  let mut n = 0 in
+  let c = fun (_ : unit) => (yield n; n <- 1; n) in
+  c
+|}
+        )
+      ]
+  with
+  | None -> ()
+  | Some t ->
+    print_string
+      (Option.value_exn
+         (Stag_driver.Interface_file.print
+            (Source_helpers.checked t)
+            ~path:[ "A" ]));
+    [%expect
+      {|
+      default %apply.Stag.Sig.const_vals
+      val make : int @ _ -> (unit @ _ =[int @ _]=> int @ _)[_ : Copy] @ _
+      val wrap : 'a @ 'm0 -> (unit @ _ =[int @ _]=> 'a @ exclave('m0))[_ : Copy] @ exclave('m0)
+      val closure : int @ _ -> (unit @ _ =[int @ _]=> int @ _)[_ : Free] @ _
+      val mut_cell : unit @ _ -> (unit @ _ =[int @ _]=> int @ _)[_ : Free] @ _[>= nonportable]
+      |}]
 ;;
 
 let%expect_test "with type of an unsized type to an unsized variable" =
@@ -2034,7 +2312,8 @@ let _ =
     print_endline (String.append c (Int.to_string (Int.add a b)))
   | _ -> print_endline "wrong"
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val make : 'a -> (unit =[int]=> 'a)[<coroutine at a.stag:2:20-104>]
       val size_of_val : 'a -> int
@@ -2066,7 +2345,8 @@ let f (n : int) =
 
 let _ = print_endline (Int.to_string (f 4))
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val f : int -> int
       val _ : unit
@@ -2116,7 +2396,8 @@ let _ =
   print_endline (Int.to_string (twice ()));
   print_endline (typed ())
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val step_value : step[int, int] -> int
       val with_splice : <int>{} -> <(int =[int]=> int)[<coroutine at a.stag:8:5-68>]>{..'a}
@@ -2144,7 +2425,8 @@ let local _ : int =
 
 let _ = print_endline (Int.to_string (local ()))
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val with_splice : <int>{x?'a : immut int; y?'b : immut int; ..'c} -> <(int =[int]=> int)[<coroutine at a.stag:3:5-68>]>{..'d} where ..'c <= {..'d} except [x; y] under [closure]
       val local : 'a -> int

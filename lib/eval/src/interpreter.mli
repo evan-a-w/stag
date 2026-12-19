@@ -30,6 +30,7 @@ val kind : t -> Type_equal.Id.Uid.t
 
 val set_output : t -> (string -> unit) -> unit
 val set_argv : t -> string list -> unit
+val with_input : t -> In_channel.t -> f:(unit -> 'a) @ local -> 'a
 val with_output : t -> (string -> unit) -> f:(unit -> 'a) @ local -> 'a
 val set_limits : t -> Limits.t -> unit
 

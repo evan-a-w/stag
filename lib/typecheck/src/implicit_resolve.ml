@@ -73,6 +73,17 @@ module Synthesized = struct
         { layout : Frame_decl.Layout.t
         ; held : (Type.ty * resolved option) list
         } (** A coroutine frame, by what it holds. *)
+    | Sealed_frame of
+        { frame : Frame_id.t
+        ; args : (Type.ty * resolved option) list
+        }
+    (** A frame its signature seals [[_ : Copy]] (or [Free]): by the
+        [Frame_template] its sealing module exports, applied to the instances of
+        what it is over ([args]). *)
+    | Frame_arg of int
+    (** In checking the ability a signature gives a sealed frame
+        ([Frame_ability_check]), the instance of what it is over, numbered from
+        0, assumed. *)
 
   and resolved =
     | Static of Module_path.t
@@ -115,6 +126,8 @@ module Resolved = struct
         | Open_row of bool
         | Recursive_self of int
         | Coroutine_frame of t option list
+        | Sealed_frame of Frame_id.t * t option list
+        | Frame_arg of int
 
       and t =
         | Static of Module_path.t
@@ -130,11 +143,12 @@ module Resolved = struct
 
   let synth_sub_resolved (plan : Synthesized.plan) : t list =
     match plan with
-    | Trivial | Open_row _ | Recursive_self _ -> []
+    | Trivial | Open_row _ | Recursive_self _ | Frame_arg _ -> []
     | Box_free { elem_resolved; _ } | Box_copy { elem_resolved; _ } ->
       [ elem_resolved ]
-    | Tuple { elems } | Coroutine_frame { held = elems; _ } ->
-      List.filter_map elems ~f:snd
+    | Tuple { elems }
+    | Coroutine_frame { held = elems; _ }
+    | Sealed_frame { args = elems; _ } -> List.filter_map elems ~f:snd
     | Record { fields; _ } -> List.filter_map fields ~f:(fun (_, _, r) -> r)
     | Variant { tags; _ } -> List.filter_map tags ~f:(fun (_, _, r) -> r)
   ;;
@@ -165,6 +179,10 @@ module Resolved = struct
     | Coroutine_frame { held; _ } ->
       Coroutine_frame
         (List.map held ~f:(fun (_, r_opt) -> Option.map r_opt ~f:key))
+    | Sealed_frame { frame; args } ->
+      Sealed_frame
+        (frame, List.map args ~f:(fun (_, r_opt) -> Option.map r_opt ~f:key))
+    | Frame_arg i -> Frame_arg i
     | Recursive_self id -> Recursive_self id
   ;;
 
@@ -1359,6 +1377,12 @@ and resolve_at
             ; limit = max_depth
             }))
   else (
+    (* An instance is chosen by its target's structure, which a join's is to be
+       (as [let mut]'s cell or a constructor's argument, of a value of a
+       variable's type): made equal now, as generalizing would. *)
+    ignore
+      (Scheme.fix_joins ctx.fresh (List.map ob.targets ~f:snd)
+       : Unification_error.t list);
     let active = Active_goal.of_obligation ob :: active in
     let traces = ref [] in
     let add_traces ts = traces := !traces @ ts in

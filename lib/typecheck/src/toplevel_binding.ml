@@ -44,6 +44,7 @@ module State = struct
         ; init_mode : Mode.Var.t
         ; held : Binding.t option
         ; mutable body : Typed.Expr.t option
+        ; pending_implicits : (Pending_implicits.t[@sexp.opaque])
         ; mutable partials : Typed.Allocation.Id.t list
         ; mutable recursive : bool
         ; sites : (Allocation_sites.t[@sexp.opaque])
@@ -67,6 +68,7 @@ type t =
       (Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list)
         option
   ; bound_row_scheme : Module_path.t Row_argument.t option
+  ; specialises : Canonical_name.t option
   ; mutable row_implicits : (int * Canonical_name.t list) list
   ; whole_annot : bool
   ; annot : Syntax.Type_expr.t option
@@ -78,6 +80,8 @@ type t =
   ; kind : Kind.t
   ; export : string Located.t option
   ; generated : Generated.t option
+  ; of_module_code : bool
+  ; declared_value : bool
   ; quoted_splice : bool Lazy.t
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
@@ -101,7 +105,10 @@ let create
   ?(implicit_params = [])
   ?bound_implicits
   ?bound_row_scheme
+  ?specialises
   ?(whole_annot = false)
+  ?(of_module_code = true)
+  ?(declared_value = false)
   ~ident
   ~module_
   ~kind
@@ -115,30 +122,52 @@ let create
   ~generated
   ()
   =
-  { ident
-  ; module_
-  ; implicit_params
-  ; bound_implicits
-  ; bound_row_scheme
-  ; row_implicits = []
-  ; whole_annot
-  ; kind
-  ; annot
-  ; mode
-  ; declared
-  ; loc
-  ; name_loc
-  ; expr
-  ; export
-  ; generated
-  ; quoted_splice = lazy (has_quoted_splice expr)
-  ; state = Unchecked
-  ; pending_uses = []
-  ; awaited_by = []
-  }
+  let t =
+    { ident
+    ; module_
+    ; implicit_params
+    ; bound_implicits
+    ; bound_row_scheme
+    ; specialises
+    ; row_implicits = []
+    ; whole_annot
+    ; kind
+    ; annot
+    ; mode
+    ; declared
+    ; loc
+    ; name_loc
+    ; expr
+    ; export
+    ; generated
+    ; of_module_code
+    ; declared_value
+    ; quoted_splice = lazy (has_quoted_splice expr)
+    ; state = Unchecked
+    ; pending_uses = []
+    ; awaited_by = []
+    }
+  in
+  if declared_value then Module_scope.add_unfinished_values module_ 1;
+  t
 ;;
 
-let set_state t state = t.state <- state
+let is_done (state : State.t) =
+  match state with
+  | Done _ -> true
+  | Unchecked | In_progress _ -> false
+;;
+
+let set_state t state =
+  if t.declared_value
+  then (
+    match is_done t.state, is_done state with
+    | false, true -> Module_scope.add_unfinished_values t.module_ (-1)
+    | true, false -> Module_scope.add_unfinished_values t.module_ 1
+    | true, true | false, false -> ());
+  t.state <- state
+;;
+
 let has_quoted_splice t = force t.quoted_splice
 let add_pending_use t use = t.pending_uses <- use :: t.pending_uses
 

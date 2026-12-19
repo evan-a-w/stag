@@ -1123,7 +1123,7 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   call through the resume function the frame stores (its first word): an
   erased (`unsized`) frame, a literal with polymorphic (`Static`) captures,
   one whose code depends on type or mode variables its frame's arguments
-  don't take (`Frames.mark_site_dependent`; this includes a literal resuming
+  don't take (`Frames.mark_resumed_through_frame`; this includes a literal resuming
   a frame of its own enclosing function, at that function's generalised
   result modes), and copies of literals in code
   (`Frames.record_copy`, as a copy's splices may differ). The first word is
@@ -1149,11 +1149,12 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   as unresolved, not silently).
 - `Stag.Code.erase` of a coroutine at run time (in `stag_quote.c`) is only
   exercised through code that is later run, not by a test of its output.
-- A sealed frame (`[_]` in a signature) has no `Free` or `Copy`: what it holds
-  is the implementation's, which the signature hides, as an abstract type's
-  is. A signature has no way yet to promise them (eg. `[_ : Copy]`, sealing
-  the frame together with an instance); a module can still export a copying
-  function, or pack the frame with its `Copy` as a first-class module.
+- A first-class module's signature cannot seal frames with an ability
+  (`[_ : Copy]`, `[_ : Free]`; `[_]` is fine): packing is refused
+  (`Package_sealed_frame`), as a package would have to carry each packed
+  module's frame instances. A module can still export
+  a copying function, or pack the frame with its `Copy` as a first-class
+  module.
 - A frame occurring twice in a value's type prints as two `[_]` in an
   interface, which read back as two distinct sealed frames: an interface can't
   say that they are one. Named frame wildcards (all occurrences of one name in
@@ -1166,6 +1167,98 @@ layouts, Runtime_eval, Core IR/LLVM, `Stag.Code.run`) are in; see
   `{C : Copy with type t = ...['k]}` parameter's `'k`), while an ascription's
   witness must be closed over its own parameters. What they share is relating
   the module's values to the signature's.
+
+### Copying frames: remaining gaps
+
+- A frame sealed `[_ : Copy]` (or `[_ : Free]`) is copied by its exported
+  instance: a `Frame_template`, a toplevel owned by the module whose
+  implementation gives the frame (`Frames.Sealed.owner`), made on first use
+  (`Program_env.frame_instances`), `$frameN_copy {A_i : Copy with type t =
+  'a_i} (x : $frameN['a..])`. Its type is the signature's; `$frameN` (an alias
+  of the implementation's frame) is declared lazily (`Type_env.declare_later`)
+  when the body is checked, which matches the seal. Each use specialises it for
+  the instances of what the frame is over (`Implicit_synth.frame_instance`),
+  inline for local ones. Seals are matched on demand
+  (`Program_env.match_frame_seal`): a sealing module, a functor instance
+  (`F(M)`, application by application, its parameters substituted), or a
+  functor parameter, once all of the module's values are inferred (counted per
+  module, `Module_scope.values_inferred`; whether a path is sealed is asked of
+  the module scopes, `Module_scope.has_sealed_submodule`); a sealed
+  frame's id is always the user-visible path's (`Compiled_sig.instantiate_top_at`,
+  `frames_at`). A frame of a module known by its interface only
+  (`Interface_stub`) has declared instances of the signature's types, without
+  code (`Frame_template.create_interface`), so checking against an interface
+  agrees with checking the whole program.
+  Within the recursive component that defines the sealed frame, before its
+  seal can be matched, a use is a hole of the instance's fixed type (`copy :
+  frame -> frame`, `free : frame @ local -> unit`), filled (static or inline)
+  once the component is inferred, before it is emitted (`Scc_frame` deferred
+  instances): nothing flows back into the generalised types.
+  `Implicit_synth.frame_not_ready` remains only for a use with no component
+  being inferred, which checking never makes.
+- `yield_from` of a hand-written `Coroutine` resolves the instance where it is
+  written (`coroutine_resume`). A static instance is called directly (no slot);
+  a local one (`let implicit module`) made of what the coroutine captures from
+  outside only is held by reference (`Frame_decl.Held.Storage.Instance`):
+  copies of the frame share it and none frees it, which is sound as packages
+  and closures are GC-allocated. One bound inside the coroutine may close over
+  the frame's own state, which copies must not share: it is made anew at each
+  resume from what the frame holds when that is effect free, else held as any
+  other value (so the frame is copyable only if it is).
+- A dependency's code specialised for a dependent's types is checked from the
+  dependency's module as the dependent views it
+  (`Module_scope.with_viewer_of ~viewer:scope`), so it reaches the dependent's
+  modules and their seals; `Module_scope.type_visibility` raises for a module
+  it can't reach.
+- A frame holds its captures until it is freed, in every state: `Done` holds
+  them too (`Frame_decl.cases`), so freeing a frame that returned, or that an
+  exception left, frees them. By convention, a body doesn't free, return,
+  yield or store a capture with a non-trivial `Free` (it hands out `copy t`):
+  nothing checks it. The future design is docs/uniqueness.md's design B (a
+  coherent implicit `Drop`, move-only types, scoped borrows), for when Stag
+  gets real resource types; the convention holds until then.
+- A coroutine literal in a function with implicit parameters holds every
+  `val` of each parameter (without type variables of its own), whether it
+  uses it or not, so that every specialisation's frame is laid out alike
+  (coroutines-impl.md): a static specialisation pays a word or two per value
+  and a store at each literal. Holding only what the literal uses would need
+  the set to be the same in every check, which the code's references don't
+  give (a static instance's value is a toplevel, not a capture): a redesign
+  would record, while checking the body, which parameter values are reached
+  through the parameter, the same in every check.
+- A frame whose literal holds, by value, a value of an implicit parameter's
+  abstract type (`{C : Copy}` without `with type t = 'a`, holding a `C.t`)
+  can't be sealed: its type would need to name the parameter's type, which
+  the signature can't (unify's escape check of the parameter's `#self`
+  rejects it), so it is `Sealed_frame_holds_instance_type`, suggesting to
+  name the type (`with type t = 'a`) or not seal the frame. Unsealed, the
+  type is an argument of the frame (`Frames.instance_types`). A design: a
+  sealed frame type parameterised by the implicit parameters' abstract types,
+  instantiated at each use from the call's implicit arguments.
+- A partial application of a toplevel function held across a suspension makes
+  the frame uncopyable: it is held as a closure, since its arity and whether
+  it is a `let mut` are not known when the suspension plan is made. Partial
+  applications of primitives and intrinsics hold their arguments instead.
+
+### Generative functors (future)
+
+There are no generative functors: `module Make () : S` is a parse error, an
+argument written `struct end` is fresh only syntactically, applications to the
+same path share one instance and its state, and a functor can't be applied to
+a local module in a function. A library that brands values per graph (incr's
+`Make ()`) can only brand per written application, not per run-time call.
+Generative functors (`()` parameters, applications evaluated per call, their
+abstract types fresh per application) are a future language feature.
+
+### Library units: order
+
+A library's units see each other whatever their order: a module, module type
+or type path from one unit may name any other (`Module_scope.add ~units`, from
+the driver's groups), while within a unit a module type still sees only the
+modules declared before it. The unit a path reaches is elaborated on demand,
+so the units are checked in (name) order, and a real cycle (a module type
+defined in terms of itself across units) is an error. Units run in the order
+their values' references give (`Driver.group_order`), else in name order.
 
 ### Incremental checkpointing: copying is not replay safety
 

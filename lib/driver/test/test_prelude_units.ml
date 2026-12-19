@@ -15,7 +15,15 @@ let prelude ?(extra = []) () =
 ;;
 
 let extra =
-  [ "weak", {|
+  [ ( "ordered"
+    , {|
+type t['a] = { compare : 'a @ local -> ('a @ local -> int) @ local external }
+let empty {K : Ord} (_ : unit) : t[K.t] = {compare = K.compare}
+let add t x = let y = t.compare x x in y
+let singleton {K : Ord} (x : K.t) = add (empty ()) x
+|}
+    )
+  ; "weak", {|
 let r = Ptr.make []
 let n = 1
 |}
@@ -367,6 +375,11 @@ let check ?(const_toplevels = false) ?(prelude = force custom) source =
   print_string units;
   if not (String.equal units single)
   then print_s [%message "With the prelude checked with the program" single]
+;;
+
+let%expect_test "specialising an imported template replays its implicit calls" =
+  check {| let x = Core.Ordered.singleton 5 |};
+  [%expect {| val x : int |}]
 ;;
 
 let%expect_test "a weak toplevel of the prelude is fixed by each check alone" =
@@ -750,7 +763,9 @@ let%expect_test "a module type and a module of the same name" =
     |}]
 ;;
 
-let%expect_test "module types in the prelude see only earlier ones" =
+let%expect_test "module types in the prelude see later ones, and cycles are \
+                 errors"
+  =
   check {| let a = Core.R_fwd.W.x |};
   check
     {|
@@ -777,12 +792,21 @@ let a = Z.x
 |};
   [%expect
     {|
-    Unbound module type G
-    Unbound module type G
+    val a : int
+    module type F = sig
+      val x : int
+    end
+    module type G = sig
+      val x : int
+    end
+    module W : sig
+      val x : int
+    end
+    val a : int
     Unbound module B
     Unbound module B
-    Unbound module type D
-    Unbound module type D
+    The module type prelude.Core.R_cyc.C is defined in terms of itself
+    The module type C is defined in terms of itself
     |}]
 ;;
 
@@ -892,7 +916,9 @@ module O : sig module M : sig val y : int end end = struct module M = Nope end
     |}]
 ;;
 
-let%expect_test "printed module types see only earlier ones" =
+let%expect_test "a module type naming a later one of its own module, which \
+                 shadows an outer one, is refused"
+  =
   check
     {|
 module type S = sig val x : int end
@@ -902,19 +928,7 @@ module M = struct
 end
 |};
   [%expect
-    {|
-    module type S = sig
-      val x : int
-    end
-    module M : sig
-      module type X = sig
-        val x : int
-      end
-      module type S = sig
-        val y : int
-      end
-    end
-    |}]
+    {| The module type S here is the one declared after it (at a.stag:5:14-15), not S: rename one of them |}]
 ;;
 
 let%expect_test "a program applies a prelude functor to its own modules" =

@@ -91,6 +91,8 @@ module Error_key = struct
       | Non_regular_recursive_alias of Canonical_name.t
       | Duplicate_module of Canonical_name.t
       | Unbound_module_type of Syntax.Decl_path.t
+      | Module_type_declared_later of
+          Syntax.Decl_path.t * Loc.t * Canonical_name.t
       | Invalid_constraint of string
       | Duplicate_signature_item of Item_namespace.Name.t
       | Signature_missing of
@@ -261,6 +263,8 @@ module Error_key = struct
           ; shadows : bool
           }
       | Compile_time_use_of_toplevel_being_checked of Canonical_name.t
+      | Compile_time_use_of_instance_being_checked of
+          [ `Free | `Copy ] * Type_key.t
       | Expect_outside_expect_test
       | Splice_evaluation_failed of
           { code_loc : Loc.t
@@ -281,9 +285,20 @@ module Error_key = struct
       | Contradictory_bound
       | Misplaced_modality
       | Frame_wildcard_in_declaration
+      | Type_wildcard_outside_annotation
+      | Frame_ability_outside_signature
+      | Frame_ability_unsealed
       | Sealed_frame_not_determined of
           { name : string
           ; index : int
+          }
+      | Sealed_frame_holds_instance_type of
+          string * Typecheck_error.Instance_type_name.t list
+      | Sealed_frame_ability_not_held of
+          { name : string
+          ; index : int
+          ; ability : Frame_ability.t
+          ; reason : string
           }
       | Abstract_type_not_inferred of
           { type_name : string
@@ -310,6 +325,8 @@ module Error_key = struct
           { literal_loc : Loc.t
           ; recorded : Loc.t option
           }
+      | Coroutine_late_capture of string list
+      | Specialised_coroutine_layout of Loc.t * string list
       | Not_callable of Type_key.t
       | Callable_not_mutable of
           { name : string
@@ -392,6 +409,11 @@ module Error_key = struct
           ; module_ : string
           ; shadowed_by : Loc.t
           }
+      | In_implicit_argument of
+          { error : t
+          ; param : string
+          ; declared_at : Loc.t
+          }
       | In_generated_declaration of
           { declaration : string
           ; error : t
@@ -403,6 +425,7 @@ module Error_key = struct
       | Package_implicit_value of string
       | Package_implicit_module of string
       | Package_unsized_value of string * string * string
+      | Package_sealed_frame of string
       | Package_type_unknown
       | Not_a_package of string
       | Unpack_type_unknown
@@ -468,6 +491,8 @@ module Error_key = struct
       | Non_regular_recursive_alias s -> Non_regular_recursive_alias s
       | Duplicate_module s -> Duplicate_module s
       | Unbound_module_type p -> Unbound_module_type p
+      | Module_type_declared_later { path; later; outer } ->
+        Module_type_declared_later (path, later, outer)
       | Invalid_constraint s -> Invalid_constraint s
       | Duplicate_signature_item item -> Duplicate_signature_item item
       | Signature_missing { kind; name } -> Signature_missing { kind; name }
@@ -568,6 +593,8 @@ module Error_key = struct
         Used_before_defined { name; shadows }
       | Compile_time_use_of_toplevel_being_checked s ->
         Compile_time_use_of_toplevel_being_checked s
+      | Compile_time_use_of_instance_being_checked { kind; ty } ->
+        Compile_time_use_of_instance_being_checked (kind, Type_key.of_ty ty)
       | Expect_outside_expect_test -> Expect_outside_expect_test
       | Splice_evaluation_failed { code; error } ->
         Splice_evaluation_failed
@@ -592,8 +619,15 @@ module Error_key = struct
       | Contradictory_bound -> Contradictory_bound
       | Misplaced_modality -> Misplaced_modality
       | Frame_wildcard_in_declaration -> Frame_wildcard_in_declaration
+      | Type_wildcard_outside_annotation -> Type_wildcard_outside_annotation
+      | Frame_ability_outside_signature -> Frame_ability_outside_signature
+      | Frame_ability_unsealed -> Frame_ability_unsealed
       | Sealed_frame_not_determined { name; index } ->
         Sealed_frame_not_determined { name; index }
+      | Sealed_frame_holds_instance_type { name; types } ->
+        Sealed_frame_holds_instance_type (name, types)
+      | Sealed_frame_ability_not_held { name; index; ability; reason } ->
+        Sealed_frame_ability_not_held { name; index; ability; reason }
       | Abstract_type_not_inferred { type_name; value } ->
         Abstract_type_not_inferred { type_name; value }
       | Yield_outside_coroutine what -> Yield_outside_coroutine what
@@ -610,6 +644,9 @@ module Error_key = struct
         Recursive_frame { name; ty = Type_key.of_ty ty }
       | Coroutine_copy_mismatch { literal_loc; recorded } ->
         Coroutine_copy_mismatch { literal_loc; recorded }
+      | Coroutine_late_capture { captures } -> Coroutine_late_capture captures
+      | Specialised_coroutine_layout { literal_loc; held_apart } ->
+        Specialised_coroutine_layout (literal_loc, held_apart)
       | Not_callable ty -> Not_callable (Type_key.of_ty ty)
       | Callable_not_mutable { name; ty } ->
         Callable_not_mutable { name; ty = Type_key.of_ty ty }
@@ -658,6 +695,8 @@ module Error_key = struct
         Hidden_by_signature { error = of_kind error; module_; erroneous }
       | Shadowed_prelude_module { error; module_; shadowed_by } ->
         Shadowed_prelude_module { error = of_kind error; module_; shadowed_by }
+      | In_implicit_argument { error; param; declared_at } ->
+        In_implicit_argument { error = of_kind error; param; declared_at }
       | In_generated_declaration { declaration; generated = _; error } ->
         In_generated_declaration { declaration; error = of_kind error }
       | Writable_modality -> Writable_modality
@@ -669,6 +708,7 @@ module Error_key = struct
       | Package_implicit_module { name } -> Package_implicit_module name
       | Package_unsized_value { kind; name; ty } ->
         Package_unsized_value (kind, name, ty)
+      | Package_sealed_frame { name } -> Package_sealed_frame name
       | Package_type_unknown -> Package_type_unknown
       | Not_a_package { got } -> Not_a_package got
       | Unpack_type_unknown -> Unpack_type_unknown

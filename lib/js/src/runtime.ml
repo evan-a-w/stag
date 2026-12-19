@@ -444,6 +444,10 @@ function $arrLen(a) {
   return BigInt(a.$len);
 }
 
+function $arrCap(a) {
+  return BigInt(a.$buf.length);
+}
+
 function $arrGet(a, i) {
   if (i < 0n || i >= BigInt(a.$len)) {
     throw $makeExn($exnInvalidArgument, ["index out of bounds"]);
@@ -507,6 +511,27 @@ function $run(v) {
   return v;
 }
 
+// The largest of sizes (BigInts), as polymorphic code computes them from its
+// dictionary.
+function $sizeMax(...sizes) {
+  let largest = 0n;
+  for (const size of sizes) if (size > largest) largest = size;
+  return largest;
+}
+
+// A value of polymorphic code taking the sizes of its instance: evaluated once
+// per instance.
+function $instances(make) {
+  const byInstance = new Map();
+  return (...sizes) => {
+    const key = sizes.join(",");
+    if (byInstance.has(key)) return byInstance.get(key);
+    const v = $run(make(...sizes));
+    byInstance.set(key, v);
+    return v;
+  };
+}
+
 function $jsCallback(fn, arity, unitArg) {
   if (unitArg) {
     return () => $run(fn(undefined));
@@ -549,22 +574,35 @@ function $coFreeVal(v, fn) {
   $run(fn(v instanceof $Cell ? v.$v : v));
 }
 
+// [fns] are of a frame's stored values, in order: [mask], if any, says which
+// of [vals] are stored ([Static] ones are not, and are left as they are).
+function $coStoredFns(vals, fns, mask) {
+  if (!mask || !fns) return fns;
+  const out = new Array(vals.length);
+  let j = 0;
+  for (let i = 0; i < vals.length; i++) {
+    out[i] = mask[i] ? fns[j++] : null;
+  }
+  return out;
+}
+
 function $coCopy(co, capFns, liveFns) {
   if (co.$state === 1) throw $makeExn($exnCoroutineRunning);
-  const cap =
-    co.$cap == null
-      ? null
-      : co.$cap.map((v, i) => {
-          const fn = capFns && capFns[i];
-          return $coCopyVal(v, fn);
-        });
+  const stored = co.$step.$stored;
+  let cap = null;
+  if (co.$cap != null) {
+    const fns = $coStoredFns(co.$cap, capFns, stored && stored.cap);
+    cap = co.$cap.map((v, i) => $coCopyVal(v, fns && fns[i]));
+  }
   let live = null;
   if (co.$live != null && co.$state >= 3) {
-    const fns = liveFns && liveFns[co.$state - 3];
-    live = co.$live.map((v, i) => {
-      const fn = fns && fns[i];
-      return $coCopyVal(v, fn);
-    });
+    const index = co.$state - 3;
+    const fns = $coStoredFns(
+      co.$live,
+      liveFns && liveFns[index],
+      stored && stored.live[index],
+    );
+    live = co.$live.map((v, i) => $coCopyVal(v, fns && fns[i]));
   }
   return {
     $step: co.$step,
@@ -576,17 +614,22 @@ function $coCopy(co, capFns, liveFns) {
 
 function $coFree(co, capFns, liveFns) {
   if (co.$state === 1) throw $makeExn($exnCoroutineRunning);
+  const stored = co.$step.$stored;
   if (co.$cap != null) {
+    const fns = $coStoredFns(co.$cap, capFns, stored && stored.cap);
     for (let i = 0; i < co.$cap.length; i++) {
-      const fn = capFns && capFns[i];
-      $coFreeVal(co.$cap[i], fn);
+      $coFreeVal(co.$cap[i], fns && fns[i]);
     }
   }
   if (co.$live != null && co.$state >= 3) {
-    const fns = liveFns && liveFns[co.$state - 3];
+    const index = co.$state - 3;
+    const fns = $coStoredFns(
+      co.$live,
+      liveFns && liveFns[index],
+      stored && stored.live[index],
+    );
     for (let i = 0; i < co.$live.length; i++) {
-      const fn = fns && fns[i];
-      $coFreeVal(co.$live[i], fn);
+      $coFreeVal(co.$live[i], fns && fns[i]);
     }
   }
 }
@@ -733,6 +776,7 @@ function $exit(code) {
     );
     $process.exit(1);
   }
+  if ($runningTests) $testMarker("exit");
   $process.exit(Number(code));
 }
 
@@ -779,6 +823,94 @@ function $runMain(fn) {
     }
     throw e;
   }
+}
+
+/* The protocol of c_runtime/stag_harness.c: markers, each after the offsets of
+   stdout and stderr when it is written, to STAG_HOST_FD (stderr if unset). */
+function $fdOffset(fd) {
+  try {
+    const st = $fs.fstatSync(fd);
+    return st.isFile() ? st.size : -1;
+  } catch (e) {
+    return -1;
+  }
+}
+
+/* Whether this is a test runner, whose host is told of the program's own
+   exit. */
+let $runningTests = false;
+
+function $testMarker(text) {
+  const host = Number($process.env.STAG_HOST_FD || "2");
+  $writeFd(host, $fdOffset(1) + " " + $fdOffset(2) + " " + text + "\n");
+}
+
+function $engineFailure(e) {
+  if (e instanceof RangeError && /call stack/.test(e.message)) {
+    return "Stack overflow";
+  }
+  return e instanceof Error ? e.name + ": " + e.message : String(e);
+}
+
+/* The next [test I] command's index, read from STAG_COMMAND_FD (stdin if
+   unset), or -1 at the end of the commands. */
+function $nextTestIndex() {
+  const fd = Number($process.env.STAG_COMMAND_FD || "0");
+  const one = Buffer.allocUnsafe(1);
+  for (;;) {
+    const bytes = [];
+    for (;;) {
+      let n;
+      try {
+        n = $fs.readSync(fd, one, 0, 1, null);
+      } catch (err) {
+        if (err && (err.code === "EAGAIN" || err.code === "EINTR")) continue;
+        if (err && err.code === "EOF") {
+          n = 0;
+        } else {
+          throw err;
+        }
+      }
+      if (n === 0) {
+        if (bytes.length === 0) return -1;
+        break;
+      }
+      if (one[0] === 0x0a) break;
+      bytes.push(one[0]);
+    }
+    const match = /^test (\d+)$/.exec(Buffer.from(bytes).toString("latin1"));
+    if (match !== null) return Number(match[1]);
+    $writeFd(Number($process.env.STAG_HOST_FD || "2"), "error malformed command\n");
+  }
+}
+
+function $runTests(main, tests) {
+  $runningTests = true;
+  $runMain(main);
+  $testMarker("ready");
+  for (;;) {
+    const i = $nextTestIndex();
+    if (i < 0) break;
+    if (i >= tests.length) {
+      $testMarker("unknown");
+      continue;
+    }
+    $testMarker("start " + i);
+    try {
+      $run(tests[i]());
+    } catch (e) {
+      if (e instanceof $Exn) {
+        $testMarker("exn " + i + " - - " + $formatExnBrief(e));
+        continue;
+      }
+      /* The engine failed (as a native runner crashes): said without its
+         stack, which names temporary files. */
+      $writeFd(2, $engineFailure(e) + "\n");
+      $process.exit(70);
+    }
+    $testMarker("end " + i);
+  }
+  $testMarker("done");
 }|}
 ;;
 

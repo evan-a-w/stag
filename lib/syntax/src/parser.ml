@@ -348,6 +348,7 @@ let uppercase_path ?applications t ~what =
 (* Types *)
 
 let starts_type : Token.t -> bool = function
+  | Underscore
   | Tyvar _
   | Weak_tyvar _
   | Lident _
@@ -1024,8 +1025,9 @@ and type_arg t : Type_expr.arg =
   | first when is_atom first && is_atom (peek_at t 1) -> Mode (mode_expr t)
   (* A keyword, so never a type. *)
   | External -> Mode (mode_expr t)
-  (* Types have no wildcard: an anonymous mode. *)
-  | Underscore -> Mode (mode_expr t)
+  (* An anonymous mode with bounds: [_] alone is a type, a mode if its parameter
+     is (as a variable is). *)
+  | Underscore when Token.equal (peek_at t 1) Lbracket -> Mode (mode_expr t)
   | (Tyvar _ | Weak_tyvar _)
     when Token.equal (peek_at t 1) Lbracket
          && not (Token.equal (peek_at t 2) At || Token.equal (peek_at t 2) At_at)
@@ -1060,6 +1062,9 @@ and record_row ?(allow_modes = false) t =
 and type_atom t : Type_expr.t =
   let start = loc t in
   match peek t with
+  | Underscore ->
+    advance t;
+    since t start Type_expr.Wildcard
   | Tyvar _ | Weak_tyvar _ ->
     let var = tyvar t in
     located ~loc:var.loc (Var var.txt : Type_expr.desc)
@@ -1111,7 +1116,23 @@ and type_atom t : Type_expr.t =
           else if is t Underscore
           then (
             advance t;
-            Wildcard)
+            if is t Colon
+            then (
+              advance t;
+              match peek t with
+              | Uident name ->
+                (match Frame_ability.of_string name with
+                 | Some ability ->
+                   advance t;
+                   Wildcard ability
+                 | None ->
+                   fail
+                     (loc t)
+                     (sprintf
+                        "a sealed frame allows `Copy` or `Free`, not `%s`"
+                        name))
+              | _ -> expected t "`Copy` or `Free`")
+            else Wildcard Opaque)
           else Type (frame_type t)
         in
         close t Rbracket ~opener:Lbracket ~open_loc:bracket_loc;
@@ -2210,19 +2231,21 @@ and match_ t ~seq : Expr.t =
   expect_for t With ~opener:Match ~open_loc:start;
   let with_loc = prev_loc t in
   let exception_arm_ahead t =
-    let rec scan i ~depth ~after_bar =
+    let rec scan i ~depth ~pattern_start =
       match peek_at t i with
       | Eof -> false
       | Lparen | Lbracket | Lbracket_bar | Lbrace ->
-        scan (i + 1) ~depth:(depth + 1) ~after_bar:false
+        scan (i + 1) ~depth:(depth + 1) ~pattern_start:false
       | Rparen | Rbracket | Bar_rbracket | Rbrace ->
         if depth = 0
         then false
-        else scan (i + 1) ~depth:(depth - 1) ~after_bar:false
+        else scan (i + 1) ~depth:(depth - 1) ~pattern_start:false
       | Arrow when depth = 0 -> true
-      | Bar when depth = 0 -> scan (i + 1) ~depth:0 ~after_bar:true
+      | Bar when depth = 0 -> scan (i + 1) ~depth:0 ~pattern_start:true
       | Exception when depth = 0 ->
-        if after_bar then scan (i + 1) ~depth:0 ~after_bar:false else false
+        if pattern_start
+        then scan (i + 1) ~depth:0 ~pattern_start:true
+        else false
       | Uident _
       | Lident _
       | Root
@@ -2236,11 +2259,11 @@ and match_ t ~seq : Expr.t =
       | True
       | False
       | Comma
-        when depth = 0 -> scan (i + 1) ~depth:0 ~after_bar:false
-      | _ when depth > 0 -> scan (i + 1) ~depth ~after_bar:false
+        when depth = 0 -> scan (i + 1) ~depth:0 ~pattern_start:false
+      | _ when depth > 0 -> scan (i + 1) ~depth ~pattern_start:false
       | _ -> false
     in
-    scan 1 ~depth:0 ~after_bar:false
+    scan 1 ~depth:0 ~pattern_start:true
   in
   let starts_pattern_at t =
     (not (any_attribute_ahead t))

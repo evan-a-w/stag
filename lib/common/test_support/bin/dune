@@ -1,0 +1,3 @@
+(executable
+ (name corpus_shard)
+ (libraries core stag_common_test_support))

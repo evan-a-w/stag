@@ -11,19 +11,19 @@ let captures_cell ({ held; layout; _ } : t) =
 (* The copy is of the highest rank of [args]' variables, and is what is bound:
    matching it to [args] lowers none of theirs. *)
 let held_at (t : t) fresh ~args =
+  (* A recursive caller can request the instance before its component closes the
+     declaration over the implicit parameters. *)
+  let t = Frame_decl.abstract_self_types t ~id:(fun () -> Fresh.id fresh) in
   let rank =
     List.fold (Scheme.free_vars args) ~init:0 ~f:(fun acc -> function
       | Scheme.Reached.Ty var -> Int.max acc (Type.Var.rank_exn var)
       | Row var -> Int.max acc (Type.Var.rank_exn var)
       | Presence var -> Int.max acc (Type.Var.rank_exn var))
   in
-  (* A [Static] value is not in the frame: there is nothing of it to copy or
-     free, as of a [unit]. *)
-  let held =
-    List.map t.held ~f:(fun (held : Frame_decl.Held.t) ->
-      match held.storage with
-      | Value | Cell -> held.ty
-      | Static -> Type.unit)
+  let indices, held =
+    List.filter_mapi t.held ~f:(fun index (held : Frame_decl.Held.t) ->
+      Option.some_if (Frame_decl.Held.owns_value held) (index, held.ty))
+    |> List.unzip
   in
   match
     Scheme.instantiate fresh ~rank (TTuple (t.args @ held)) |> Type.canonical_ty
@@ -38,7 +38,7 @@ let held_at (t : t) fresh ~args =
             List.fold_result pairs ~init:() ~f:(fun () (ty1, ty2) ->
               Unify.unify_ty fresh ~ty1 ~ty2))
         with
-        | Ok () -> Some held
+        | Ok () -> Some (List.zip_exn indices held)
         | Error (_ : Unification_error.t) -> None))
   | _ -> None
 ;;

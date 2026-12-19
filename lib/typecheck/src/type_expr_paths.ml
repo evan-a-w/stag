@@ -25,7 +25,7 @@ let rec map_type_paths_scoped
   { ty with
     txt =
       (match ty.txt with
-       | (Var _ | Splice _) as desc -> desc
+       | (Var _ | Wildcard | Splice _) as desc -> desc
        | Con (path, args) ->
          Con
            ( map_path path
@@ -101,7 +101,8 @@ let rec map_type_paths_scoped
            ; ret = go ret
            ; frame =
                Option.map frame ~f:(function
-                 | Type_expr.Frame.Wildcard -> Type_expr.Frame.Wildcard
+                 | Type_expr.Frame.Wildcard ability ->
+                   Type_expr.Frame.Wildcard ability
                  | Type ty -> Type (go ty))
            }
        | Unboxed_arrow { arg; ret; frame } ->
@@ -110,7 +111,8 @@ let rec map_type_paths_scoped
            ; ret = go ret
            ; frame =
                Option.map frame ~f:(function
-                 | Type_expr.Frame.Wildcard -> Type_expr.Frame.Wildcard
+                 | Type_expr.Frame.Wildcard ability ->
+                   Type_expr.Frame.Wildcard ability
                  | Type ty -> Type (go ty))
            })
   }

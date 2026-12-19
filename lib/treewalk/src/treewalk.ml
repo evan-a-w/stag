@@ -137,6 +137,7 @@ type t =
   ; mutable fresh_type_id : unit -> Type.Id.t
   ; budget : Budget.t
   ; mutable output : string -> unit
+  ; mutable input : In_channel.t
   ; mutable argv : string list
   ; mutable phase : Phase.t
   ; mutable check_code :
@@ -202,6 +203,7 @@ let create ~stamps () =
   ; fresh_type_id
   ; budget = Budget.create Limits.unlimited
   ; output = Out_channel.output_string stdout
+  ; input = In_channel.stdin
   ; argv = []
   ; phase = Run_time
   ; check_code = None
@@ -216,6 +218,12 @@ let create ~stamps () =
 
 let set_output t output = t.output <- output
 let set_argv t argv = t.argv <- argv
+
+let with_input t input ~f =
+  let previous = t.input in
+  t.input <- input;
+  Exn.protect ~f ~finally:(fun () -> t.input <- previous)
+;;
 
 let with_output t output ~f =
   let previous = t.output in
@@ -1622,7 +1630,12 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
                    (Typed.Toplevel_ident.to_string ident)
                    (Runtime_error.Raised.to_string_for_message exn)))
          | Some
-             { kind = Message _ | Reached_error | Exited _ | Abstract_type _
+             { kind =
+                 ( Message _
+                 | Reached_error
+                 | Exited _
+                 | Abstract_type _
+                 | Exceeded _ )
              ; loc = _
              }
          | None -> error
@@ -1856,6 +1869,11 @@ and step t ~env ~level ~type_subst (expr : Typed.Expr.t) : Next.t =
           exclave_ apply t f arg_val ~arg_ty:arg.ty ~type_subst ~loc:expr.loc))
   | Annotated (expr, _) | Marked (_, expr) ->
     exclave_ Eval { env; level; type_subst; expr }
+  | Coroutine _ ->
+    (match Typed.Expr.bind_held_instances expr with
+     | Some expr -> exclave_ Eval { env; level; type_subst; expr }
+     | None ->
+       exclave_ Next.of_local_result (step_value t ~env ~level ~type_subst expr))
   | Settled_splice settled ->
     (* Transparent, not a step of its own. *)
     exclave_
@@ -1904,9 +1922,20 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   : Value.t Eval_result.t @ local
   = exclave_
   match expr.desc with
-  | Coroutine { id; arg; body; unboxed_closure; reached; _ } ->
+  | Coroutine { id; arg; body; unboxed_closure; reached; instances; held; _ }
+    ->
     let plan =
-      coroutine_plan t ~env ~id ~level expr ~arg ~body ~reached ~unboxed_closure
+      coroutine_plan
+        t
+        ~env
+        ~id
+        ~level
+        expr
+        ~arg
+        ~body
+        ~reached
+        ~instances:(Typed.Expr.Instance_slot.held_idents_exn instances held)
+        ~unboxed_closure
     in
     let captures =
       Typed.Ident.Hash_set.of_list (Suspension_plan.captures plan)
@@ -2571,6 +2600,7 @@ and coroutine_plan
   ~arg
   ~body
   ~reached
+  ~instances
   ~unboxed_closure
   =
   let plans = Hashtbl.find t.coroutine_plans id |> Option.value ~default:[] in
@@ -2583,6 +2613,7 @@ and coroutine_plan
         ~arg
         ~body
         ~reached
+        ~instances
         ~unboxed_closure
         ~stamps:t.stamps
         ~level
@@ -2591,6 +2622,9 @@ and coroutine_plan
     List.iter
       (Suspension_plan.exprs plan)
       ~f:(Scope.index_generic_lets (Env.scope env));
+    List.iter
+      (Suspension_plan.bindings plan)
+      ~f:(Scope.index_generic_binding (Env.scope env));
     Hashtbl.set t.coroutine_plans ~key:id ~data:((expr, plan) :: plans);
     plan
 
@@ -2713,8 +2747,38 @@ and coroutine_frame_op
             ~loc
             (Construct (prelude_exception "Coroutine_running", []))))
   | Coroutine co ->
-    let%bind captured =
-      zip "captures" (Suspension_plan.captures co.plan) captures
+    (* What the frame's own literal stores, which another literal laid out
+       alike, whose instances these are, stores alike. *)
+    let%bind decl =
+      let id = Suspension_plan.coroutine_id co.plan in
+      match Frames.find_literal (Runtime_types.frames t.runtime_types) id with
+      | Some decl -> Ok decl
+      | None ->
+        Or_error.error_s
+          [%message "A frame's literal is unknown" (id : Coroutine_id.t)]
+    in
+    let held = Array.of_list decl.held in
+    let is_stored index = Frame_decl.Held.is_stored held.(index) in
+    let stored pairs =
+      List.filter_map pairs ~f:(fun (index, ident) ->
+        Option.some_if (is_stored index) ident)
+    in
+    let%bind plan_captures =
+      match
+        List.zip decl.layout.captures (Suspension_plan.captures co.plan)
+      with
+      | Ok pairs -> Ok pairs
+      | Unequal_lengths ->
+        Or_error.error_s [%message "A frame's captures do not fit its literal"]
+    in
+    let%bind captured = zip "captures" (stored plan_captures) captures in
+    let%bind static =
+      List.filter_map plan_captures ~f:(fun (index, ident) ->
+        Option.some_if (not (is_stored index)) ident)
+      |> List.map ~f:(fun ident ->
+        let%map value = Env.lookup co.env ~fallback:t.env ~ident in
+        ident, value)
+      |> Or_error.all
     in
     let%bind captured =
       List.map captured ~f:(fun (ident, instance) ->
@@ -2728,19 +2792,43 @@ and coroutine_frame_op
       | (Start | Done | Running) as state -> Ok state
       | Suspended { resume; live = slots } ->
         let suspension = Suspension_plan.suspension co.plan ~resume in
-        let%bind slots =
-          zip "live" slots (List.nth_exn live suspension.index)
+        let%bind indexed =
+          match
+            List.zip (List.nth_exn decl.layout.live suspension.index) slots
+          with
+          | Ok pairs -> Ok pairs
+          | Unequal_lengths ->
+            Or_error.error_s
+              [%message "A frame's live locals do not fit its literal"]
+        in
+        let%bind instances =
+          let stored_count =
+            List.count indexed ~f:(fun (index, _) -> is_stored index)
+          in
+          let instances = List.nth_exn live suspension.index in
+          if List.length instances = stored_count
+          then Ok (Queue.of_list instances)
+          else
+            Or_error.error_s
+              [%message "A frame's instances do not fit its plan" "live"]
         in
         let%map live =
-          List.map slots ~f:(fun ((ident, (slot : _ Env.Slot.t)), instance) ->
-            match slot.value with
-            | Null ->
-              Or_error.error_s
-                [%message
-                  "A frame's live local is unset" (ident : Typed.Ident.t)]
-            | This value ->
-              let%map value = through instance value in
-              ident, { Env.Slot.value = This value })
+          List.map indexed ~f:(fun (index, (ident, (slot : _ Env.Slot.t))) ->
+            if not (is_stored index)
+            then Ok (ident, slot)
+            else (
+              let instance = Queue.dequeue_exn instances in
+              match slot.value with
+              | _
+                when Frame_decl.Held.Storage.equal held.(index).storage Pending
+                -> Ok (ident, slot)
+              | Null ->
+                Or_error.error_s
+                  [%message
+                    "A frame's live local is unset" (ident : Typed.Ident.t)]
+              | This value ->
+                let%map value = through instance value in
+                ident, { Env.Slot.value = This value }))
           |> Or_error.all
         in
         Value.Suspended { resume; live }
@@ -2749,7 +2837,8 @@ and coroutine_frame_op
      | Free -> Ok Value.Unit
      | Copy ->
        let env = Env.create ~scope:(Env.scope co.env) in
-       List.iter captured ~f:(fun (ident, value) -> Env.set env ~ident ~value);
+       List.iter (static @ captured) ~f:(fun (ident, value) ->
+         Env.set env ~ident ~value);
        Ok (Value.Coroutine { co with env; state }))
   | _ ->
     Or_error.error_s [%message "Copied or freed a non-frame" (frame : Value.t)]
@@ -2807,12 +2896,25 @@ and run_blocks t (co : Value.coroutine) ~loc ~env ~block ~args =
         ~init:()
         ~f:(fun () (stmt : Suspension_plan.Stmt.t) ->
           match stmt with
-          | Let { ident; value } | Let_mut { ident; value } ->
+          | Declare ident ->
+            Env.declare env ~ident;
+            Ok ()
+          | Initialise { ident; value } ->
+            let%map value = eval_in env value in
+            Env.set env ~ident ~value
+          | Let { ident; value } ->
+            Env.declare env ~ident;
+            let%map value = eval_in env value in
+            Env.set env ~ident ~value
+          | Let_mut { ident; value } ->
             let%map value = eval_in env value in
             bind env ident value
           | Drop value ->
             let%map (_ : Value.t) = eval_in env value in
-            ())
+            ()
+          | Let_binding { ident; args; body; _ } ->
+            Eval_result.to_or_error
+              (bind_let t ~env ~level ~type_subst ~ident ~args ~body) [@nontail])
     in
     match block.terminator with
     | Return value ->
@@ -2985,7 +3087,10 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
           (sprintf "%s can't be called at compile time" (Prim.name prim))
       | This args ->
         (match
-           Prim.apply prim ~io:{ output = t.output; argv = t.argv } args
+           Prim.apply
+             prim
+             ~io:{ output = t.output; input = t.input; argv = t.argv }
+             args
          with
          | Ok result -> Eval_result.return (Syntax_value.of_prim result)
          | Error exn -> raise_exn ~loc (prim_exception exn)))
@@ -3125,6 +3230,9 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
       | Array_length, [ Array buf ] ->
         Eval_result.return
           (Value.Int (Int64.of_int (Value.Array_buf.length buf)))
+      | Array_capacity, [ Array buf ] ->
+        Eval_result.return
+          (Value.Int (Int64.of_int (Value.Array_buf.capacity buf)))
       | Array_get, [ Array buf; Int i ] ->
         (match Value.Array_buf.get buf i with
          | Some value -> Eval_result.return value
@@ -3692,3 +3800,5 @@ let table_sizes t =
   Scope.table_sizes t.root
   @ [ "followed_lets", Hash_set.length t.followed_lets ]
 ;;
+
+let fresh_type_id t = t.fresh_type_id ()

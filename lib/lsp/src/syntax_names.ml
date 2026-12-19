@@ -47,6 +47,7 @@ let rec is_function_type (ty : Syntax.Type_expr.t) =
   | Bounded (inner, _)
   | Recursive (inner, _) -> is_function_type inner
   | Var _
+  | Wildcard
   | Con _
   | Tuple _
   | Code _
@@ -317,7 +318,7 @@ let collect ?(walk_expansion = Fn.const true) f =
     let add = add ~quoted in
     let recurse = walk_type_expr ~quoted in
     match ty.txt with
-    | Var _ -> ()
+    | Var _ | Wildcard -> ()
     | Con (path, args) ->
       decl_path ~add ~kind:Kind.Type ~loc:path.loc path.txt;
       List.iter args ~f:(function
@@ -374,13 +375,13 @@ let collect ?(walk_expansion = Fn.const true) f =
       recurse yield;
       recurse ret;
       Option.iter frame ~f:(function
-        | Wildcard -> ()
+        | Wildcard _ -> ()
         | Type ty -> recurse ty)
     | Unboxed_arrow { arg; ret; frame } ->
       recurse arg;
       recurse ret;
       Option.iter frame ~f:(function
-        | Wildcard -> ()
+        | Wildcard _ -> ()
         | Type ty -> recurse ty)
   and walk_row ~quoted ~kind (row : Syntax.Type_expr.row) =
     let add = add ~quoted in

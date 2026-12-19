@@ -12,6 +12,7 @@
    (env_var STAG_GC_DEBUG)))
  (libraries
   core
+  stag_common_test_support
   core_unix
   core_unix.sys_unix
   core_unix.filename_unix
@@ -30,6 +31,7 @@
   stag_llvm
   stag_runtime_archive
   stag_jit
+  stag_js
   stag_code_wire
   stag_mode))
 
@@ -38,14 +40,20 @@
  (deps %{bin:stag} (env_var STAG_GC_DEBUG)))
 
 (cram
- (applies_to runtime_codegen runtime_codegen_free runtime_codegen_free_counts)
+ (applies_to
+  runtime_codegen
+  runtime_codegen_1
+  runtime_codegen_2
+  runtime_codegen_free
+  runtime_codegen_free_1
+  runtime_codegen_free_counts)
  (deps
   %{bin:stag}
   ../../jit/runner/stag_jit_runner.so
   (env_var STAG_GC_DEBUG)))
 
 (cram
- (applies_to runtime_codegen_free runtime_codegen_free_counts)
+ (applies_to runtime_codegen_free_1 runtime_codegen_free_counts)
  (deps poly_run_local.stag))
 
 ; Its counts depend on when collections happen.

@@ -9,6 +9,19 @@ module Unusable_in_quote = struct
   [@@deriving compare, equal, hash, sexp_of]
 end
 
+module Instance_type_name = struct
+  type t =
+    { param : string
+    ; segments : string list
+    ; name : string
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  let to_string { param; segments; name } =
+    String.concat ~sep:"." ((param :: segments) @ [ name ])
+  ;;
+end
+
 module Not_embeddable_why = struct
   type t =
     | Defining
@@ -117,6 +130,11 @@ module Kind = struct
     | Non_regular_recursive_alias of Canonical_name.t
     | Duplicate_module of Canonical_name.t
     | Unbound_module_type of Syntax.Decl_path.t
+    | Module_type_declared_later of
+        { path : Syntax.Decl_path.t
+        ; later : Loc.t
+        ; outer : Canonical_name.t
+        }
     | Invalid_constraint of string
     | Duplicate_signature_item of Item_namespace.Name.t
     | Signature_missing of
@@ -179,6 +197,7 @@ module Kind = struct
         ; name : string
         ; ty : string
         }
+    | Package_sealed_frame of { name : string }
     | Package_type_unknown
     | Not_a_package of { got : string }
     | Unpack_type_unknown
@@ -357,6 +376,10 @@ module Kind = struct
         ; shadows : bool
         }
     | Compile_time_use_of_toplevel_being_checked of Canonical_name.t
+    | Compile_time_use_of_instance_being_checked of
+        { kind : [ `Free | `Copy ]
+        ; ty : Type.ty
+        }
     | Expect_outside_expect_test
     | Splice_evaluation_failed of
         { code : Typed.Expr.t
@@ -381,9 +404,22 @@ module Kind = struct
     | Contradictory_bound
     | Misplaced_modality
     | Frame_wildcard_in_declaration
+    | Type_wildcard_outside_annotation
+    | Frame_ability_outside_signature
+    | Frame_ability_unsealed
     | Sealed_frame_not_determined of
         { name : string
         ; index : int
+        }
+    | Sealed_frame_holds_instance_type of
+        { name : string
+        ; types : Instance_type_name.t list
+        }
+    | Sealed_frame_ability_not_held of
+        { name : string
+        ; index : int
+        ; ability : Frame_ability.t
+        ; reason : string
         }
     | Abstract_type_not_inferred of
         { type_name : string
@@ -466,6 +502,11 @@ module Kind = struct
         ; module_ : string
         ; shadowed_by : Loc.t
         }
+    | In_implicit_argument of
+        { error : t
+        ; param : string
+        ; declared_at : Loc.t
+        }
     | In_generated_declaration of
         { declaration : string
         ; generated : Syntax.Toplevel.t option [@sexp.opaque]
@@ -493,6 +534,11 @@ module Kind = struct
     | Coroutine_copy_mismatch of
         { literal_loc : Loc.t
         ; recorded : Loc.t option
+        }
+    | Coroutine_late_capture of { captures : string list }
+    | Specialised_coroutine_layout of
+        { literal_loc : Loc.t
+        ; held_apart : string list
         }
     | Yielding_function_misuse of
         { name : string
@@ -607,6 +653,7 @@ let hidden_by_signature t =
     | Generated_after_include { error; _ }
     | Maybe_generated_by_running_include { error; _ }
     | Shadowed_prelude_module { error; _ }
+    | In_implicit_argument { error; _ }
     | In_generated_declaration { error; _ } -> of_kind error
     | _ -> None
   in
@@ -623,6 +670,7 @@ let is_interface_stub_use t =
     | Maybe_generated_by_running_include { error; _ }
     | Hidden_by_signature { error; _ }
     | Shadowed_prelude_module { error; _ }
+    | In_implicit_argument { error; _ }
     | In_generated_declaration { error; _ } -> of_kind error
     | _ -> false
   in
@@ -641,6 +689,7 @@ let splice_evaluation_error t =
     | Maybe_generated_by_running_include { error; _ }
     | Hidden_by_signature { error; _ }
     | Shadowed_prelude_module { error; _ }
+    | In_implicit_argument { error; _ }
     | In_generated_declaration { error; _ } -> of_kind error
     | Unification_error _
     | Not_in_scope _
@@ -669,6 +718,7 @@ let splice_evaluation_error t =
     | Non_regular_recursive_alias _
     | Duplicate_module _
     | Unbound_module_type _
+    | Module_type_declared_later _
     | Invalid_constraint _
     | Duplicate_signature_item _
     | Signature_missing _
@@ -719,6 +769,7 @@ let splice_evaluation_error t =
     | Toplevel_initialization_cycle _
     | Used_before_defined _
     | Compile_time_use_of_toplevel_being_checked _
+    | Compile_time_use_of_instance_being_checked _
     | Expect_outside_expect_test
     | Malformed_syntax_splice _
     | Syntax_splice_with_substitutions
@@ -733,7 +784,12 @@ let splice_evaluation_error t =
     | Contradictory_bound
     | Misplaced_modality
     | Frame_wildcard_in_declaration
+    | Type_wildcard_outside_annotation
+    | Frame_ability_outside_signature
+    | Frame_ability_unsealed
     | Sealed_frame_not_determined _
+    | Sealed_frame_holds_instance_type _
+    | Sealed_frame_ability_not_held _
     | Abstract_type_not_inferred _
     | Locality_in_mode_argument
     | Relative_locality_modality
@@ -780,6 +836,7 @@ let splice_evaluation_error t =
     | Package_implicit_value _
     | Package_implicit_module _
     | Package_unsized_value _
+    | Package_sealed_frame _
     | Package_type_unknown
     | Not_a_package _
     | Unpack_type_unknown
@@ -812,6 +869,8 @@ let splice_evaluation_error t =
     | Coroutine_parameter_not_exhaustive _
     | Recursive_frame _
     | Coroutine_copy_mismatch _
+    | Coroutine_late_capture _
+    | Specialised_coroutine_layout _
     | Not_callable _
     | Callable_not_mutable _
     | Yielding_function_misuse _
@@ -950,7 +1009,7 @@ let unification_message (error : Unification_error.t) ~show_type =
           let frame : Frame_id.t -> string = function
             | Literal { loc; id = _ } ->
               sprintf "the coroutine at %s" (Loc.to_string loc)
-            | Sealed { value; index = _ } ->
+            | Sealed { value; _ } ->
               sprintf "a coroutine %s returns" (Canonical_name.to_string value)
           in
           sprintf
@@ -1185,6 +1244,13 @@ let rec kind_message (kind : Kind.t) ~show =
       (Canonical_name.to_string name)
   | Unbound_module_type path ->
     sprintf "Unbound module type %s" (decl_path path)
+  | Module_type_declared_later { path; later; outer } ->
+    sprintf
+      "The module type %s here is the one declared after it (at %s), not %s: \
+       rename one of them"
+      (decl_path path)
+      (Loc.to_string later)
+      (Canonical_name.to_string outer)
   | Invalid_constraint message -> message
   | Duplicate_signature_item (namespace, name) ->
     sprintf
@@ -1559,6 +1625,24 @@ let rec kind_message (kind : Kind.t) ~show =
       "The toplevel %s is used at compile time before it is fully checked (it \
        is in the same recursive group as this splice)"
       (Canonical_name.to_string name)
+  | Compile_time_use_of_instance_being_checked { kind; ty } ->
+    let printer =
+      Type.Printer.create
+        ~type_name:show_type
+        ~unsized:true
+        ~name_mode_args:true
+        ()
+    in
+    let ty = Type.Printer.ty printer ty in
+    sprintf
+      "The %s instance of %s is used at compile time before it is fully \
+       checked (what it frees or copies is in the same recursive group as this \
+       splice)%s"
+      (match kind with
+       | `Free -> "Free"
+       | `Copy -> "Copy")
+      ty
+      (Type.Printer.where printer)
   | Expect_outside_expect_test ->
     "[%expect] is only allowed in the body of a let%expect_test where it runs \
      with the test: not in a quote's code nor in a toplevel splice"
@@ -1719,6 +1803,18 @@ let rec kind_message (kind : Kind.t) ~show =
        parameters (which must be distinct type variables there)"
       type_name
       value
+  | Sealed_frame_holds_instance_type { name; types } ->
+    sprintf
+      "The signature seals the frame of %s, but its implementation's frame \
+       holds values of %s, the abstract type%s of its implicit parameters: it \
+       is laid out as each implicit argument has %s, so it is no one frame. \
+       Leave the frame unsealed, or name the type%s in the implicit \
+       parameter's signature (with type t = 'a)"
+      name
+      (String.concat ~sep:", " (List.map types ~f:Instance_type_name.to_string))
+      (if List.length types = 1 then "" else "s")
+      (if List.length types = 1 then "it" else "them")
+      (if List.length types = 1 then "" else "s")
   | Sealed_frame_not_determined { name; index } ->
     sprintf
       "The implementation of %s does not give the frame of its coroutine type \
@@ -1727,9 +1823,29 @@ let rec kind_message (kind : Kind.t) ~show =
       name
       (index + 1)
       name
+  | Sealed_frame_ability_not_held { name; index; ability; reason } ->
+    let ability =
+      Option.value (Frame_ability.to_string ability) ~default:"Opaque"
+    in
+    sprintf
+      "The signature says the frame of %s's coroutine type number %d allows \
+       [%s], but its implementation's frame does not: %s"
+      name
+      (index + 1)
+      ability
+      reason
+  | Type_wildcard_outside_annotation ->
+    "The type _ is only allowed in an annotation, as a type to infer: a \
+     declaration or a signature's [val] names its types"
   | Frame_wildcard_in_declaration ->
     "A coroutine type in a declaration names its frame: write it as a \
      parameter, as in [(a =[y]=> r)['k]]"
+  | Frame_ability_outside_signature ->
+    "A frame's ability, as in [(a =[y]=> r)[_ : Copy]], is only allowed in a \
+     signature, where it says what users may do with the frame it seals"
+  | Frame_ability_unsealed ->
+    "A frame's ability, as in [(a =[y]=> r)[_ : Copy]], is only allowed on a \
+     frame the signature seals: one its value gives, not one it takes"
   | Locality_in_mode_argument ->
     "A mode argument is on stage and provenance only ([const], [portable], \
      [nonportable], [static], [gc], [external]) or a mode variable, as in \
@@ -1830,6 +1946,11 @@ let rec kind_message (kind : Kind.t) ~show =
       (kind_message error ~show)
       module_
       module_
+  | In_implicit_argument { error; param; declared_at = _ } ->
+    sprintf
+      "%s (of the argument to the implicit parameter %s)"
+      (kind_message error ~show)
+      param
   | In_generated_declaration { declaration; generated = _; error } ->
     sprintf
       "In the declaration `%s` generated by this splice: %s"
@@ -1866,6 +1987,12 @@ let rec kind_message (kind : Kind.t) ~show =
       kind
       name
       ty
+  | Package_sealed_frame { name } ->
+    sprintf
+      "The value `%s` of a first-class module package seals a coroutine's \
+       frame with an ability (`[_ : Copy]` or `[_ : Free]`): a package cannot, \
+       as the instances are of each module packed"
+      name
   | Package_type_unknown ->
     "Cannot determine the module type of this first-class module; annotate it \
      as `(module M : S)`"
@@ -2039,6 +2166,33 @@ let rec kind_message (kind : Kind.t) ~show =
        spliced into it refers to locals of the code it is in: its frame would \
        differ from the coroutine's"
       (Loc.to_string literal_loc)
+  | Specialised_coroutine_layout { literal_loc; held_apart } ->
+    let why =
+      match held_apart with
+      | [] -> ""
+      | names ->
+        sprintf
+          ": it refers to %s, of a local instance and with type variables of \
+           its own, so holds what %s refers to"
+          (String.concat ~sep:", " names)
+          (match names with
+           | [ _ ] -> "that"
+           | _ -> "each")
+    in
+    sprintf
+      "The coroutine at %s, which this call gives out, holds the values of \
+       this call's implicit arguments otherwise than the function's own \
+       coroutine does%s; so its frame can't be of that coroutine's type. Pass \
+       a module-level instance, or one whose values have no type variables of \
+       their own"
+      (Loc.to_string literal_loc)
+      why
+  | Coroutine_late_capture { captures } ->
+    sprintf
+      "This coroutine's frame is laid out before an implicit argument in its \
+       body is resolved, to what it would then capture (%s): annotate the \
+       argument's type so that it is known where the coroutine is"
+      (String.concat ~sep:", " captures)
   | Coroutine_copy_mismatch { literal_loc; recorded = Some recorded } ->
     sprintf
       "This copy of the coroutine at %s has the identity of the coroutine at \

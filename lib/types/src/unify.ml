@@ -661,13 +661,30 @@ and unify_structure state ~ty1 ~ty2 =
     else
       Error (Type_mismatch (ty1, ty2, Args_length_mismatch (length1, length2)))
   in
+  (* Distinct structures may be equal as the current viewpoint sees them: a type
+     the seal of a module it is in hides is what that module defines it as. *)
+  let or_seen_through error =
+    let seen (ty : Type.ty) =
+      match ty with
+      | TCon (name, args) -> (Fresh.cons state.fresh).seen_through name args
+      | _ -> None
+    in
+    match seen ty1 with
+    | Some ty1 -> unify_ty' state ~ty1 ~ty2
+    | None ->
+      (match seen ty2 with
+       | Some ty2 -> unify_ty' state ~ty1 ~ty2
+       | None -> Error error)
+  in
   match ty1, ty2 with
   | _ when phys_equal ty1 ty2 -> Ok ()
   | _, _ when Type.is_error ty1 -> poison ty2
   | _, _ when Type.is_error ty2 -> poison ty1
   | TCon (name1, args1), TCon (name2, args2) ->
     if not (Canonical_name.equal name1 name2)
-    then Error (Type_mismatch (ty1, ty2, Base_types_not_equal (name1, name2)))
+    then
+      or_seen_through
+        (Type_mismatch (ty1, ty2, Base_types_not_equal (name1, name2)))
     else (
       let%bind.Result () = same_length args1 args2 in
       iter2_result args1 args2 ~f:(fun arg1 arg2 ->
@@ -776,7 +793,7 @@ and unify_structure state ~ty1 ~ty2 =
     link var target ~bound_to:ty ~failed:Type.error
   | TVar { state = Generic; _ }, _ | _, TVar { state = Generic; _ } ->
     Error (Type_mismatch (ty1, ty2, Structural_mismatch))
-  | _ -> Error (Type_mismatch (ty1, ty2, Structural_mismatch))
+  | _ -> or_seen_through (Type_mismatch (ty1, ty2, Structural_mismatch))
 
 and unify_implicit
   state

@@ -190,6 +190,18 @@ let instantiate_with
             { coroutine with
               arg = pattern ~depth coroutine.arg
             ; reached = List.map coroutine.reached ~f:rename_local_ident
+            ; instances =
+                List.map
+                  (Typed.Expr.Instance_slot.may_hold
+                     coroutine.instances
+                     coroutine.held)
+                  ~f:(fun slot ->
+                    let ident =
+                      match slot.value with
+                      | Some _ -> fresh slot.ident
+                      | None -> rename_local_ident slot.ident
+                    in
+                    { slot with ident })
             }
         | Match { scrutinee; cases; exception_cases } ->
           let rename = List.map ~f:(fun (p, body) -> pattern ~depth p, body) in

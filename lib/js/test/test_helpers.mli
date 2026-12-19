@@ -39,3 +39,7 @@ val run_treewalk : ?argv:string list -> string -> string Or_error.t
     under [node], verifies identical stdout (and exit code 0 / empty stderr on
     Node), and prints the output for [%expect]. *)
 val check_same : ?argv:string list -> string -> unit
+
+(** As [check_same], for a program whose output may differ by backend (sizes
+    from [Stag.Layout.size_of]): prints each's. *)
+val check_each : ?argv:string list -> string -> unit

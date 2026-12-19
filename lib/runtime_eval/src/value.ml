@@ -727,6 +727,37 @@ let to_string_hum ?max_length t =
 
 let to_string_for_message t = to_string_hum ~max_length:1000 t
 
+let describe_exception t : Stag_eval.Runtime_error.Uncaught.t =
+  let diagnostic = to_string_for_message t in
+  Runtime_state.with_snapshot t.state t.snapshot ~f:(fun ~addr ->
+    let block = Memory.load_addr addr in
+    let desc =
+      Runtime_objects.Exn_table.find
+        (Runtime_state.exn_table t.state)
+        (Runtime_objects.exn_id block)
+    in
+    let payload : Stag_eval.Runtime_error.Uncaught.Payload.t =
+      match desc.arg_tys with
+      | [||] -> Empty
+      | [| ty |] ->
+        let place = Layout.place desc.payload_layout [ Field 0 ] in
+        let src = Addr.add (Runtime_objects.exn_payload block) place.offset in
+        (match expand_ty t.runtime_types ty with
+         | TCon (name, []) ->
+           (match Builtin_type.find_kind name with
+            | Some String ->
+              Text (Runtime_state.read_string (Memory.load_addr src))
+            | Some Int -> Integer (Int64_u.to_int64 (Memory.load_64 src))
+            | _ -> Unreported)
+         | _ -> Unreported)
+      | _ -> Unreported
+    in
+    { Stag_eval.Runtime_error.Uncaught.name = Some desc.name
+    ; payload
+    ; diagnostic
+    })
+;;
+
 let to_string_for_message_mem ~state ~runtime_types ~ty ~layout ~src =
   to_string_hum_mem
     ~max_length:(Some 1000)

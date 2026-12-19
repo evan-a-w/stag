@@ -9,6 +9,7 @@
    (glob_files ../../../bench/programs/*.stag)))
  (libraries
   core
+  stag_common_test_support
   stag_common
   stag_types
   stag_syntax

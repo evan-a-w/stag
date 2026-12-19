@@ -52,17 +52,20 @@ let rec find_row_field (row : Type.row) label =
     if String.equal l label then Some fty else find_row_field rest label
 ;;
 
-let layout_bytes_of_type_arg (runtime_types : Runtime_types.t) (ty : Type.ty)
-  : int64 option
-  =
+let js_bytes (runtime_types : Runtime_types.t) (ty : Type.ty) =
+  Runtime_types.repr runtime_types (expand_head runtime_types ty)
+  |> Result.map ~f:(fun repr -> Int64.of_int (Js_size.bytes repr))
+;;
+
+let type_value_target (runtime_types : Runtime_types.t) (ty : Type.ty) =
   match expand_head runtime_types ty with
   | TCon (name, [ ATy target_ty ])
-    when Canonical_name.equal name Prelude_name.Stag.Type.t ->
-    let target_ty = expand_head runtime_types target_ty in
-    (match Runtime_types.layout runtime_types target_ty with
-     | Ok layout -> Some (Int64.of_int (Layout.bytes layout))
-     | Error _ -> None)
+    when Canonical_name.equal name Prelude_name.Stag.Type.t -> Some target_ty
   | _ -> None
+;;
+
+let bytes_of_type_arg (runtime_types : Runtime_types.t) (ty : Type.ty) =
+  type_value_target runtime_types ty |> Option.map ~f:(js_bytes runtime_types)
 ;;
 
 let rec type_expr_to_ty (te : Syntax.Type_expr.t) : Type.ty option =
@@ -102,9 +105,9 @@ let rec type_expr_to_ty (te : Syntax.Type_expr.t) : Type.ty option =
   | Package _ -> Some (Type.arrow Type.unit Type.unit)
   | Coroutine { frame = Some (Type f); _ }
   | Unboxed_arrow { frame = Some (Type f); _ } -> type_expr_to_ty f
-  | Coroutine { frame = None | Some Wildcard; _ }
-  | Unboxed_arrow { frame = None | Some Wildcard; _ }
-  | Var _ | Splice _ | Recursive _ -> None
+  | Coroutine { frame = None | Some (Wildcard _); _ }
+  | Unboxed_arrow { frame = None | Some (Wildcard _); _ }
+  | Var _ | Wildcard | Splice _ | Recursive _ -> None
 
 and row_expr_to_row (r : Syntax.Type_expr.row) : Type.row option =
   match r.txt with
@@ -117,16 +120,9 @@ and row_expr_to_row (r : Syntax.Type_expr.row) : Type.row option =
   | Var _ -> None
 ;;
 
-let layout_bytes_of_type_expr
+let bytes_of_type_expr
   (runtime_types : Runtime_types.t)
   (te : Syntax.Type_expr.t)
-  : int64 option
   =
-  match type_expr_to_ty te with
-  | None -> None
-  | Some ty ->
-    let ty = expand_head runtime_types ty in
-    (match Runtime_types.layout runtime_types ty with
-     | Ok layout -> Some (Int64.of_int (Layout.bytes layout))
-     | Error _ -> None)
+  Option.map (type_expr_to_ty te) ~f:(js_bytes runtime_types)
 ;;

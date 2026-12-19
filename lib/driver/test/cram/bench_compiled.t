@@ -74,11 +74,11 @@ A toplevel that fails fails every bench.
   File "toplevel.stag", line 4, characters 10-17:
   4 | let%bench "never" = Int.add 1 2
                 ^^^^^^^
-  Error: Benchmark never failed: The program's toplevel failed: Uncaught exception Toplevel.Early
+  Error: Benchmark never failed: The program's toplevel failed: Uncaught exception Toplevel.Early (exited with code 2)
   File "toplevel.stag", line 5, characters 10-15:
   5 | let%bench "nor" = Int.add 1 2
                 ^^^^^
-  Error: Benchmark nor failed: The program's toplevel failed: Uncaught exception Toplevel.Early
+  Error: Benchmark nor failed: The program's toplevel failed: Uncaught exception Toplevel.Early (exited with code 2)
   [1]
 
 Allocation is measured with the stag runtime's counters.

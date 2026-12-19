@@ -57,6 +57,8 @@ let twice f x = f (f x)            (* val twice : ('a -> 'a) -> 'a -> 'a *)
 let square = fun x -> Int.mul x x  (* val square : int -> int *)
 let sixteen = twice square 2       (* val sixteen : int = 16 *)
 let shout (s : string) : string = String.append s "!"
+(* In an annotation, `_` is a type left to inference. *)
+let size (a : array[_]) = Array.length a  (* val size : array['a] -> int *)
 
 (* Every `let` is recursive: there is no `rec`. There is no `if` either:
    match on a bool. As a `let` is recursive, a value can't use the one it
@@ -323,7 +325,7 @@ let bad _ =
 
 `array[t]` is a growable mutable array: `[|a; b; c|]` is a literal, `a.[i]`
 reads, `a.[i] <- v` writes, `Array.push` appends, `Array.length` gives the
-length, and `[|a; b|]` / `[|a; ..|]` match in patterns.
+length (`Array.capacity` how many it holds before a push grows it), and `[|a; b|]` / `[|a; ..|]` match in patterns.
 
 ```stag
 let xs = [|10; 20; 30|]             (* val xs : array[int] *)
@@ -732,6 +734,12 @@ that never returns (`(a =[b]=> never)['k]`, also written `a => b`), each call
 of which resumes it, yielding its body's value. Both are values like any other:
 `copy` forks a frame mid-run, and `free` frees what it holds.
 
+A frame owns what it captures, in every state (finished included): freeing it
+frees them, and copying it copies them. So a coroutine's body must not `free`,
+return, yield or store a capture whose `free` does something: that would free
+it twice. It hands out `copy t` instead. The checker doesn't enforce this yet
+(see docs/uniqueness.md).
+
 ```stag
 let pair = fun (_ : unit) => yield 1; yield 2; 3
 
@@ -755,6 +763,34 @@ let counter =
   let _ = add 3 in
   add 4
 (* val counter : int = 7 *)
+```
+
+A signature's `val` giving out a coroutine whose frame it writes `_` seals the
+frame: users resume it, but can't copy or free it, as they don't see what it
+holds. `[_ : Copy]` (or `[_ : Free]`) says they can, and the implementation's
+frame must then allow it, whatever the `val`'s type variables are, so long as
+they do too. A copy is made as the module would make it, with its own instances
+for what the frame holds:
+
+```stag
+module Gen : sig
+  val count : int -> (unit =[int]=> unit)[_ : Copy]
+end = struct
+  let count (n : int) = fun (_ : unit) =>
+    let loop (i : int) = match Int.lt i n with
+      | true -> yield i
+      | false -> ()
+    in
+    loop 0
+end
+
+let forked =
+  let mut c = Gen.count 2 in
+  let mut d = copy c in
+  match c (), d () with
+  | Yield a, Yield b -> Int.add a b
+  | _ -> 0
+(* val forked : int = 0 *)
 ```
 
 Resuming a coroutine that has returned raises `Coroutine_done`, and resuming

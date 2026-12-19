@@ -7,14 +7,6 @@ module Param = struct
     }
 end
 
-module Pending_implicit = struct
-  type t =
-    { min_unbound_rank : unit -> Type.Rank.t option
-    ; targets : unit -> Type.ty list
-    ; settle : escaping_ids:Int.Hash_set.t option -> unit
-    }
-end
-
 module Local_implicit_fun = struct
   type t =
     { stamp : int
@@ -38,6 +30,14 @@ module Local_implicit_fun = struct
     ; def_module : Module_scope.t
     ; def_functor_body_binding : string
     ; def_functor_body_sites : (Syntax.Expr.t -> int list option) option
+    ; def_instance_params : Instance_param.t list
+    }
+end
+
+module Implicit_choices = struct
+  type t =
+    { template : Canonical_name.t
+    ; replay : bool
     }
 end
 
@@ -79,7 +79,11 @@ module Local_spec_key = struct
   module T = struct
     type t =
       { id : int
-      ; args : Implicit_resolve.Resolved.Key.t list
+      ; args :
+          [ `Exact of Implicit_resolve.Resolved.Key.t
+          | `Evidence of Local_module.Evidence_site.t
+          ]
+            list
       ; row_keys : Type_key.row list
       ; row_args :
           (int * string * Canonical_name.t * Implicit_resolve.Resolved.Key.t)
@@ -92,6 +96,55 @@ module Local_spec_key = struct
   include Hashable.Make_plain (T)
 end
 
+module Inline_call = struct
+  module Slot = struct
+    type t =
+      { index : int
+      ; demand : int option
+      }
+  end
+
+  module Component = struct
+    type t =
+      { work : (unit -> unit) Queue.t
+      ; finish : (unit -> unit) Queue.t
+      ; mutable pending : int
+      }
+
+    let create () =
+      { work = Queue.create (); finish = Queue.create (); pending = 1 }
+    ;;
+
+    let propagate t f = Queue.enqueue t.work f
+    let on_finish t f = Queue.enqueue t.finish f
+
+    let release t =
+      t.pending <- t.pending - 1;
+      if t.pending = 0
+      then (
+        (* Propagate each demand once per member before freezing any argument
+           list, including those of callers already checked. *)
+        while not (Queue.is_empty t.work) do
+          (Queue.dequeue_exn t.work) ()
+        done;
+        Queue.iter t.finish ~f:(fun finish -> finish ()))
+    ;;
+
+    let defer t f =
+      t.pending <- t.pending + 1;
+      fun x ->
+        f x;
+        release t
+    ;;
+  end
+
+  type t =
+    { modules : Local_module.t list
+    ; forward : (Slot.t -> unit) -> unit
+    ; call : (Slot.t list -> Env.Entry.t -> Typed.Expr.t) -> Typed.Expr.t
+    }
+end
+
 type t =
   { program : Program_env.t
   ; level : Env.Level.t
@@ -102,8 +155,10 @@ type t =
   ; local_implicits : Implicit_resolve.Local_implicit.t list list
   ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
-  ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
+  ; local_spec_memo : Inline_call.t Local_spec_key.Table.t
+  ; evidence_component : Inline_call.Component.t option
   ; local_struct : Local_module.t option
+  ; expanding_functors : Module_path.Set.t
   ; implicit_instance : Type_env.Implicit_instance.t option
   ; quote : quote option
   ; module_ : Module_scope.t
@@ -112,6 +167,7 @@ type t =
   ; in_expect_test : bool
   ; in_generic_implicit_body : bool
   ; in_functor_specialization : bool
+  ; instance_params : Instance_param.t list
   ; generated : Generated.t option
   ; syntax_splice : Syntax_splice.t option
   ; macro_depth : int
@@ -121,13 +177,15 @@ type t =
   ; owner : Allocation_sites.Frame.t option
   ; uses : Local_uses.t
   ; pending_splices : Pending_splices.t
-  ; pending_implicits : Pending_implicit.t Queue.t
+  ; pending_implicits : Pending_implicits.t
   ; functor_body_binding : string
   ; functor_body_sites : (Syntax.Expr.t -> int list option) option
   ; functor_body_site : int list option
+  ; implicit_choices : Implicit_choices.t option
   ; expansion : bool
   ; warnings : Warning.Settings.t
   ; yield_target : Yield_target.t
+  ; chosen_into : Chosen_modules.t list
   ; check_modes : bool
   }
 
@@ -188,25 +246,32 @@ let find_local_implicit_fun t name =
      | Unbound -> Some lif)
 ;;
 
-let add_pending_implicit t p = Queue.enqueue t.pending_implicits p
+let add_pending_implicit t p = Pending_implicits.add t.pending_implicits p
+
+let add_pending_check t check =
+  Pending_implicits.add_check t.pending_implicits check
+;;
 
 let settle_pending ?bubble_to ?escaping_tys t =
-  let escaping_ids =
-    Option.map escaping_tys ~f:(fun tys -> Scheme.reachable_ids ~rank:0 tys)
-  in
   let rec loop () =
     Pending_splices.settle t.pending_splices;
-    match Queue.dequeue t.pending_implicits with
-    | None -> ()
+    match Pending_implicits.dequeue t.pending_implicits with
+    | None ->
+      (match bubble_to with
+       | Some outer ->
+         Pending_implicits.forward
+           t.pending_implicits
+           ~outer:outer.pending_implicits
+       | None -> Pending_implicits.run_checks t.pending_implicits)
     | Some p ->
-      (match bubble_to, p.min_unbound_rank () with
+      (match bubble_to, p.defer_to_rank () with
        | Some outer, Some r when r <= outer.rank ->
          (* Settled outside the [let], it may still determine its targets' inner
             variables (as [Fn_mut]'s [ret] from its [t]): they are not
             generalized at the [let], which has no constraint to quantify. *)
          List.iter (p.targets ()) ~f:(Unify.lower_ty ~rank:outer.rank);
-         Queue.enqueue outer.pending_implicits p
-       | _ -> p.settle ~escaping_ids);
+         Pending_implicits.add outer.pending_implicits p
+       | _ -> p.settle ~escaping_tys);
       loop ()
   in
   loop ()
@@ -361,6 +426,7 @@ let entry
   ; locks = t.locks
   ; binder = Local ident
   ; defining
+  ; evidence = None
   ; sealed = false
   }
 ;;
@@ -460,6 +526,22 @@ let embeddable t ty mode ~known_stage ~(finality : Var_layout.Finality.t) =
 ;;
 
 let fresh_ty ids t = Type.TVar (Fresh.var ids ~rank:t.rank)
+
+let compile_time_outside t =
+  { t with
+    level = t.level - 1
+  ; yield_target = Outside
+  ; in_generic_implicit_body = false
+  ; annotation_vars =
+      Type_env.Annotation_vars.create
+        t.program.type_env
+        ~module_:t.module_
+        ~rank:t.rank
+  ; pending_splices = Pending_splices.create ()
+  ; pending_implicits = Pending_implicits.create ()
+  }
+;;
+
 let join_ty ids t = Type.TVar (Unify.join_var ids ~rank:t.rank)
 let fresh_row ids t = Type.RVar (Fresh.var ids ~rank:t.rank)
 let fresh_presence ids t = Type.PVar (Fresh.var ids ~rank:t.rank)
@@ -544,15 +626,18 @@ let unifies ids t ~ty1 ~ty2 ~loc =
       false)
 ;;
 
-let subtypes ids t ~lower ~upper ~loc =
-  Type_env.with_viewpoint t.program.type_env t.module_ (fun () ->
-    match Unify.sub_ty ids ~lower ~upper with
-    | Ok () -> true
-    | Error error ->
-      ignore
-        (report t (Typecheck_error.unification_error ~loc error)
-         : Error_sink.Reported.t);
-      false)
+let subtypes ?viewpoint ids t ~lower ~upper ~loc =
+  Type_env.with_viewpoint
+    t.program.type_env
+    (Option.value viewpoint ~default:t.module_)
+    (fun () ->
+       match Unify.sub_ty ids ~lower ~upper with
+       | Ok () -> true
+       | Error error ->
+         ignore
+           (report t (Typecheck_error.unification_error ~loc error)
+            : Error_sink.Reported.t);
+         false)
 ;;
 
 let elaborate_resolved ?(allow_implicit = false) t annot =

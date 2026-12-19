@@ -27,6 +27,7 @@ module Noop_interpreter : Interpreter_intf.S = struct
   let create ~stamps:_ () = ()
   let set_output () _ = ()
   let set_argv () _ = ()
+  let with_input () _ ~f = f ()
   let with_output () _ ~f = f ()
   let set_limits () _ = ()
   let set_check_code () _ = ()
@@ -1677,6 +1678,33 @@ let boom = blowup 1
     |}]
 ;;
 
+let%expect_test "a recursive local instance with a growing manifest type" =
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : int) = Int.to_string x
+end
+
+let grow {S : Show} (x : S.t) : string =
+  let implicit module Local : Show with type t = list[S.t] = struct
+    type t = list[S.t]
+    let show (_ : t) = "[]"
+  end in
+  grow [ x ]
+let boom = grow 1
+|};
+  [%expect
+    {|
+    ERROR: Implicit specialisation depth limit (64) exceeded for `grow` (possible polymorphic implicit recursion)
+    |}]
+;;
+
 let%expect_test "Phase 3: Apply_local explicit override validation, same-name \
                  sibling locals, and local struct implicit-fun rejection"
   =
@@ -1729,7 +1757,7 @@ let bad_local_struct_implicit_fun =
     {|
     ERROR: This expression has type int but an expression was expected of type bool
     ERROR: This expression has type int but an expression was expected of type bool
-    ERROR: The value show of the signature is not defined by the module
+    ERROR: The value show of the signature is not defined by the module (of the argument to the implicit parameter E)
     ERROR: Implicit function declarations is not supported inside a local module
     |}]
 ;;

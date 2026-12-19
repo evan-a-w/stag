@@ -198,6 +198,7 @@ let declare
           | Value | Function _ | External _ -> ());
          Toplevel_binding.create
            ~implicit_params
+           ~declared_value:true
            ~whole_annot
            ~ident
            ~module_:scope
@@ -213,6 +214,7 @@ let declare
            ())
     in
     if not in_prelude then ignore (force toplevel : Toplevel_binding.t);
+    Program_env.add_module_value program (Module_scope.path module_) toplevel;
     Hashtbl.add_exn program.toplevels ~key:name ~data:toplevel
   in
   (match toplevel.txt, generated_by with

@@ -54,6 +54,7 @@ module State : sig
             variable is referred to by symbol. *)
         ; held : Binding.t option (** Of the values a mutable one holds. *)
         ; mutable body : Typed.Expr.t option
+        ; pending_implicits : (Pending_implicits.t[@sexp.opaque])
         ; mutable partials : Typed.Allocation.Id.t list
         (** As [Typed.Toplevel.partials]. *)
         ; mutable recursive : bool
@@ -80,6 +81,9 @@ type t = private
       (Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list)
         option
   ; bound_row_scheme : Module_path.t Row_argument.t option
+  ; specialises : Canonical_name.t option
+  (** Of a specialisation: the toplevel whose code it is, whose generic check's
+      choices of implicits it replays. *)
   ; mutable row_implicits : (int * Canonical_name.t list) list
   ; whole_annot : bool
   ; annot : Syntax.Type_expr.t option
@@ -93,6 +97,13 @@ type t = private
   ; kind : Kind.t
   ; export : string Located.t option
   ; generated : Generated.t option
+  ; of_module_code : bool
+  (** Whether its code is of its module's (not made by the checker, as a
+      [Frame_template]): only then does a functor's instance's replay the
+      implicits its body resolved. *)
+  ; declared_value : bool
+  (** One its module declares, counted until inferred
+      ([Module_scope.values_inferred]). *)
   ; quoted_splice : bool Lazy.t
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
@@ -108,7 +119,10 @@ val create
   -> ?bound_implicits:
        Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list
   -> ?bound_row_scheme:Module_path.t Row_argument.t
+  -> ?specialises:Canonical_name.t
   -> ?whole_annot:bool
+  -> ?of_module_code:bool
+  -> ?declared_value:bool
   -> ident:Typed.Toplevel_ident.t
   -> module_:Module_scope.t
   -> kind:Kind.t

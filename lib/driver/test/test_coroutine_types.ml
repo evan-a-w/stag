@@ -369,10 +369,12 @@ let different = [M.make 1; N.make 2]
   [%expect
     {|
     ((Unification_error
-      (Type_mismatch (TFrame (Sealed (value M.make) (index 0)) ())
-       (TFrame (Sealed (value N.make) (index 0)) ())
-       (Distinct_coroutine_frames (Sealed (value M.make) (index 0))
-        (Sealed (value N.make) (index 0)))))
+      (Type_mismatch
+       (TFrame (Sealed (value M.make) (index 0) (ability Opaque)) ())
+       (TFrame (Sealed (value N.make) (index 0) (ability Opaque)) ())
+       (Distinct_coroutine_frames
+        (Sealed (value M.make) (index 0) (ability Opaque))
+        (Sealed (value N.make) (index 0) (ability Opaque)))))
      @ t.stag:11:25-36)
     |}]
 ;;
@@ -391,10 +393,12 @@ let f (p : (module S)) (q : (module S)) =
   [%expect
     {|
     ((Unification_error
-      (Type_mismatch (TFrame (Sealed (value #self1.make) (index 0)) ())
-       (TFrame (Sealed (value #self2.make) (index 0)) ())
-       (Distinct_coroutine_frames (Sealed (value #self1.make) (index 0))
-        (Sealed (value #self2.make) (index 0)))))
+      (Type_mismatch
+       (TFrame (Sealed (value #self1.make) (index 0) (ability Opaque)) ())
+       (TFrame (Sealed (value #self2.make) (index 0) (ability Opaque)) ())
+       (Distinct_coroutine_frames
+        (Sealed (value #self1.make) (index 0) (ability Opaque))
+        (Sealed (value #self2.make) (index 0) (ability Opaque)))))
      @ t.stag:8:11-22)
     |}]
 ;;

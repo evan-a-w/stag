@@ -19,14 +19,23 @@
   module_type_self_reference
   build_limits
   build_runtime_codegen
+  build_compiled_only
   runtime_codegen_modes
   interfaces
   interfaces_build
   test_compiled
+  build_parallel
+  interpreted_crash
+  test_js
   bench_compiled
   sealed_refs
   sealed_refs_views
-  sealed_refs_modalities)
+  sealed_refs_modalities
+  sealed_frame_interface
+  sealed_frame_review
+  sealed_frame_review2
+  sink_gaps
+  review4_unit_order)
  (deps
   %{bin:stag-build}
   %{bin:stag}
@@ -42,6 +51,12 @@
   (source_tree ../../../../stdlib/prelude)))
 
 (cram
- (applies_to interface_round_trip)
+ (applies_to
+  interface_round_trip_0
+  interface_round_trip_1
+  interface_round_trip_2
+  interface_round_trip_3)
  (deps
+  interface_round_trip.sh
+  ../../../common/test_support/bin/corpus_shard.exe
   (source_tree ../../../../tests)))

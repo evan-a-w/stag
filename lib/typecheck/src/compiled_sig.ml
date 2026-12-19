@@ -397,6 +397,9 @@ module Type_rewriter = struct
     ; path_hits : Module_path.t -> bool
     ; con_hits : Canonical_name.t -> bool
     ; rewrite_path : Module_path.t -> Module_path.t
+    ; rewrite_frame_path : Module_path.t -> Module_path.t
+    (** Of the values whose frames sealed frames are: [rewrite_path] but for an
+        alias's signature ([substitute_paths ~frames_at]). *)
     ; rewrite_con :
         Canonical_name.t
         -> Type.arg list
@@ -443,7 +446,7 @@ module Type_rewriter = struct
         List.iter [ arg; yield; ret; frame ] ~f:(scan_ty ~in_bound)
       | TFrame { id; args } ->
         (match id with
-         | Sealed { value; index = _ } ->
+         | Sealed { value; _ } ->
            if t.path_hits value.module_ then hit ~in_bound
          | Literal _ -> ());
         List.iter args ~f:(scan_ty ~in_bound)
@@ -646,7 +649,12 @@ module Type_rewriter = struct
           Type.map_coroutine_children
             ty
             ~f:go_ty
-            ~frame_id:(Frame_id.map_value ~f:rewrite_cn)
+            ~frame_id:
+              (Frame_id.map_value ~f:(fun (cn : Canonical_name.t) ->
+                 let module_' = t.rewrite_frame_path cn.module_ in
+                 if phys_equal module_' cn.module_
+                 then cn
+                 else { cn with module_ = module_' }))
         | TCode { inner; context; mode } ->
           let inner' = go_ty inner in
           let context' = go_row context in
@@ -1011,6 +1019,11 @@ let root_rewriter fresh ~self ~target : Type_rewriter.t =
         if Module_path.mentions_self_id path ~self
         then Module_path.substitute_root path ~self ~target
         else path)
+  ; rewrite_frame_path =
+      (fun path ->
+        if Module_path.mentions_self_id path ~self
+        then Module_path.substitute_root path ~self ~target
+        else path)
   ; rewrite_con = (fun _ _ -> `Unchanged)
   ; unexpand_abbrev = Fn.const false
   }
@@ -1029,6 +1042,8 @@ let substitute_paths_ty fresh substitution ty =
       ; path_hits = (fun _ -> true)
       ; con_hits = (fun _ -> true)
       ; rewrite_path = (fun path -> Module_path.substitute path substitution)
+      ; rewrite_frame_path =
+          (fun path -> Module_path.substitute path substitution)
       ; rewrite_con = (fun _ _ -> `Unchanged)
       ; unexpand_abbrev = Fn.const false
       }
@@ -1045,6 +1060,8 @@ let substitute_paths_type_decl fresh substitution decl =
       ; path_hits = (fun _ -> true)
       ; con_hits = (fun _ -> true)
       ; rewrite_path = (fun path -> Module_path.substitute path substitution)
+      ; rewrite_frame_path =
+          (fun path -> Module_path.substitute path substitution)
       ; rewrite_con = (fun _ _ -> `Unchanged)
       ; unexpand_abbrev = Fn.const false
       }
@@ -1065,6 +1082,7 @@ let rewrite_ty_cons
     ; path_hits = (fun _ -> false)
     ; con_hits = needs_rewrite
     ; rewrite_path = Fn.id
+    ; rewrite_frame_path = Fn.id
     ; rewrite_con
     ; unexpand_abbrev = Fn.const false
     }
@@ -1078,6 +1096,7 @@ let unexpand_abbreviations fresh should_unexpand ty =
     ; path_hits = (fun _ -> false)
     ; con_hits = should_unexpand
     ; rewrite_path = Fn.id
+    ; rewrite_frame_path = Fn.id
     ; rewrite_con = (fun _ _ -> `Unchanged)
     ; unexpand_abbrev = should_unexpand
     }
@@ -1211,7 +1230,10 @@ let substitute_root fresh ~self ~target t =
   go_sig t
 ;;
 
-let substitute_paths fresh substitution t =
+let substitute_paths ?frame_substitution fresh substitution t =
+  let frame_substitution =
+    Option.value frame_substitution ~default:substitution
+  in
   if List.is_empty substitution
   then t
   else (
@@ -1220,6 +1242,8 @@ let substitute_paths fresh substitution t =
       ; path_hits = (fun _ -> true)
       ; con_hits = (fun _ -> true)
       ; rewrite_path = (fun path -> Module_path.substitute path substitution)
+      ; rewrite_frame_path =
+          (fun path -> Module_path.substitute path frame_substitution)
       ; rewrite_con = (fun _ _ -> `Unchanged)
       ; unexpand_abbrev = Fn.const false
       }
@@ -1326,6 +1350,24 @@ let instantiate_top fresh ~target = function
   | (Sig _ | Functor _) as s -> s
 ;;
 
+let apply_result fresh ~(params : Param.t list) ~result ~args ~at =
+  if List.length params <> List.length args
+  then None
+  else (
+    let result =
+      List.fold2_exn params args ~init:result ~f:(fun acc param arg ->
+        substitute_root fresh ~self:param.self ~target:arg acc)
+    in
+    Some (instantiate_top fresh ~target:at result))
+;;
+
+let apply fresh t ~args ~at =
+  match t with
+  | Functor { params; result; _ } ->
+    apply_result fresh ~params ~result ~args ~at
+  | Sig _ -> None
+;;
+
 let rec descend fresh t (segments : Module_path.segment list) =
   match segments with
   | [] -> Some t
@@ -1349,16 +1391,15 @@ let rec descend fresh t (segments : Module_path.segment list) =
              when String.equal n base -> Some (params, result)
            | _ -> None)
        in
-       if List.length params <> List.length args
-       then None
-       else (
-         let result =
-           List.fold2_exn params args ~init:result ~f:(fun acc param arg ->
-             substitute_root fresh ~self:param.self ~target:arg acc)
-         in
-         let inst_path = Module_path.child self segment in
-         let result = instantiate_top fresh ~target:inst_path result in
-         descend fresh result rest)
+       let%bind.Option result =
+         apply_result
+           fresh
+           ~params
+           ~result
+           ~args
+           ~at:(Module_path.child self segment)
+       in
+       descend fresh result rest
      | Functor { params; result; _ }, Name name ->
        (* Entering a parameter of a functor, or descending into its result. *)
        (match
@@ -1387,6 +1428,7 @@ let expand_aliases_in_sig
       ; path_hits = (fun _ -> false)
       ; con_hits = Map.mem table
       ; rewrite_path = Fn.id
+      ; rewrite_frame_path = Fn.id
       ; rewrite_con =
           (fun name args ->
             match Map.find table name with
@@ -1763,6 +1805,38 @@ and map_item_types f = function
       ; sig_ = map_types f sig_
       }
   | Module_alias _ as item -> item
+;;
+
+let instantiate_top_at fresh ~target ~frames_at = function
+  | Sig { self = { root = Self id; segments = [] }; _ } as s ->
+    let frames_at_self path =
+      Module_path.substitute_root path ~self:id ~target:frames_at
+    in
+    let is_self (path : Module_path.t) =
+      match path.root with
+      | Self self -> self = id
+      | _ -> false
+    in
+    map_types
+      (fun ty ->
+        Type.rewrite_frames
+          ty
+          ~id:(fun () -> Fresh.id fresh)
+          ~needs_rewrite:(function
+            | Sealed { value; _ } -> is_self value.module_
+            | Literal _ -> false)
+          ~rewrite_frame:(fun frame args ->
+            TFrame
+              { id =
+                  Frame_id.map_value frame ~f:(fun value ->
+                    Canonical_name.create
+                      (frames_at_self value.module_)
+                      value.name)
+              ; args
+              }))
+      s
+    |> instantiate_top fresh ~target
+  | (Sig _ | Functor _) as s -> s
 ;;
 
 let rec to_signature_module_type : t -> Signature.Module_type.t = function

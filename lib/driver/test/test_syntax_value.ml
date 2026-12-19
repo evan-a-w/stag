@@ -44,26 +44,26 @@ let%expect_test "the prelude's signature" =
     val copy : {C : Copy} -> C.t -> C.t
     module type Eq = sig
       type t
-      val equal : t @ local -> @(local) t @ local -> bool
+      val equal : t @ local read_only -> @(local writable) t @ local read_only -> bool
     end
     module type Ord = sig
       type t
-      val equal : t @ local -> @(local) t @ local -> bool
-      val compare : t @ local -> @(local) t @ local -> int
+      val equal : t @ local read_only -> @(local writable) t @ local read_only -> bool
+      val compare : t @ local read_only -> @(local writable) t @ local read_only -> int
     end
     module type Hash = sig
       type t
-      val equal : t @ local -> @(local) t @ local -> bool
-      val hash : t @ local -> int
+      val equal : t @ local read_only -> @(local writable) t @ local read_only -> bool
+      val hash : t @ local read_only -> int
     end
     module type Show = sig
       type t
-      val show : t @ local -> string
+      val show : t @ local read_only -> string
     end
-    val equal : {E : Eq} -> E.t @ local -> E.t @ local -> bool
-    val compare : {O : Ord} -> O.t @ local -> O.t @ local -> int
-    val hash : {H : Hash} -> H.t @ local -> int
-    val show : {S : Show} -> S.t @ local -> string
+    val equal : {E : Eq} -> E.t @ local read_only -> E.t @ local read_only -> bool
+    val compare : {O : Ord} -> O.t @ local read_only -> O.t @ local read_only -> int
+    val hash : {H : Hash} -> H.t @ local read_only -> int
+    val show : {S : Show} -> S.t @ local read_only -> string
     exception Division_by_zero
     exception Invalid_argument of string
     exception Failure of string
@@ -204,6 +204,7 @@ let%expect_test "the prelude's signature" =
     end
     module Array : sig
       val length : array['a] @ local external read_only -> int
+      val capacity : array['a] @ local external read_only -> int
       val get : array['a] -> int @ local -> 'a
       val set : array['a] -> int @ local -> ('a -> unit) @ global
       val make : int @ local -> ('a -> array['a]) @ global
@@ -344,9 +345,12 @@ let%expect_test "the prelude's signature" =
         end
       end
       module Type_expr : sig
-        type t = Var of string | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Implicit_arrow of ptr[string * Module_type.t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Maybe_mut of ptr[string * t] | Maybe_present of ptr[string * t] | Recursive of ptr[t * string] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t] | Curried_arrow of ptr[t * Mode_expr.t * t] | Bounded of ptr[t * list[Bound.t]] | Package of Module_type.t | Coroutine of ptr[{`arg : t; `frame : option[Frame.t]; `ret : t; `yield : t}] | Unboxed_arrow of ptr[{`arg : t; `frame : option[Frame.t]; `ret : t}]
+        type t = Var of string | Wildcard | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Implicit_arrow of ptr[string * Module_type.t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Maybe_mut of ptr[string * t] | Maybe_present of ptr[string * t] | Recursive of ptr[t * string] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t] | Curried_arrow of ptr[t * Mode_expr.t * t] | Bounded of ptr[t * list[Bound.t]] | Package of Module_type.t | Coroutine of ptr[{`arg : t; `frame : option[Frame.t]; `ret : t; `yield : t}] | Unboxed_arrow of ptr[{`arg : t; `frame : option[Frame.t]; `ret : t}]
+        module Frame_ability : sig
+          type t = Opaque | Free | Copy
+        end
         module Frame : sig
-          type t = Wildcard | Type of Type_expr.t
+          type t = Wildcard of Frame_ability.t | Type of Type_expr.t
         end
         module Row : sig
           type t = Empty | Extend of ptr[string * Type_expr.t * t] | Absent of ptr[string * t] | Var of string
@@ -1382,7 +1386,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 232)
+    ((constructors 236)
      (reflected
       (prelude.Return prelude.Yield prelude.Stag.Expr.Addr
        prelude.Stag.Expr.Apply_macro prelude.Stag.Expr.Array
@@ -1457,16 +1461,20 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Type_expr.Curried_arrow prelude.Stag.Type_expr.Implicit_arrow
        prelude.Stag.Type_expr.Maybe_mut prelude.Stag.Type_expr.Maybe_present
        prelude.Stag.Type_expr.Package prelude.Stag.Type_expr.Recursive
-       prelude.Stag.Type_expr.Unboxed_arrow prelude.Stag.Type_expr.Write_mode
-       prelude.Stag.Type_expr.Arg.Mode prelude.Stag.Type_expr.Bound.Assign
-       prelude.Stag.Type_expr.Bound.Equal
+       prelude.Stag.Type_expr.Unboxed_arrow prelude.Stag.Type_expr.Wildcard
+       prelude.Stag.Type_expr.Write_mode prelude.Stag.Type_expr.Arg.Mode
+       prelude.Stag.Type_expr.Bound.Assign prelude.Stag.Type_expr.Bound.Equal
        prelude.Stag.Type_expr.Bound.Presence_bound
        prelude.Stag.Type_expr.Bound.Row_bound
        prelude.Stag.Type_expr.Bound_lock.Closure
        prelude.Stag.Type_expr.Bound_lock.Exclave
        prelude.Stag.Type_expr.Bound_lock.Region prelude.Stag.Type_expr.Frame.Type
-       prelude.Stag.Type_expr.Frame.Wildcard prelude.Stag.Type_expr.Row.Absent
-       prelude.Stag.Type_ref.Path.Prelude prelude.Stag.Type_ref.Path.Program))
+       prelude.Stag.Type_expr.Frame.Wildcard
+       prelude.Stag.Type_expr.Frame_ability.Copy
+       prelude.Stag.Type_expr.Frame_ability.Free
+       prelude.Stag.Type_expr.Frame_ability.Opaque
+       prelude.Stag.Type_expr.Row.Absent prelude.Stag.Type_ref.Path.Prelude
+       prelude.Stag.Type_ref.Path.Program))
      (others_same_as_to_value true))
     |}]
 ;;

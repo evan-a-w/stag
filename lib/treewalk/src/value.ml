@@ -151,6 +151,7 @@ module Array_buf = struct
   ;;
 
   let length t = t.length
+  let capacity t = Storage.capacity t.data
 
   let backing_array t =
     match t.data with

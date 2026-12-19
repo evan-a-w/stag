@@ -175,6 +175,51 @@ descriptors then take.
   Error: Expect test "exits" failed: Exited with code 3
   Error: Expect test "loops" failed: Time limit exceeded: evaluation took more than 1s
 
+A program with no tests still evaluates its toplevel once, with empty stdin.
+
+  $ cat > empty.stag <<'EOF'
+  > let _ = match read_line () with Some s -> print_endline s | None -> print_endline "eof"
+  > EOF
+  $ echo hello | stag test -compiled empty.stag
+  eof
+  $ echo hello | stag test -js empty.stag
+  eof
+  $ echo hello | stag test -differential empty.stag
+  eof
+
+Foreign calls at the toplevel also see EOF.
+
+  $ cat > input.stag <<'EOF'
+  > external getchar : unit -> C.int = "getchar"
+  > let _ = match Int.lt (getchar ()) 0 with true -> print_endline "eof" | false -> print_endline "read"
+  > EOF
+  $ echo hello | stag test -differential input.stag
+  eof
+
+A foreign exit reports only the current test's stderr and keeps the exit code.
+A worker always sees EOF on stdin, including when its parent has input.
+
+  $ cat > foreign.stag <<'EOF'
+  > external c_exit : C.int -> unit = "exit"
+  > let%expect_test "first" = prerr_endline "from first"
+  > let%expect_test "silent" = c_exit 3
+  > let%expect_test "warning" = prerr_endline "warning"; c_exit 3
+  > let%expect_test "stdin" =
+  >   (match read_line () with Some l -> print_endline l | None -> print_endline "eof");
+  >   [%expect {| eof |}]
+  > EOF
+  $ echo hello | stag test -differential foreign.stag
+  File "foreign.stag", line 3, characters 16-24:
+  3 | let%expect_test "silent" = c_exit 3
+                      ^^^^^^^^
+  Error: Expect test "silent" failed: Exited with code 3
+  File "foreign.stag", line 4, characters 16-25:
+  4 | let%expect_test "warning" = prerr_endline "warning"; c_exit 3
+                      ^^^^^^^^^
+  Error: Expect test "warning" failed: warning (exited with code 3)
+  2 of 4 test(s) failed
+  [1]
+
 A toplevel that fails fails the run.
 
   $ cat > toplevel.stag <<'EOF'
@@ -188,7 +233,19 @@ A toplevel that fails fails the run.
   > EOF
   $ stag test -compiled toplevel.stag
   starting
-  Error: Uncaught exception Toplevel.Early
+  Error: Uncaught exception Toplevel.Early (exited with code 2)
+  [1]
+
+A failed toplevel still fails the run when no tests were declared.
+
+  $ sed '/let%expect_test/d' toplevel.stag > none.stag
+  $ stag test -compiled none.stag
+  starting
+  Error: Uncaught exception None.Early (exited with code 2)
+  [1]
+  $ stag test -js none.stag
+  starting
+  Error: Uncaught exception None.Early (exited with code 2)
   [1]
 
 So does one that takes longer than -time-limit, as interpreted.
@@ -331,6 +388,126 @@ interpreter.
     before
   1 of 4 test(s) failed
   [1]
+A nested exception has a byte representation, but only a string argument
+may be rendered as text. Type aliases preserve that distinction.
+
+  $ cat > aliases.stag <<'EOF'
+  > type message = string
+  > exception Message of message
+  > let%expect_test "alias" = raise (Message "ok")
+  > EOF
+  $ stag test -compiled aliases.stag
+  File "aliases.stag", line 3, characters 16-23:
+  3 | let%expect_test "alias" = raise (Message "ok")
+                      ^^^^^^^
+  Error: Expect test "alias" failed: Uncaught exception Aliases.Message "ok"
+  1 of 1 test(s) failed
+  [1]
+  $ cat > packed.stag <<'EOF'
+  > module type S = sig exception E of string end
+  > module Impl = struct exception E of string end
+  > let packed : (module S) = (module Impl)
+  > let%expect_test "packed" =
+  >   let module M = (val packed) in raise (M.E "ok")
+  > EOF
+  $ stag test -compiled packed.stag
+  File "packed.stag", line 4, characters 16-24:
+  4 | let%expect_test "packed" =
+                      ^^^^^^^^
+  Error: Expect test "packed" failed: Uncaught exception Packed.Impl.E "ok"
+  1 of 1 test(s) failed
+  [1]
+  $ cat > nested.stag <<'EOF'
+  > exception Inner
+  > exception Outer of exn
+  > let%expect_test "nested" = raise (Outer Inner)
+  > EOF
+  $ stag test -compiled nested.stag
+  File "nested.stag", line 3, characters 16-24:
+  3 | let%expect_test "nested" = raise (Outer Inner)
+                      ^^^^^^^^
+  Error: Expect test "nested" failed: Uncaught exception Nested.Outer (payload not reported)
+  1 of 1 test(s) failed
+  [1]
+  $ cat > payload.stag <<'EOF'
+  > exception E of int
+  > exception F of string * int
+  > let%expect_test "int payload" = raise (E 42)
+  > let%expect_test "tuple payload" = raise (F ("a", 1))
+  > let%expect_test "failure" = raise (Failure "a\nb")
+  > let%expect_test "empty" = raise (Failure "")
+  > let%expect_test "local exception" =
+  >   let module M = struct exception Local of string end in raise (M.Local "local")
+  > EOF
+  $ stag test -compiled payload.stag
+  File "payload.stag", line 3, characters 16-29:
+  3 | let%expect_test "int payload" = raise (E 42)
+                      ^^^^^^^^^^^^^
+  Error: Expect test "int payload" failed: Uncaught exception Payload.E 42
+  File "payload.stag", line 4, characters 16-31:
+  4 | let%expect_test "tuple payload" = raise (F ("a", 1))
+                      ^^^^^^^^^^^^^^^
+  Error: Expect test "tuple payload" failed: Uncaught exception Payload.F (payload not reported)
+  File "payload.stag", line 5, characters 16-25:
+  5 | let%expect_test "failure" = raise (Failure "a\nb")
+                      ^^^^^^^^^
+  Error: Expect test "failure" failed: Uncaught exception Failure "a\nb"
+  File "payload.stag", line 6, characters 16-23:
+  6 | let%expect_test "empty" = raise (Failure "")
+                      ^^^^^^^
+  Error: Expect test "empty" failed: Uncaught exception Failure ""
+  File "payload.stag", line 7, characters 16-33:
+  7 | let%expect_test "local exception" =
+                      ^^^^^^^^^^^^^^^^^
+  Error: Expect test "local exception" failed: Uncaught exception M.Local "local"
+  5 of 5 test(s) failed
+  [1]
+  $ stag test -differential payload.stag
+  File "payload.stag", line 3, characters 32-44:
+  3 | let%expect_test "int payload" = raise (E 42)
+                                      ^^^^^^^^^^^^
+  Error: Expect test "int payload" failed: Uncaught exception Payload.E 42
+  File "payload.stag", line 4, characters 34-52:
+  4 | let%expect_test "tuple payload" = raise (F ("a", 1))
+                                        ^^^^^^^^^^^^^^^^^^
+  Error: Expect test "tuple payload" failed: Uncaught exception Payload.F ("a", 1)
+  File "payload.stag", line 5, characters 28-50:
+  5 | let%expect_test "failure" = raise (Failure "a\nb")
+                                  ^^^^^^^^^^^^^^^^^^^^^^
+  Error: Expect test "failure" failed: Uncaught exception Failure "a\nb"
+  File "payload.stag", line 6, characters 26-44:
+  6 | let%expect_test "empty" = raise (Failure "")
+                                ^^^^^^^^^^^^^^^^^^
+  Error: Expect test "empty" failed: Uncaught exception Failure ""
+  File "payload.stag", line 8, characters 57-80:
+  8 |   let module M = struct exception Local of string end in raise (M.Local "local")
+                                                               ^^^^^^^^^^^^^^^^^^^^^^^
+  Error: Expect test "local exception" failed: Uncaught exception M.Local "local"
+  5 of 5 test(s) failed
+  [1]
+  $ stag test -differential -runtime stag payload.stag
+  File "payload.stag", line 3, characters 32-44:
+  3 | let%expect_test "int payload" = raise (E 42)
+                                      ^^^^^^^^^^^^
+  Error: Expect test "int payload" failed: Uncaught exception Payload.E 42
+  File "payload.stag", line 4, characters 34-52:
+  4 | let%expect_test "tuple payload" = raise (F ("a", 1))
+                                        ^^^^^^^^^^^^^^^^^^
+  Error: Expect test "tuple payload" failed: Uncaught exception Payload.F ("a", 1)
+  File "payload.stag", line 5, characters 28-50:
+  5 | let%expect_test "failure" = raise (Failure "a\nb")
+                                  ^^^^^^^^^^^^^^^^^^^^^^
+  Error: Expect test "failure" failed: Uncaught exception Failure "a\nb"
+  File "payload.stag", line 6, characters 26-44:
+  6 | let%expect_test "empty" = raise (Failure "")
+                                ^^^^^^^^^^^^^^^^^^
+  Error: Expect test "empty" failed: Uncaught exception Failure ""
+  File "payload.stag", line 8, characters 57-80:
+  8 |   let module M = struct exception Local of string end in raise (M.Local "local")
+                                                               ^^^^^^^^^^^^^^^^^^^^^^^
+  Error: Expect test "local exception" failed: Uncaught exception M.Local "local"
+  5 of 5 test(s) failed
+  [1]
   $ cat > fuel.stag <<'EOF'
   > let count n =
   >   let go i acc = match Int.equal i n with
@@ -354,8 +531,7 @@ interpreter.
                       ^^^^^^^^
   Error: Expect test "counts" differs compiled:
   Interpreted:
-  ((mismatches ()) (different_outputs ())
-   (error ("Out of fuel: evaluation took more than 1000 steps"))
+  ((mismatches ()) (different_outputs ()) (error ((Exceeded (Fuel 1000))))
    (output_before_error ""))
   Compiled:
   ((mismatches ()) (different_outputs ()) (error ()) (output_before_error ""))

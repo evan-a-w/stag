@@ -72,3 +72,4 @@ module Prim_eval = Stag_runtime_eval.Prim_eval
 module Quote_eval = Stag_runtime_eval.Quote_eval
 module Type_layout_util = Stag_runtime_eval.Type_layout_util
 module Runtime_eval = Stag_runtime_eval
+module Corpus = Stag_common_test_support.Corpus

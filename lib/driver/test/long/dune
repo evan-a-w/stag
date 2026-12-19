@@ -5,4 +5,11 @@
  (preprocess
   (pps ppx_jane))
  (inline_tests)
- (libraries core stag_common stag_syntax stag_driver))
+ (libraries
+  core
+  core_unix
+  stag_common
+  stag_syntax
+  stag_eval
+  stag_driver
+  stag_build))

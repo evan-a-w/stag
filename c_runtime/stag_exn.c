@@ -303,18 +303,7 @@ static void fprint_escaped_bytes(FILE *out, const char *data, size_t len) {
   fputc('"', out);
 }
 
-static void stag_rt_fprint_uncaught_exn(stag_rt_t *rt, FILE *out, void *exn_block) {
-  if (exn_block == NULL || stag_is_non_pointer(exn_block)) {
-    fprintf(out, "Uncaught exception <invalid>\n");
-    return;
-  }
-  int64_t id = stag_exn_id(exn_block);
-  const char *name = lookup_exn_name(rt, id);
-  if (name != NULL) {
-    fprintf(out, "Uncaught exception %s", name);
-  } else {
-    fprintf(out, "Uncaught exception <exn#%" PRId64 ">", id);
-  }
+static void *exn_bytes(stag_rt_t *rt, void *exn_block) {
   uint64_t h = stag_header_load(exn_block);
   if (stag_header_kind(h) == STAG_KIND_INLINE_BITMAP &&
       stag_header_inline_size_words(h) == 2U &&
@@ -325,13 +314,45 @@ static void stag_rt_fprint_uncaught_exn(stag_rt_t *rt, FILE *out, void *exn_bloc
          stag_rt_heap_block_start(rt, payload) == payload ||
          stag_static_is_block_base_rt(rt, payload)) &&
         stag_header_kind(stag_header_load(payload)) == STAG_KIND_BYTES) {
-      fputc(' ', out);
-      fprint_escaped_bytes(out,
-                           stag_string_data(payload),
-                           stag_string_len(payload));
+      return payload;
     }
   }
+  return NULL;
+}
+
+void *stag_exn_bytes(void *exn_block) {
+  return exn_bytes(stag_rt_require_default("stag_exn_bytes"), exn_block);
+}
+
+/* The exception, as [E "payload"], without a newline. */
+static void stag_rt_fprint_exn(stag_rt_t *rt, FILE *out, void *exn_block) {
+  if (exn_block == NULL || stag_is_non_pointer(exn_block)) {
+    fputs("<invalid>", out);
+    return;
+  }
+  int64_t id = stag_exn_id(exn_block);
+  const char *name = lookup_exn_name(rt, id);
+  if (name != NULL) {
+    fputs(name, out);
+  } else {
+    fprintf(out, "<exn#%" PRId64 ">", id);
+  }
+  void *payload = exn_bytes(rt, exn_block);
+  if (payload != NULL) {
+    fputc(' ', out);
+    fprint_escaped_bytes(out, stag_string_data(payload), stag_string_len(payload));
+  }
+}
+
+static void stag_rt_fprint_uncaught_exn(stag_rt_t *rt, FILE *out, void *exn_block) {
+  fputs("Uncaught exception ", out);
+  stag_rt_fprint_exn(rt, out, exn_block);
   fputc('\n', out);
+}
+
+void stag_fprint_exn(void *out, void *exn_block) {
+  stag_rt_fprint_exn(stag_rt_require_default("stag_fprint_exn"), (FILE *)out,
+                     exn_block);
 }
 
 void stag_fprint_uncaught_exn(void *out, void *exn_block) {
@@ -454,6 +475,10 @@ STAG_NORETURN void stag_runtime_error(const char *loc, const char *msg) {
   stag_rt_runtime_error(stag_rt_default(), loc, msg);
 }
 
+/* Whether [stag_exit] is exiting the process: for [atexit] handlers to tell
+   the program's own exit from its runtime's fatal errors. */
+static int64_t g_exit_requested = 0;
+
 STAG_NORETURN void stag_exit(int64_t code) {
   if (code < 0 || code > 255) {
     int stdout_err = fflush(stdout);
@@ -475,5 +500,8 @@ STAG_NORETURN void stag_exit(int64_t code) {
   if (fflush(stderr) != 0) {
     _exit((int)code);
   }
+  g_exit_requested = 1;
   exit((int)code);
 }
+
+int64_t stag_exit_requested(void) { return g_exit_requested; }

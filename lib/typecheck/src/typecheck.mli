@@ -74,6 +74,9 @@ module Checked : sig
     ; crosses : Type.ty -> bool
     (** Whether values of a type of the program cross every mode axis (hold no
         pointers), for [Signature.interface_to_string_hum]. *)
+    ; frame_ability : Type.ty -> Frame_ability.t
+    (** What a coroutine frame of the program allows, for an interface inferred
+        from it ([Frame_ability_check.ability]). *)
     ; interface_crossing :
         ?generated:(Canonical_name.t -> bool)
         -> path:string list
@@ -135,8 +138,15 @@ end
 
     Checking goes on past errors: what did not check has type [Type.error], so
     that what uses it is not in error too, and splices whose code did not check
-    are not run, generating nothing. *)
-val typecheck : t -> program:Syntax.Program.t -> (Checked.t, Failed.t) Result.t
+    are not run, generating nothing.
+
+    The modules of each of [units] are a library's units (see
+    {!Module_scope.add}). *)
+val typecheck
+  :  ?units:Module_path.t list
+  -> t
+  -> program:Syntax.Program.t
+  -> (Checked.t, Failed.t) Result.t
 
 (** Checks the prelude itself, as [typecheck] does a program, all of its
     declarations, not only those a program uses: its [signature] is the

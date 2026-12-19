@@ -138,6 +138,20 @@ module Module_group = struct
          | Some mty -> Syntax.Toplevel.Sealed_module (name, mty, Struct members))
   ;;
 
+  (* The paths of the groups, whose members are a library's units. *)
+  let unit_paths groups =
+    let rec walk ~prefix acc = function
+      | File _ -> acc
+      | Group (name, _, members) ->
+        let prefix = prefix @ [ Module_path.Segment.Name name.txt ] in
+        List.fold
+          members
+          ~init:(Module_path.program prefix :: acc)
+          ~f:(walk ~prefix)
+    in
+    List.fold groups ~init:[] ~f:(walk ~prefix:[])
+  ;;
+
   let interface_paths groups =
     let rec walk ~prefix acc = function
       | File toplevel ->
@@ -240,6 +254,7 @@ let check_modules
   let%map.Result checked =
     Typecheck.typecheck
       typecheck
+      ~units:(Module_group.unit_paths groups)
       ~program:(List.map groups ~f:Module_group.to_toplevel)
   in
   let eval_order =

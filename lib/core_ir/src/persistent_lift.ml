@@ -1416,8 +1416,9 @@ let lift_exn_id prog state eval_exn_id : int64 =
       (Prog_ctx.intern_fresh_exn
          prog
          ~eval_id:eval_exn_id
-         ~name:(Canonical_name.to_string_hum desc.name))
-  else Int64.of_int (Prog_ctx.intern_exn prog desc.name)
+         ~name:desc.name
+         ~arg_tys:desc.arg_tys)
+  else Int64.of_int (Prog_ctx.intern_exn ~arg_tys:desc.arg_tys prog desc.name)
 ;;
 
 let lower_persistent_global

@@ -31,6 +31,7 @@ type t =
   ; libraries : string Located.t list
   ; compile_time_c_calls : bool
   ; runtime_codegen : bool
+  ; compiled_only : bool
   ; js_externals : string Located.t list
   ; loc : Loc.t
   }
@@ -135,6 +136,7 @@ module Fields = struct
     ; mutable libraries : string Located.t list option
     ; mutable compile_time_c_calls : bool
     ; mutable runtime_codegen : bool
+    ; mutable compiled_only : bool
     ; mutable js_externals : string Located.t list option
     }
 end
@@ -162,7 +164,7 @@ let field ~path ~error ~kind (fields : Fields.t) (cst : Cst.t) =
     error
       (cst_loc ~path cst)
       "Expected a field: (name ...), (libraries ...), (compile_time_c_calls), \
-       (runtime_codegen) or (js_externals ...)"
+       (runtime_codegen), (compiled_only) or (js_externals ...)"
   | Some (({ txt = "name"; _ } as field_name), args) ->
     let name =
       match args with
@@ -190,7 +192,9 @@ let field ~path ~error ~kind (fields : Fields.t) (cst : Cst.t) =
     once field_name ~given:(Option.is_some fields.js_externals) ~set:(fun () ->
       fields.js_externals <- Some js_externals)
   | Some
-      ( ({ txt = "compile_time_c_calls" | "runtime_codegen"; _ } as field_name)
+      ( ({ txt = "compile_time_c_calls" | "runtime_codegen" | "compiled_only"
+         ; _
+         } as field_name)
       , args ) ->
     if not (List.is_empty args)
     then
@@ -204,6 +208,8 @@ let field ~path ~error ~kind (fields : Fields.t) (cst : Cst.t) =
       match field_name.txt with
       | "runtime_codegen" ->
         fields.runtime_codegen, fun () -> fields.runtime_codegen <- true
+      | "compiled_only" ->
+        fields.compiled_only, fun () -> fields.compiled_only <- true
       | _ ->
         ( fields.compile_time_c_calls
         , fun () -> fields.compile_time_c_calls <- true )
@@ -214,7 +220,7 @@ let field ~path ~error ~kind (fields : Fields.t) (cst : Cst.t) =
       field_name.loc
       (sprintf
          "Unknown field %s: expected name, libraries, compile_time_c_calls, \
-          runtime_codegen or js_externals"
+          runtime_codegen, compiled_only or js_externals"
          field_name.txt)
 ;;
 
@@ -250,6 +256,7 @@ let stanza ~path ~error (cst : Cst.t) =
          ; libraries = None
          ; compile_time_c_calls = false
          ; runtime_codegen = false
+         ; compiled_only = false
          ; js_externals = None
          }
        in
@@ -270,6 +277,7 @@ let stanza ~path ~error (cst : Cst.t) =
             ; libraries = Option.value fields.libraries ~default:[]
             ; compile_time_c_calls = fields.compile_time_c_calls
             ; runtime_codegen = fields.runtime_codegen
+            ; compiled_only = fields.compiled_only
             ; js_externals = Option.value fields.js_externals ~default:[]
             ; loc = stanza_loc
             }))

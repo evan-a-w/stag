@@ -10,6 +10,10 @@ module Run_result : sig
 end
 
 val with_temp_dir : f:(string -> 'a) -> 'a
+
+(** Typecheck [source], printing its errors (or [checks]). *)
+val print_check_errors : string -> unit
+
 val lower_source_exn : string -> Core_ir.Program.t
 val run_process : dir:string -> prog:string -> args:string list -> Run_result.t
 val run_exe : ?argv:string list -> string -> Run_result.t
@@ -48,9 +52,14 @@ val check_zero_clang_warnings
 
 (** Runs [source] on Treewalk, [Runtime_eval] and natively (O0, and O2 with
     [test_o2], each on the C and the Stag runtime; with [runtime_codegen], with
-    [Stag.Code.run] linked in), raising unless all print the same; then prints
-    what they print. *)
-val diff_source : ?runtime_codegen:bool -> ?test_o2:bool -> string -> unit
+    [Stag.Code.run] linked in), and with [js] compiled to JavaScript under
+    [node], raising unless all print the same; then prints what they print. *)
+val diff_source
+  :  ?runtime_codegen:bool
+  -> ?test_o2:bool
+  -> ?js:bool
+  -> string
+  -> unit
 
 (** The function definitions of LLVM IR text, by symbol. *)
 val ir_definitions : string -> string String.Map.t

@@ -1,0 +1,8 @@
+; Apart from the other tests, to run in parallel with them.
+
+(library
+ (name test_lsp_long)
+ (preprocess
+  (pps ppx_jane))
+ (inline_tests)
+ (libraries test_lsp core))

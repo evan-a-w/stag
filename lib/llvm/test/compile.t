@@ -222,3 +222,71 @@ Also when it is used first-class:
   $ stag compile run_first_class.stag -o run_first_class
   Error: run_first_class.stag:2:25-38: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)
   [1]
+
+Copying a suspended frame holding a value of a generic instance's type, and
+yield_from a generic hand-written Coroutine of an implicit functor:
+
+  $ cat > frame_copy.stag <<'EOF'
+  > type once['a] = { started : bool; v : 'a }
+  > implicit module Once_copy ['a] : Copy with type t = once['a] = struct
+  >   type t = once['a]
+  >   let free (_ : t @ local) = ()
+  >   let copy (x : t) = x
+  > end
+  > let body = fun (_ : unit) =>
+  >   let c = { started = true; v = "x" } in
+  >   yield 0;
+  >   match c.started with
+  >   | true -> 1
+  >   | false -> 2
+  > let show (s : step[int, int]) =
+  >   match s with
+  >   | Yield n -> print_endline (String.append "yield " (Int.to_string n))
+  >   | Return s -> print_endline (String.append "return " (Int.to_string s))
+  > let _ =
+  >   let mut a = body in
+  >   show (resume (&a) ());
+  >   let mut b = copy a in
+  >   show (resume (&a) ());
+  >   show (resume (&b) ());
+  >   free a;
+  >   free b
+  > EOF
+  $ stag compile frame_copy.stag -o frame_copy
+  $ ./frame_copy
+  yield 0
+  return 1
+  return 1
+
+  $ cat > yield_from_functor.stag <<'EOF'
+  > type once['a] = { started : bool; v : 'a }
+  > 
+  > implicit module Once ['a] {D : Copy with type t = 'a} : Coroutine with type t = once['a] with type arg = unit
+  >     with type yield = int with type ret = 'a = struct
+  >   let _ = print_endline "instantiated"
+  >   type t = once['a]
+  >   type arg = unit
+  >   type yield = int
+  >   type ret = 'a
+  >   let resume (c : ptr[t] @ local) (_ : unit) : step[int, 'a] =
+  >     match c.*.started with
+  >     | false -> c.*.started <- true; Yield 1
+  >     | true -> Return c.*.v
+  > end
+  > 
+  > let body = fun (_ : unit) =>
+  >   let s = yield_from { started = false; v = "x" } () in
+  >   String.append s "!"
+  > 
+  > let _ =
+  >   let mut a = body in
+  >   let _ = resume (&a) () in
+  >   (match resume (&a) () with
+  >    | Return s -> print_endline s
+  >    | Yield _ -> ());
+  >   free a
+  > EOF
+  $ stag compile yield_from_functor.stag -o yield_from_functor
+  $ ./yield_from_functor
+  instantiated
+  x!

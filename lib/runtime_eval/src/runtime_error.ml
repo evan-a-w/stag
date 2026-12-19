@@ -5,7 +5,7 @@ let kind =
   Raised.Kind.create
     ~name:"Runtime_eval.Value.t"
     ~sexp_of:Value.sexp_of_t
-    ~to_string_for_message:Value.to_string_for_message
+    ~describe:Value.describe_exception
 ;;
 
 let raise_exn ~loc exn = raise_exn ~loc (Raised.create kind exn)

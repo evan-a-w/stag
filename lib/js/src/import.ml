@@ -1,11 +1,13 @@
 include Core
 module Loc = Stag_common.Loc
+module Located = Stag_common.Located
 module Stamp_counter = Stag_common.Stamp_counter
 module Canonical_name = Stag_types.Canonical_name
 module Prelude_name = Stag_types.Prelude_name
 module Builtin_type = Stag_types.Builtin_type
 module Mode_arg = Stag_types.Mode_arg
 module Type = Stag_types.Type
+module Type_match = Stag_types.Type_match
 module Signature = Stag_types.Signature
 module Syntax = Stag_syntax.Syntax
 module Typed = Stag_ir.Typed
@@ -21,3 +23,6 @@ module Layout = Stag_runtime.Layout
 module Runtime_types = Stag_runtime_types
 module Treewalk = Stag_treewalk
 module Driver = Stag_driver.Driver
+module Coroutine_id = Stag_types.Coroutine_id
+module Frames = Stag_types.Frames
+module Frame_decl = Stag_types.Frame_decl

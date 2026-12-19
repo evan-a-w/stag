@@ -287,6 +287,12 @@ let create_generic ids =
   }
 ;;
 
+module Scheme_key = struct
+  include Graph.Scheme_key
+
+  let create vars = create (List.concat_map vars ~f:nodes)
+end
+
 module Instance = struct
   type var = t
 

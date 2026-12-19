@@ -101,6 +101,17 @@ module Synthesized : sig
         { layout : Frame_decl.Layout.t
         ; held : (Type.ty * resolved option) list
         } (** A coroutine frame, by what it holds. *)
+    | Sealed_frame of
+        { frame : Frame_id.t
+        ; args : (Type.ty * resolved option) list
+        }
+    (** A frame its signature seals [[_ : Copy]] (or [Free]): by the
+        [Frame_template] its sealing module exports, applied to the instances of
+        what it is over ([args]). *)
+    | Frame_arg of int
+    (** In checking the ability a signature gives a sealed frame
+        ([Frame_ability_check]), the instance of what it is over, numbered from
+        0, assumed. *)
 
   and resolved =
     | Static of Module_path.t

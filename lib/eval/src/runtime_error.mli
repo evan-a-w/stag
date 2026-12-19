@@ -1,7 +1,30 @@
 open! Import
 
-(** An exception raised by a program, a value of the interpreter evaluating it,
-    which only that interpreter can inspect. *)
+(** The portable part of an exception. [diagnostic] is for display only.
+    [Unreported] means the runner could not recover the payload. *)
+module Uncaught : sig
+  module Payload : sig
+    type t =
+      | Empty
+      | Text of string
+      | Integer of int64
+      | Unreported
+    [@@deriving bin_io, compare, equal, sexp_of]
+  end
+
+  type t =
+    { name : Canonical_name.t option
+    ; payload : Payload.t
+    ; diagnostic : string
+    }
+  [@@deriving bin_io, compare, equal, sexp_of]
+
+  (** Compare known identities and the payload when both runners reported it.
+      Missing payloads make this relation non-transitive. *)
+  val compatible : t -> t -> bool
+end
+
+(** An exception value that only its interpreter can inspect. *)
 module Raised : sig
   type t [@@deriving sexp_of]
 
@@ -12,7 +35,7 @@ module Raised : sig
     val create
       :  name:string
       -> sexp_of:('value -> Sexp.t)
-      -> to_string_for_message:('value -> string)
+      -> describe:('value -> Uncaught.t)
       -> 'value t
   end
 
@@ -22,6 +45,15 @@ module Raised : sig
   val value : t -> 'value Kind.t -> 'value option
 
   val to_string_for_message : t -> string
+end
+
+(** A limit on evaluation, as configured. *)
+module Limit : sig
+  type t =
+    | Fuel of int
+    | Depth of int
+    | Time of Time_ns.Span.t
+  [@@deriving bin_io, compare, equal, sexp_of]
 end
 
 module Kind : sig
@@ -40,6 +72,7 @@ module Kind : sig
         }
     (** Lowering or evaluating a type without a concrete definition, eg. from a
         stubbed interface. *)
+    | Exceeded of Limit.t
   [@@deriving sexp_of]
 end
 
@@ -54,8 +87,51 @@ type t =
 val create : loc:Loc.t -> string -> t
 val raise_exn : loc:Loc.t -> Raised.t -> t
 
-(** Built when shown, so raising a big value is cheap. For [Raised exn],
-    [Uncaught exception E args]. *)
+(** What an error stopping a test was, without the interpreter's values, so that
+    it can be sent to another process, and compared with what a compiled program
+    reports. *)
+module Report : sig
+  (** How a process ended. *)
+  module Status : sig
+    type t =
+      | Exit_code of int
+      | Signal of Signal.t
+    [@@deriving bin_io, compare, equal, sexp_of]
+  end
+
+  module Kind : sig
+    type t =
+      | Message of string
+      | Uncaught of Uncaught.t
+      | Reached_error
+      | Exited of int
+      | Abstract_type of Sexp.t (** [Kind.Abstract_type]'s detail. *)
+      | Exceeded of Limit.t
+      | Crashed of
+          { status : Status.t
+          ; stderr : string
+          (** What it wrote to stderr since the test started. *)
+          }
+      (** The process running the test ended in it, other than by the program's
+          [exit], eg. killed by a signal. *)
+    [@@deriving bin_io, compare, equal, sexp_of]
+
+    val message : t -> string
+  end
+
+  type t =
+    { loc : Loc.t
+    ; kind : Kind.t
+    }
+  [@@deriving bin_io, compare, equal, sexp_of]
+
+  val message : t -> string
+end
+
+(** Built when shown, so raising a big value is cheap. *)
+val report : t -> Report.t
+
+(** [Report.message (report t)]: for [Raised exn], [Uncaught exception E args]. *)
 val message : t -> string
 
 (** Sexps as [(message @ loc)]. *)
@@ -63,6 +139,10 @@ val to_error : t -> Error.t
 
 (** The [t] an error was made from by [to_error], if any. *)
 val of_error : Error.t -> t option
+
+(** The [report] of the [t] an error was made from, or else the error as a
+    [Message], at [Loc.none]. *)
+val report_of_error : Error.t -> Report.t
 
 (** The exception an error raises, if it is one. *)
 val raised : Error.t -> Raised.t option

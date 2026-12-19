@@ -23,51 +23,14 @@ let is_empty t =
   Map.is_empty t.ty_map && Map.is_empty t.row_map && Map.is_empty t.pres_map
 ;;
 
-let rec apply_ty t ~fresh_id ~resolving ty =
-  if is_empty t then ty else Type.map_ty (mapper t ~fresh_id ~resolving) ty
-
-and apply_row t ~fresh_id ~resolving row =
-  if is_empty t then row else Type.map_row (mapper t ~fresh_id ~resolving) row
-
-and apply_pres t ~resolving pres =
-  match Type.canonical_presence pres with
-  | (Present | Absent) as p -> p
-  | PVar var ->
-    (match Map.find t.pres_map var.id with
-     | Some bound when not (Set.mem resolving var.id) ->
-       apply_pres t ~resolving:(Set.add resolving var.id) bound
-     | Some _ | None -> PVar var)
-
-and mapper t ~fresh_id ~resolving : Type.Mapper.t =
-  { keeps =
-      (fun var ->
-        (not (Map.mem t.ty_map var.id))
-        && (not (Map.mem t.row_map var.id))
-        && not (Map.mem t.pres_map var.id))
-  ; ty =
-      (fun var ->
-        match Map.find t.ty_map var.id with
-        | Some bound when not (Set.mem resolving var.id) ->
-          apply_ty t ~fresh_id ~resolving:(Set.add resolving var.id) bound
-        | Some _ | None -> TVar var)
-  ; row =
-      (fun var ->
-        match Map.find t.row_map var.id with
-        | Some bound when not (Set.mem resolving var.id) ->
-          apply_row t ~fresh_id ~resolving:(Set.add resolving var.id) bound
-        | Some _ | None -> RVar var)
-  ; presence =
-      (fun var ->
-        match Map.find t.pres_map var.id with
-        | Some bound when not (Set.mem resolving var.id) ->
-          apply_pres t ~resolving:(Set.add resolving var.id) bound
-        | Some _ | None -> PVar var)
-  ; mode = Fn.id
-  ; id = fresh_id
+let matched t =
+  { Type_match.Matched.ty_map = t.ty_map
+  ; row_map = t.row_map
+  ; pres_map = t.pres_map
   }
 ;;
 
-let apply t ~fresh_id ty = apply_ty t ~fresh_id ~resolving:Int.Set.empty ty
+let apply t ~fresh_id ty = Type_match.Matched.apply (matched t) ~fresh_id ty
 
 let expand_alias_once aliases ~fresh_id name args =
   Alias_expansion.expand_once

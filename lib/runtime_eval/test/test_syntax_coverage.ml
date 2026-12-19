@@ -52,7 +52,7 @@ let r = ({x = 1; M.y = 2}, r.x, {r with x = 1})
 let poly = ({`x = 1}, r.`x, {`x = v | r}, r \ `x, {r with `x = v}, `A, `A e)
 let staged = (.< .~e >., .~(f x), .~e.{x = e1; y})
 let quoted = .< struct let x = 1 end >.
-let types = (type (int * t), fun (x : .~ty) -> x)
+let types = (type (int * t), fun (x : .~ty) -> x, fun (x : list[_]) -> x)
 let exp = [%expect "out"]
 let markers = region_ (exclave_ stack_ (f x [@nontail]))
 let forgotten = forget x, y in x
@@ -357,7 +357,10 @@ let%expect_test "every syntax constructor round trips in every runtime" =
     ((treewalk (Ok true)) (runtime_eval (Ok true)))
     ((treewalk (Ok true)) (runtime_eval (Ok true)))
     ((treewalk (Ok true)) (runtime_eval (Ok true)))
-    ((unused ()) (unknown ()))
+    ((unused
+      (prelude.Stag.Type_expr.Frame_ability.Copy
+       prelude.Stag.Type_expr.Frame_ability.Free))
+     (unknown ()))
     |}]
 ;;
 

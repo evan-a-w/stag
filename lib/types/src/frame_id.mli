@@ -6,11 +6,14 @@ type t =
   | Sealed of
       { value : Canonical_name.t
       ; index : int
+      ; ability : Frame_ability.t
       }
   (** The [index]th [_] frame of the [val] [value]'s type in a signature, which
       hides the frame its implementation gives there: one type, whatever its
       instance, distinct from every other frame. Its module is substituted as
-      any other path into the signature is. *)
+      any other path into the signature is. Users may free or copy it as
+      [ability] (written [_ : Copy]) says, which the implementation's frame must
+      allow. *)
 [@@deriving compare, equal, hash, sexp_of]
 
 include Comparable.S_plain with type t := t

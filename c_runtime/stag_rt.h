@@ -487,6 +487,9 @@ void stag_alloc_counters(int64_t *out);
 
 /* Prints [Uncaught exception ...] and a newline to the [FILE *] [out]. */
 void stag_fprint_uncaught_exn(void *out, void *exn_block);
+/* The exception, as [E "payload"], without a newline. */
+void stag_fprint_exn(void *out, void *exn_block);
+void *stag_exn_bytes(void *exn_block);
 void *stag_heap_block_start(const void *addr);
 bool stag_heap_owns(const void *addr);
 
@@ -532,6 +535,8 @@ void stag_register_exn_names(size_t first_id,
                              const char *const *names,
                              size_t count);
 int64_t stag_exn_fresh_id(const char *name);
+void stag_test_exn_field(int64_t tag, int64_t field);
+int64_t stag_test_exn_fresh_id(const char *name, int64_t declaration);
 void *stag_alloc_exn_unit(int64_t exn_id);
 void *stag_alloc_exn_string(int64_t exn_id, const char *msg);
 void *stag_alloc_exn_string_len(int64_t exn_id, const char *msg, size_t len);
@@ -542,6 +547,8 @@ STAG_NORETURN void stag_match_failure(const char *loc);
 STAG_NORETURN void stag_reached_error(const char *loc);
 STAG_NORETURN void stag_runtime_error(const char *loc, const char *msg);
 STAG_NORETURN void stag_exit(int64_t code);
+/* Whether [stag_exit] is exiting the process. */
+int64_t stag_exit_requested(void);
 
 /* Runtime Quotes, Splicing & Code Erasure (default global-instance) */
 void *stag_quote_build(const void *tmpl_bytes, uint64_t tmpl_len,

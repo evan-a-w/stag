@@ -100,6 +100,7 @@ end
 module Io : sig
   type t =
     { output : string -> unit (** Where printing to stdout goes. *)
+    ; input : In_channel.t
     ; argv : string list (** The program's arguments, without its name. *)
     }
 end

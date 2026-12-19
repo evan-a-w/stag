@@ -41,6 +41,7 @@ module Slot = struct
     | Parameter of int
     | Row_field of int * string
     | Conditional_binding
+    | Frame_members
   [@@deriving compare, equal, hash, sexp_of]
 end
 

@@ -92,7 +92,7 @@ let xs : list[int] = [1; 2]
             (arg ((Con (a @ test.stag:4:11-12) ()) @ test.stag:4:11-12))
             (yield ((Con (y @ test.stag:4:15-16) ()) @ test.stag:4:15-16))
             (ret ((Con (r @ test.stag:4:20-21) ()) @ test.stag:4:20-21))
-            (frame (Wildcard)))
+            (frame ((Wildcard Opaque))))
            @ test.stag:4:10-25)))))
       @ test.stag:4:0-25)
      ((Type
@@ -139,7 +139,7 @@ let xs : list[int] = [1; 2]
           ((Unboxed_arrow
             (arg ((Con (a @ test.stag:8:11-12) ()) @ test.stag:8:11-12))
             (ret ((Con (b @ test.stag:8:16-17) ()) @ test.stag:8:16-17))
-            (frame (Wildcard)))
+            (frame ((Wildcard Opaque))))
            @ test.stag:8:10-21)))))
       @ test.stag:8:0-21)
      ((Type

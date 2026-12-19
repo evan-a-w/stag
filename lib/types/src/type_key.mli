@@ -186,7 +186,11 @@ module Moded : sig
 
   (** Of the type with each mode variable [fix] gives a point fixed to it, as
       [Type.fix_modes] fixes it. *)
-  val of_ty : ?fix:(Mode.Var.t -> Mode.Const.t option) -> Type.ty -> t
+  val of_ty
+    :  ?expand_abbreviations:bool
+    -> ?fix:(Mode.Var.t -> Mode.Const.t option)
+    -> Type.ty
+    -> t
 
   (** Whether the type has no mode variables (also in its variables'
       constraints, which [fix] does not fix, as [Type.fix_modes] doesn't), no
@@ -195,4 +199,8 @@ module Moded : sig
       [in_bounds_of]: a constraint on it the key can't have), so that equal keys
       mean interchangeable types. *)
   val is_closed : t -> bool
+
+  (** The structural key of a closed scheme, including the constraints copied
+      when instantiating its quantified modes. Follows expanded abbreviations. *)
+  val closed_scheme : Type.ty -> (t * Mode.Var.Scheme_key.t) option
 end

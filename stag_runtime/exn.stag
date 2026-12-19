@@ -15,6 +15,10 @@ let mut g_exn_names_count = 0
 let mut g_exn_names_cap = 0
 let mut g_fresh_exn_names = Unsafe.Raw_ptr.null
 let mut g_fresh_exn_names_count = 0
+
+(* Whether [stag_exit] is exiting the process: for [atexit] handlers to tell
+   the program's own exit from its runtime's fatal errors. *)
+let mut g_exit_requested = 0
 let mut g_fresh_exn_names_cap = 0
 
 let init (_ : unit) : unit =
@@ -200,7 +204,6 @@ let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
          (match Unsafe.Raw_ptr.is_null p with
           | true -> false
           | false ->
-            .~(Cstr.fwrite_lit .< err >. "Uncaught exception ");
             Cstr.fputs_cstr err p;
             true))
   in
@@ -218,7 +221,6 @@ let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
            (match Unsafe.Raw_ptr.is_null p with
             | true -> false
             | false ->
-              .~(Cstr.fwrite_lit .< err >. "Uncaught exception ");
               Cstr.fputs_cstr err p;
               true))
     in
@@ -226,62 +228,74 @@ let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
     | true -> ()
     | false ->
       (match id with
-       | 0 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Division_by_zero")
-       | 1 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Invalid_argument")
-       | 2 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Failure")
-       | 3 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Sys_error")
+       | 0 -> .~(Cstr.fwrite_lit .< err >. "Division_by_zero")
+       | 1 -> .~(Cstr.fwrite_lit .< err >. "Invalid_argument")
+       | 2 -> .~(Cstr.fwrite_lit .< err >. "Failure")
+       | 3 -> .~(Cstr.fwrite_lit .< err >. "Sys_error")
        | _ ->
-         .~(Cstr.fwrite_lit .< err >. "Uncaught exception <exn#");
+         .~(Cstr.fwrite_lit .< err >. "<exn#");
          Cstr.fprint_i64 err id;
          let _ = Os.c_fputc 62 err in
          ())
 
-let fprint_uncaught (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
+(* The exception, as [E "payload"], without a newline. *)
+let exn_bytes (exn_block : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  let h = Header.load exn_block in
+  let has_single_ptr =
+    match Int.equal (Header.kind h) Header.kind_inline_bitmap with
+    | false -> false
+    | true ->
+      (match Int.equal (Header.inline_size_words h) 2 with
+       | false -> false
+       | true -> Int.equal (Header.inline_bitmap_bits h) 2)
+  in
+  (match has_single_ptr with
+   | false -> Unsafe.Raw_ptr.null
+   | true ->
+     let payload = Header.load_ptr exn_block 1 in
+     (match Header.is_non_pointer payload with
+      | true -> Unsafe.Raw_ptr.null
+      | false ->
+        let valid_base =
+          match Unsafe.Raw_ptr.equal payload (Header.empty_bytes ()) with
+          | true -> true
+          | false ->
+            (match Unsafe.Raw_ptr.equal (Heap.block_start payload) payload with
+             | true -> true
+             | false -> Heap.is_registered_static_block payload)
+        in
+        (match valid_base with
+         | false -> Unsafe.Raw_ptr.null
+         | true ->
+           let ph = Header.load payload in
+           (match Int.equal (Header.kind ph) Header.kind_bytes with
+            | false -> Unsafe.Raw_ptr.null
+            | true ->
+              payload))))
+
+let fprint_exn (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
   let invalid =
     match Unsafe.Raw_ptr.is_null exn_block with
     | true -> true
     | false -> Header.is_non_pointer exn_block
   in
   (match invalid with
-   | true -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception <invalid>\n")
+   | true -> .~(Cstr.fwrite_lit .< err >. "<invalid>")
    | false ->
      let id = exn_id exn_block in
      fprint_exn_name err id;
-     let h = Header.load exn_block in
-     let has_single_ptr =
-       match Int.equal (Header.kind h) Header.kind_inline_bitmap with
-       | false -> false
-       | true ->
-         (match Int.equal (Header.inline_size_words h) 2 with
-          | false -> false
-          | true -> Int.equal (Header.inline_bitmap_bits h) 2)
-     in
-     (match has_single_ptr with
-      | false -> ()
-      | true ->
-        let payload = Header.load_ptr exn_block 1 in
-        (match Header.is_non_pointer payload with
-         | true -> ()
-         | false ->
-           let valid_base =
-             match Unsafe.Raw_ptr.equal payload (Header.empty_bytes ()) with
-             | true -> true
-             | false ->
-               (match Unsafe.Raw_ptr.equal (Heap.block_start payload) payload with
-                | true -> true
-                | false -> Heap.is_registered_static_block payload)
-           in
-           (match valid_base with
-            | false -> ()
-            | true ->
-              let ph = Header.load payload in
-              (match Int.equal (Header.kind ph) Header.kind_bytes with
-               | false -> ()
-               | true ->
-                 let _ = Os.c_fputc 32 err in
-                 Cstr.fprint_escaped_bytes err payload (Header.bytes_len ph)))));
-     let _ = Os.c_fputc 10 err in
-     ())
+     let payload = exn_bytes exn_block in
+     (match Unsafe.Raw_ptr.is_null payload with
+      | true -> ()
+      | false ->
+        let _ = Os.c_fputc 32 err in
+        Cstr.fprint_escaped_bytes err payload (Header.bytes_len (Header.load payload))))
+
+let fprint_uncaught (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
+  .~(Cstr.fwrite_lit .< err >. "Uncaught exception ");
+  fprint_exn err exn_block;
+  let _ = Os.c_fputc 10 err in
+  ()
 
 let raise_exn (exn_block : Unsafe.Raw_ptr.t) : unit =
   State.require_init ();
@@ -402,4 +416,6 @@ let stag_exit (code : int) : unit =
        let rc_err = Os.c_fflush err in
        (match Int.equal rc_err 0 with
         | false -> Os.c_exit_imm code
-        | true -> Os.c_exit code))
+        | true ->
+          g_exit_requested <- 1;
+          Os.c_exit code))

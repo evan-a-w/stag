@@ -1,5 +1,14 @@
 open! Import
 
+module Evidence_site = struct
+  type t =
+    { template : Canonical_name.t
+    ; site : int list
+    ; signature : Type_key.Moded.t * Mode.Var.Scheme_key.t [@hash.ignore]
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
 module Sealed_modality = struct
   type t =
     { stage : Mode.Stage.t
@@ -56,6 +65,7 @@ end
 type t =
   { path : Module_path.t
   ; local_id : int option
+  ; evidence_site : Evidence_site.t option
   ; types : Canonical_name.t String.Map.t
   ; constructors : (Canonical_name.t * int) String.Map.t
   ; fields : (Canonical_name.t * int) String.Map.t
@@ -72,6 +82,7 @@ type t =
 let empty ~path ?local_id () =
   { path
   ; local_id
+  ; evidence_site = None
   ; types = String.Map.empty
   ; constructors = String.Map.empty
   ; fields = String.Map.empty
@@ -458,6 +469,13 @@ let of_compiled_param
             }
           | Val v ->
             let ident = Program_env.fresh_ident program v.name in
+            (* A parameter's value is its argument's, which specialisation
+               refers to where it is used: a frame never holds it. *)
+            Program_env.add_info program ident ~ty:v.scheme ~level;
+            Typed.Ident.map_info
+              ident
+              ~owner:(Program_env.owner program)
+              ~f:(fun info -> { info with polymorphic = true });
             let mode =
               Binding.of_mode
                 (Mode_rules.annotated_sig
@@ -477,6 +495,7 @@ let of_compiled_param
               ; locks = []
               ; binder = Local ident
               ; defining = false
+              ; evidence = None
               ; sealed = true
               }
             in
@@ -510,6 +529,7 @@ let of_compiled_param
               ; locks = []
               ; binder = Local tag_ident
               ; defining = false
+              ; evidence = None
               ; sealed = true
               }
             in
@@ -1074,14 +1094,21 @@ let match_and_pack
         else if List.is_empty params && Option.is_none (find_type src [ name ])
         then (
           (* A package's type is existential: one its module does not define is
-             whatever its values give it. *)
+             whatever its values give it, or what a [with type] makes it. *)
           match kind with
           | PAbstract ->
             Map.set
               type_map
               ~key:sig_cn
               ~data:(Inferred (TVar (Fresh.var fresh ~rank)))
-          | PAlias _ | PVariant _ | PRecord _ ->
+          | PAlias ty ->
+            Map.set
+              type_map
+              ~key:sig_cn
+              ~data:
+                (Inferred
+                   (expand_with_type_map fresh program ~viewpoint ~type_map ty))
+          | PVariant _ | PRecord _ ->
             cb.report
               (Typecheck_error.create
                  ~loc
@@ -1274,6 +1301,7 @@ let match_and_pack
 ;;
 
 let seal
+  ?(strengthen = false)
   ?find_outer_local
   fresh
   (program : Program_env.t)
@@ -1287,7 +1315,11 @@ let seal
   (compiled_sig : Compiled_sig.t)
   : t
   =
-  let target_root = Module_path.local ~id:local_id ~name ~rank [] in
+  let target_root =
+    if strengthen
+    then source.path
+    else Module_path.local ~id:local_id ~name ~rank []
+  in
   let is_static = Option.is_some source.real_scope in
   (match source.real_scope with
    | Some static_mod ->
@@ -1438,13 +1470,15 @@ let seal
               | Abstract, None -> true
               | _ -> false
             in
-            Type_env.declare_local_type
-              ~unsized_abstract
-              ?runtime_decl
-              program.type_env
-              viewpoint
-              sealed_cn
-              sealed_decl;
+            if not strengthen
+            then
+              Type_env.declare_local_type
+                ~unsized_abstract
+                ?runtime_decl
+                program.type_env
+                viewpoint
+                sealed_cn
+                sealed_decl;
             let constructors =
               match sealed_kind with
               | Variant ctors ->
@@ -1481,7 +1515,11 @@ let seal
                 ~type_map
                 val_.scheme
             in
-            let sealed_ty = apply_seal_subst val_.scheme in
+            let sealed_ty =
+              if strengthen
+              then expected_ty_concrete
+              else apply_seal_subst val_.scheme
+            in
             let acc =
               match find_value program src [ val_.name ] with
               | None ->

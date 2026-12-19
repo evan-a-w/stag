@@ -37,6 +37,7 @@ type t =
   }
 
 val params : t -> Param.t list
+val prepend : Scope.t -> t -> (Typed.Ident.t * Type.ty * Mode.Var.t) list -> t
 
 (** An annotation that fails to elaborate is reported, and ignored. Mode
     annotations on the arguments, and with [res_mode] on the result, bound their

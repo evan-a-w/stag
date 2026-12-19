@@ -20,6 +20,15 @@ val of_compiled_sig
   -> Compiled_sig.t
   -> (Type.package_sig, Typecheck_error.t) Result.t
 
+val evidence_key
+  :  Fresh.t
+  -> Type_env.t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> self:Module_path.t
+  -> Compiled_sig.Item.t list
+  -> (Type_key.Moded.t * Mode.Var.Scheme_key.t) option
+
 (** Converts a [Type.package_sig] back to a [Compiled_sig.t] for signature
     matching and populating unpacked modules. *)
 val to_compiled_sig : ?loc:Loc.t -> Type.package_sig -> Compiled_sig.t

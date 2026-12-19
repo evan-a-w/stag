@@ -619,6 +619,7 @@ let elaborate_local_mty t (scope : Scope.t) (mty : Syntax.Module_type.t)
 
 let make_match_callbacks
   ?(on_error = fun () -> ())
+  ?reported_at_argument
   (cb : Callbacks.t)
   t
   (scope : Scope.t)
@@ -640,8 +641,17 @@ let make_match_callbacks
     ; seen_toplevel_entry = cb.seen_toplevel_entry
     }
   in
-  let report err =
+  let report (err : Typecheck_error.t) =
     on_error ();
+    let err =
+      match reported_at_argument with
+      | Some (loc, param) ->
+        Typecheck_error.create
+          ~loc
+          (In_implicit_argument
+             { error = err.kind; param; declared_at = err.loc })
+      | None -> err
+    in
     ignore (Scope.report scope err : Error_sink.Reported.t)
   in
   let check_val_type
@@ -1078,16 +1088,69 @@ let make_match_callbacks
   }
 ;;
 
-let rec module_expr_to_decl_path (me : Syntax.Module_expr.t)
-  : Syntax.Decl_path.t option
-  =
+let module_application (me : Syntax.Module_expr.t) =
   let rec collect (me : Syntax.Module_expr.t) acc =
     match me.txt with
     | Apply (f, arg) -> collect f (arg :: acc)
     | Path path -> Some (path.txt, acc)
     | Struct _ | Unpack _ | Constrained _ -> None
   in
-  match collect me [] with
+  collect me []
+;;
+
+let rec local_path scope (path : Syntax.Decl_path.t) =
+  let has_local_argument =
+    List.exists ~f:(function
+      | Syntax.Path.Segment.Apply (_, args) ->
+        List.exists args ~f:(local_path scope)
+      | Name _ | Struct_arg _ -> false)
+  in
+  match path with
+  | Path (first :: _ as segments) ->
+    Option.is_some
+      (Scope.find_local_module scope (Syntax.Path.Segment.name first))
+    || has_local_argument segments
+  | Root segments -> has_local_argument segments
+  | Path [] | Resolved _ | Resolved_module _ -> false
+;;
+
+let projected_application ~loc (path : Syntax.Decl_path.t) =
+  let expr txt : Syntax.Module_expr.t = { txt; loc } in
+  let of_path txt = expr (Path { txt; loc }) in
+  let split segments make =
+    let rec loop prefix = function
+      | Syntax.Path.Segment.Apply (fn, args) :: rest ->
+        let base =
+          of_path (make (List.rev (Syntax.Path.Segment.Name fn :: prefix)))
+        in
+        let applied =
+          List.fold args ~init:base ~f:(fun fn arg ->
+            expr (Apply (fn, of_path arg)))
+        in
+        Some (applied, rest)
+      | segment :: rest -> loop (segment :: prefix) rest
+      | [] -> None
+    in
+    loop [] segments
+  in
+  match path with
+  | Path segments -> split segments (fun p -> Syntax.Decl_path.Path p)
+  | Root segments -> split segments (fun p -> Syntax.Decl_path.Root p)
+  | Resolved _ | Resolved_module _ -> None
+;;
+
+let rec uses_local_module scope (me : Syntax.Module_expr.t) =
+  match me.txt with
+  | Path path -> local_path scope path.txt
+  | Apply (fn, arg) -> uses_local_module scope fn || uses_local_module scope arg
+  | Constrained (inner, _) -> uses_local_module scope inner
+  | Struct _ | Unpack _ -> false
+;;
+
+let rec module_expr_to_decl_path (me : Syntax.Module_expr.t)
+  : Syntax.Decl_path.t option
+  =
+  match module_application me with
   | None -> None
   | Some (base, []) -> Some base
   | Some (base, args) ->
@@ -1180,7 +1243,7 @@ let enter_fresh_scope (scope : Scope.t) : Scope.t =
   { scope with
     rank = scope.rank + 1
   ; pending_splices = Pending_splices.create ()
-  ; pending_implicits = Queue.create ()
+  ; pending_implicits = Pending_implicits.create ()
   }
 ;;
 
@@ -1782,68 +1845,247 @@ and with_mod_expr
          })
       in_.ty
   | Path path ->
-    let found =
-      match path.txt with
-      | Path segments ->
-        (match Syntax.Path.names segments with
-         | Some (first :: rest) ->
-           (match Scope.find_local_module scope first with
-            | Some lm ->
-              (match Local_module.find_submodule lm rest with
-               | Some sub -> Ok sub
+    (match
+       if local_path scope path.txt
+       then projected_application ~loc path.txt
+       else None
+     with
+     | Some (applied, rest) ->
+       with_mod_expr
+         cb
+         t
+         scope
+         ~at
+         ~name
+         ~mty:None
+         ~mod_expr:applied
+         ~k:(fun inner lm ~created_fresh_types ->
+           let projected =
+             match Syntax.Path.names rest with
+             | Some names -> Local_module.find_submodule lm names
+             | None -> None
+           in
+           match projected with
+           | Some sub -> maybe_seal inner sub ~created_fresh_types ~seal_mty:mty
+           | None ->
+             ignore
+               (Scope.report
+                  inner
+                  (Typecheck_error.create ~loc (Unbound_module path.txt))
+                : Error_sink.Reported.t);
+             k
+               inner
+               (Local_module.empty ~path:(Module_path.program []) ())
+               ~created_fresh_types)
+     | None ->
+       let found =
+         match path.txt with
+         | Path segments ->
+           (match Syntax.Path.names segments with
+            | Some (first :: rest) ->
+              (match Scope.find_local_module scope first with
+               | Some lm ->
+                 (match Local_module.find_submodule lm rest with
+                  | Some sub -> Ok sub
+                  | None ->
+                    Error
+                      (Typecheck_error.create
+                         ~loc:path.loc
+                         (Unbound_module path.txt)))
                | None ->
-                 Error
-                   (Typecheck_error.create
-                      ~loc:path.loc
-                      (Unbound_module path.txt)))
-            | None ->
+                 Module_scope.find_module_ordered
+                   scope.module_
+                   path.txt
+                   ~loc:path.loc
+                 |> Result.map ~f:(fun (m, _views) ->
+                   Local_module.of_static_module ~viewpoint:scope.module_ m))
+            | Some [] | None ->
               Module_scope.find_module_ordered
                 scope.module_
                 path.txt
                 ~loc:path.loc
               |> Result.map ~f:(fun (m, _views) ->
                 Local_module.of_static_module ~viewpoint:scope.module_ m))
-         | Some [] | None ->
+         | Root _ | Resolved _ | Resolved_module _ ->
            Module_scope.find_module_ordered scope.module_ path.txt ~loc:path.loc
            |> Result.map ~f:(fun (m, _views) ->
-             Local_module.of_static_module ~viewpoint:scope.module_ m))
-      | Root _ | Resolved _ | Resolved_module _ ->
-        Module_scope.find_module_ordered scope.module_ path.txt ~loc:path.loc
-        |> Result.map ~f:(fun (m, _views) ->
-          Local_module.of_static_module ~viewpoint:scope.module_ m)
-    in
-    let lm =
-      match found with
-      | Ok lm -> lm
-      | Error err ->
-        ignore (Scope.report scope err : Error_sink.Reported.t);
-        Local_module.empty ~path:(Module_path.program []) ()
-    in
-    maybe_seal scope lm ~created_fresh_types:false ~seal_mty:mty
-  | Apply _ ->
-    let lm =
-      match module_expr_to_decl_path mod_expr with
-      | Some decl_path ->
-        (match
-           Module_scope.find_module_ordered scope.module_ decl_path ~loc
-         with
-         | Ok (m, _views) ->
-           Local_module.of_static_module ~viewpoint:scope.module_ m
+             Local_module.of_static_module ~viewpoint:scope.module_ m)
+       in
+       let lm =
+         match found with
+         | Ok lm -> lm
          | Error err ->
            ignore (Scope.report scope err : Error_sink.Reported.t);
-           Local_module.empty ~path:(Module_path.program []) ())
-      | None ->
-        ignore
-          (Scope.report
-             scope
-             (Typecheck_error.create
-                ~loc
-                (Local_module_unsupported
-                   "Functor application with a non-path module expression"))
-           : Error_sink.Reported.t);
-        Local_module.empty ~path:(Module_path.program []) ()
-    in
-    maybe_seal scope lm ~created_fresh_types:false ~seal_mty:mty
+           Local_module.empty ~path:(Module_path.program []) ()
+       in
+       maybe_seal scope lm ~created_fresh_types:false ~seal_mty:mty)
+  | Apply _ ->
+    (match module_application mod_expr with
+     | Some (base, _) when local_path scope base ->
+       ignore
+         (Scope.report
+            scope
+            (Typecheck_error.create
+               ~loc
+               (Not_a_functor (Syntax.Decl_path.to_string base)))
+          : Error_sink.Reported.t);
+       k
+         scope
+         (Local_module.empty ~path:(Module_path.program []) ())
+         ~created_fresh_types:false
+     | Some (base, args) when List.exists args ~f:(uses_local_module scope) ->
+       let error err =
+         ignore (Scope.report scope err : Error_sink.Reported.t);
+         k
+           scope
+           (Local_module.empty ~path:(Module_path.program []) ())
+           ~created_fresh_types:false
+       in
+       (match
+          Module_scope.find_module_ordered
+            ~functor_ok:true
+            scope.module_
+            base
+            ~loc
+        with
+        | Error err -> error err
+        | Ok (fn, _)
+          when Set.mem scope.expanding_functors (Module_scope.path fn) ->
+          error
+            (Typecheck_error.create
+               ~loc
+               (Local_module_unsupported "Recursive functor application"))
+        | Ok (fn, views) ->
+          (match Module_scope.local_functor_body fn with
+           | None ->
+             error
+               (Typecheck_error.create
+                  ~loc
+                  (Local_module_unsupported
+                     "Functor application without an available body"))
+           | Some _ when not (List.is_empty views) ->
+             error
+               (Typecheck_error.create
+                  ~loc
+                  (Local_module_unsupported
+                     "Functor application through a sealed view"))
+           | Some (module_, params, result, items) ->
+             (match List.zip params args with
+              | Unequal_lengths ->
+                error
+                  (Typecheck_error.create
+                     ~loc
+                     (Functor_arity
+                        { functor_ = Syntax.Decl_path.to_string base
+                        ; expected = List.length params
+                        ; got = List.length args
+                        }))
+              | Ok pairs ->
+                let items, functor_body_sites =
+                  match scope.functor_body_site with
+                  | None -> items, None
+                  | Some parent ->
+                    let items, index =
+                      Implicit_specialize.index_module_sites ~parent items
+                    in
+                    items, Some index
+                in
+                let lexical =
+                  { scope with
+                    module_
+                  ; locals = Env.create ()
+                  ; local_modules = String.Map.empty
+                  ; local_implicits = []
+                  ; local_implicit_funs = String.Map.empty
+                  ; local_struct = None
+                  ; expanding_functors =
+                      Set.add scope.expanding_functors (Module_scope.path fn)
+                  ; implicit_instance = None
+                  ; functor_body_site = None
+                  ; functor_body_sites
+                  ; annotation_vars =
+                      Type_env.Annotation_vars.create
+                        scope.program.type_env
+                        ~module_
+                        ~rank:scope.rank
+                  }
+                in
+                let rec bind (inner : Scope.t) = function
+                  | [] ->
+                    with_mod_expr
+                      ~bump_rank
+                      cb
+                      t
+                      inner
+                      ~at
+                      ~name
+                      ~mty:result
+                      ~mod_expr:{ mod_expr with txt = Struct items }
+                      ~k:(fun after lm ~created_fresh_types ->
+                        let caller =
+                          { scope with
+                            rank = after.rank
+                          ; pending_splices = after.pending_splices
+                          ; pending_implicits = after.pending_implicits
+                          }
+                        in
+                        maybe_seal caller lm ~created_fresh_types ~seal_mty:mty)
+                  | (((param : Syntax.Name.t), sig_), arg) :: rest ->
+                    with_mod_expr
+                      cb
+                      t
+                      scope
+                      ~at
+                      ~name:param.txt
+                      ~mty:None
+                      ~mod_expr:arg
+                      ~k:(fun _ source ~created_fresh_types:_ ->
+                        let compiled = elaborate_local_mty t inner sig_ in
+                        let argument =
+                          Local_module.seal
+                            ~strengthen:true
+                            ~find_outer_local:
+                              (Scope.find_local_module_by_path inner)
+                            t
+                            scope.program
+                            ~viewpoint:scope.module_
+                            ~rank:inner.rank
+                            ~loc:arg.loc
+                            ~local_id:(Fresh.id t)
+                            ~name:param.txt
+                            (make_match_callbacks cb t inner ~at ~pkg_mode:None)
+                            ~source
+                            compiled
+                        in
+                        bind
+                          (Scope.add_local_module inner param.txt argument)
+                          rest)
+                in
+                bind lexical pairs)))
+     | _ ->
+       let lm =
+         match module_expr_to_decl_path mod_expr with
+         | Some decl_path ->
+           (match
+              Module_scope.find_module_ordered scope.module_ decl_path ~loc
+            with
+            | Ok (m, _views) ->
+              Local_module.of_static_module ~viewpoint:scope.module_ m
+            | Error err ->
+              ignore (Scope.report scope err : Error_sink.Reported.t);
+              Local_module.empty ~path:(Module_path.program []) ())
+         | None ->
+           ignore
+             (Scope.report
+                scope
+                (Typecheck_error.create
+                   ~loc
+                   (Local_module_unsupported
+                      "Functor application with a non-path module expression"))
+              : Error_sink.Reported.t);
+           Local_module.empty ~path:(Module_path.program []) ()
+       in
+       maybe_seal scope lm ~created_fresh_types:false ~seal_mty:mty)
   | Struct items ->
     let struct_fresh = struct_items_have_fresh_types items in
     let inner_scope =
@@ -2009,6 +2251,7 @@ let check_local_matches_sig
   let match_cb =
     make_match_callbacks
       ~on_error:(fun () -> failed := true)
+      ~reported_at_argument:(loc, name)
       cb
       t
       scope
@@ -2178,32 +2421,17 @@ let let_module_type
     then check_body scope ~at:(Mode_rules.Expected.whole at)
     else (
       let orig_static_scope =
-        if implicit_
+        if implicit_ && not (uses_local_module scope effective_me)
         then (
           match effective_me.txt with
           | Path path ->
-            (match path.txt with
-             | Path segments ->
-               (match Syntax.Path.names segments with
-                | Some (first :: _)
-                  when Option.is_some (Scope.find_local_module scope first) ->
-                  None
-                | _ ->
-                  Module_scope.find_module_ordered
-                    ~functor_ok:true
-                    scope.module_
-                    path.txt
-                    ~loc:path.loc
-                  |> Result.ok
-                  |> Option.map ~f:fst)
-             | Root _ | Resolved _ | Resolved_module _ ->
-               Module_scope.find_module_ordered
-                 ~functor_ok:true
-                 scope.module_
-                 path.txt
-                 ~loc:path.loc
-               |> Result.ok
-               |> Option.map ~f:fst)
+            Module_scope.find_module_ordered
+              ~functor_ok:true
+              scope.module_
+              path.txt
+              ~loc:path.loc
+            |> Result.ok
+            |> Option.map ~f:fst
           | Apply _ ->
             Option.bind (module_expr_to_decl_path effective_me) ~f:(fun dp ->
               Module_scope.find_module_ordered scope.module_ dp ~loc
@@ -2221,6 +2449,33 @@ let let_module_type
         ~mty
         ~mod_expr
         ~k:(fun inner_scope lm ~created_fresh_types ->
+          let lm =
+            match
+              ( scope.implicit_choices
+              , scope.functor_body_site
+              , effective_me.txt
+              , explicit_compiled_sig )
+            with
+            | Some choices, Some site, Struct _, Some (Sig { self; items; _ })
+              when implicit_ ->
+              let evidence_site =
+                let%map.Option signature =
+                  Package_sig.evidence_key
+                    t
+                    scope.program.type_env
+                    ~viewpoint:scope.module_
+                    ~loc
+                    ~self
+                    items
+                in
+                { Local_module.Evidence_site.template = choices.template
+                ; site
+                ; signature
+                }
+              in
+              { lm with evidence_site }
+            | _ -> lm
+          in
           let body_scope =
             Scope.add_local_module
               { inner_scope with local_struct = scope.local_struct }

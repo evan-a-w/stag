@@ -17,6 +17,9 @@ val create : rank:Type.Rank.t -> dispatch:(Quoted_use.t -> unit) -> t
 (** For the definition of a [let] checked with [t]. *)
 val enter : t -> t
 
+val evidence : t -> unit -> bool
+val uses_evidence : t -> bool
+val discard : t -> unit
 val add : t -> Quoted_use.t -> unit
 
 (** The [let] of [t], binding [ident] of type [ty], is checked. If it is

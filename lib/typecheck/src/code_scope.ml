@@ -38,7 +38,9 @@ let toplevel_scope
   ; row_args = Int.Map.empty
   ; local_implicit_funs = String.Map.empty
   ; local_spec_memo = Scope.Local_spec_key.Table.create ()
+  ; evidence_component = None
   ; local_struct = None
+  ; expanding_functors = Module_path.Set.empty
   ; implicit_instance = None
   ; quote = None
   ; module_
@@ -47,6 +49,7 @@ let toplevel_scope
       Type_env.Annotation_vars.create program.type_env ~module_ ~rank
   ; in_expect_test
   ; in_generic_implicit_body = false
+  ; instance_params = []
   ; in_functor_specialization = false
   ; generated
   ; syntax_splice = None
@@ -57,13 +60,15 @@ let toplevel_scope
   ; owner = None
   ; uses = Uses.of_code program scc
   ; pending_splices = Pending_splices.create ()
-  ; pending_implicits = Queue.create ()
+  ; pending_implicits = Pending_implicits.create ()
   ; functor_body_binding = ""
   ; functor_body_sites = None
   ; functor_body_site = None
+  ; implicit_choices = None
   ; expansion = false
   ; warnings = Module_scope.warnings module_
   ; yield_target = Outside
+  ; chosen_into = []
   ; check_modes
   }
 ;;

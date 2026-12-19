@@ -7,7 +7,25 @@ module Block_id = struct
 end
 
 module Stmt = struct
+  module Binding = struct
+    type t =
+      { ident : Typed.Ident.t
+      ; args : Typed.Ident.t list
+      ; generalized : bool
+      ; body : Typed.Expr.t
+      ; loc : Loc.t
+      ; made : Typed.Expr.Made.t
+      }
+    [@@deriving sexp_of]
+  end
+
   type t =
+    | Declare of Typed.Ident.t
+    (** A recursive value whose initialiser suspends. *)
+    | Initialise of
+        { ident : Typed.Ident.t
+        ; value : Typed.Expr.t
+        }
     | Let of
         { ident : Typed.Ident.t
         ; value : Typed.Expr.t
@@ -17,15 +35,28 @@ module Stmt = struct
         ; value : Typed.Expr.t
         }
     | Drop of Typed.Expr.t
+    | Let_binding of Binding.t
   [@@deriving sexp_of]
 
   let binds = function
-    | Let { ident; _ } | Let_mut { ident; _ } -> Some ident
-    | Drop _ -> None
+    | Declare ident
+    | Let { ident; _ }
+    | Let_mut { ident; _ }
+    | Let_binding { ident; _ } -> Some ident
+    | Drop _ | Initialise _ -> None
   ;;
 
   let exprs = function
-    | Let { value; _ } | Let_mut { value; _ } | Drop value -> [ value ]
+    | Initialise { value; _ }
+    | Let { value; _ }
+    | Let_mut { value; _ }
+    | Drop value -> [ value ]
+    | Declare _ | Let_binding _ -> []
+  ;;
+
+  let binding = function
+    | Let_binding binding -> Some binding
+    | Declare _ | Initialise _ | Let _ | Let_mut _ | Drop _ -> None
   ;;
 end
 
@@ -86,6 +117,8 @@ module Suspension = struct
     ; resume : Block_id.t
     ; loc : Loc.t
     ; live : Typed.Ident.t list
+    ; pending : Typed.Ident.Set.t
+    ; dependent : Typed.Ident.Set.t
     }
   [@@deriving sexp_of]
 end
@@ -98,6 +131,7 @@ type t =
   ; captures : Typed.Ident.t list
   ; suspensions : Suspension.t list
   ; shared_cells : Typed.Ident.Set.t
+  ; instances : Typed.Ident.Set.t
   }
 [@@deriving sexp_of]
 
@@ -107,12 +141,20 @@ let start t = t.start
 let block t id = t.blocks.(id)
 let blocks t = Array.to_list t.blocks
 let is_shared_cell t ident = Set.mem t.shared_cells ident
+let is_instance t ident = Set.mem t.instances ident
 
 let block_exprs (block : Block.t) =
   List.concat_map block.stmts ~f:Stmt.exprs @ Terminator.exprs block.terminator
 ;;
 
 let exprs t = Array.to_list t.blocks |> List.concat_map ~f:block_exprs
+
+let bindings t =
+  Array.to_list t.blocks
+  |> List.concat_map ~f:(fun (block : Block.t) ->
+    List.filter_map block.stmts ~f:Stmt.binding)
+;;
+
 let captures t = t.captures
 let suspensions t = t.suspensions
 
@@ -129,6 +171,60 @@ let suspension t ~resume =
 ;;
 
 (* The blocks as they are built: [current] is where what is evaluated next goes. *)
+let var (ident : Typed.Ident.t) ~loc : Typed.Expr.t =
+  match Typed.Ident.find_info ident with
+  | Some info ->
+    { desc = Var (Bound (Local ident), [])
+    ; ty = info.ty
+    ; loc
+    ; made = { Typed.Expr.Made.none with at = info.mode }
+    }
+  | None ->
+    raise_s
+      [%message
+        "Suspension_plan: a local without an info" (ident : Typed.Ident.t)]
+;;
+
+let definition_reaches ~ident ~args body =
+  Captures.run_time_free_locals
+    ~bound:(Typed.Ident.Set.of_list (ident :: args))
+    ~in_scope:(fun _ -> true)
+    body
+;;
+
+module Definition = struct
+  type t =
+    | Value of Typed.Expr.t
+    | Binding of Stmt.Binding.t
+
+  (* [binding] as an expression of its value, [let ident args = body in ident],
+     to make it anew where it is used. *)
+  let binding_value
+    ({ ident; args; generalized; body; loc; made } : Stmt.Binding.t)
+    : Typed.Expr.t
+    =
+    { desc =
+        Let
+          { ident
+          ; args
+          ; annots = []
+          ; result_annot = None
+          ; mode = None
+          ; generalized
+          ; yielding = false
+          ; body
+          ; in_ = var ident ~loc
+          }
+    ; ty =
+        (match Typed.Ident.find_info ident with
+         | Some info -> info.ty
+         | None -> Type.error)
+    ; loc
+    ; made = { made with at = None }
+    }
+  ;;
+end
+
 module Builder = struct
   module Open = struct
     type t =
@@ -145,6 +241,11 @@ module Builder = struct
     ; mutable current : Open.t
     ; stamps : Stamp_counter.t
     ; level : int
+    ; instances : Typed.Ident.Hash_set.t
+    ; guards : Typed.Ident.t Typed.Ident.Table.t
+    ; definitions : Definition.t Typed.Ident.Table.t
+        (* What makes each immutable local the coroutine binds. *)
+    ; outside : Typed.Ident.Set.t (* The locals it captures from outside. *)
     }
 
   let new_block t ~params ~handlers =
@@ -160,13 +261,21 @@ module Builder = struct
     block
   ;;
 
-  let create ~stamps ~level =
+  let create ~stamps ~level ~outside =
     let blocks = Queue.create () in
     let start =
       { Open.id = 0; params = []; handlers = []; stmts = []; terminator = None }
     in
     Queue.enqueue blocks start;
-    { blocks; current = start; stamps; level }
+    { blocks
+    ; current = start
+    ; stamps
+    ; level
+    ; instances = Typed.Ident.Hash_set.create ()
+    ; guards = Typed.Ident.Table.create ()
+    ; definitions = Typed.Ident.Table.create ()
+    ; outside
+    }
   ;;
 
   let check_open (block : Open.t) =
@@ -177,8 +286,14 @@ module Builder = struct
           "Suspension_plan: adding to a finished block" (block.id : int)]
   ;;
 
-  let emit t stmt =
+  let emit t (stmt : Stmt.t) =
     check_open t.current;
+    (match stmt with
+     | Let { ident; value } ->
+       Hashtbl.set t.definitions ~key:ident ~data:(Value value)
+     | Let_binding binding ->
+       Hashtbl.set t.definitions ~key:binding.ident ~data:(Binding binding)
+     | Declare _ | Initialise _ | Let_mut _ | Drop _ -> ());
     t.current.stmts <- stmt :: t.current.stmts
   ;;
 
@@ -199,20 +314,6 @@ end
 
 let expr ~loc ty desc =
   { Typed.Expr.desc; ty; loc; made = Typed.Expr.Made.none }
-;;
-
-let var (ident : Typed.Ident.t) ~loc : Typed.Expr.t =
-  match Typed.Ident.find_info ident with
-  | Some info ->
-    { desc = Var (Bound (Local ident), [])
-    ; ty = info.ty
-    ; loc
-    ; made = { Typed.Expr.Made.none with at = info.mode }
-    }
-  | None ->
-    raise_s
-      [%message
-        "Suspension_plan: a local without an info" (ident : Typed.Ident.t)]
 ;;
 
 let step_constructor name index : Typed.Constructor_ref.t =
@@ -340,10 +441,82 @@ let is_stable (ctx : Ctx.t) (e : Typed.Expr.t) =
   | _ -> false
 ;;
 
+(* [f a1 ... ak] of a primitive or intrinsic [f] of more than [k] arguments: a
+   value with no effects but its arguments', so that the frame may hold them
+   rather than the closure (which has no [Copy]). *)
+let partial_builtin (e : Typed.Expr.t) =
+  match e.desc with
+  | App _ ->
+    let head, args = spine e in
+    let arity =
+      match (Typed.Expr.unwrap head).desc with
+      | Var (Prim prim, _) -> Some (Prim.arity prim)
+      | Var (Intrinsic intrinsic, _) -> Some (Intrinsic.arity intrinsic)
+      | _ -> None
+    in
+    Option.exists arity ~f:(fun arity -> List.length args < arity)
+  | _ -> false
+;;
+
+(* Whether evaluating [e] has no effects and gives the same value each time:
+   reads of immutable variables, functions, and lets and packages of them. *)
+let rec effect_free (ctx : Ctx.t) (e : Typed.Expr.t) =
+  match e.desc with
+  | Lit _ | Fun _ | Var ((Prim _ | Intrinsic _ | Bound (Toplevel _)), _) -> true
+  | Var (Bound (Local ident), _) -> not (Hash_set.mem ctx.mutable_ ident)
+  | Let { args = _ :: _; in_; _ } -> effect_free ctx in_
+  | Let { args = []; body; in_; _ } ->
+    effect_free ctx body && effect_free ctx in_
+  | Pack { slots; slot_kinds = _ } ->
+    List.for_all slots ~f:(function
+      | Val e -> effect_free ctx e
+      | Mut (Local _ | Toplevel _) | Exn (Static _ | Local _) -> true
+      | Mut (Package_slot _) | Exn (Package_slot _) -> false)
+  | App (f, x) -> partial_builtin e && effect_free ctx f && effect_free ctx x
+  | _ -> false
+;;
+
 let bind_temp (b : Builder.t) (e : Typed.Expr.t) =
   let ident = Builder.fresh b ~name:"$t" ~ty:e.ty ~mode:e.made.at in
   Builder.emit b (Let { ident; value = e });
   var ident ~loc:e.loc
+;;
+
+(* A shallow copy shares the pending cell. Claim it only after the initialiser
+   returns, so reentrant evaluation cannot overwrite a value already published
+   by another resume. *)
+let claim_cell guard ~loc =
+  let set =
+    expr
+      ~loc
+      Type.unit
+      (Assign (Bound (Local guard), [], expr ~loc Type.bool (Lit (Bool true))))
+  in
+  let done_ =
+    expr
+      ~loc
+      Type.exn
+      (Dynamic_exn_construct
+         { source = Static Prelude_name.coroutine_done
+         ; modalities = []
+         ; args = []
+         })
+  in
+  let raise_ =
+    expr ~loc (Type.arrow Type.exn Type.unit) (Var (Intrinsic Raise, []))
+  in
+  let pat desc : Typed.Pattern.t = { desc; ty = Type.bool; loc } in
+  expr
+    ~loc
+    Type.unit
+    (Match
+       { scrutinee = var guard ~loc
+       ; cases =
+           [ pat (Lit (Bool false)), set
+           ; pat Any, expr ~loc Type.unit (App (raise_, done_))
+           ]
+       ; exception_cases = []
+       })
 ;;
 
 (* [e] as an expression of the current block, with what of it suspends split
@@ -365,7 +538,11 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
     then Some e
     else (
       match kind with
-      | Value -> Some (if is_stable ctx e then e else bind_temp b e)
+      | Value when is_stable ctx e -> Some e
+      | Value when partial_builtin e ->
+        (* Its arguments made stable, not the closure. *)
+        generic b ctx ~kind ~stable e
+      | Value -> Some (bind_temp b e)
       | Place -> generic b ctx ~kind ~stable e)
   else (
     let rebind (e' : Typed.Expr.t) =
@@ -390,7 +567,8 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
            (Suspend { value; resume = resume.id; loc = e.loc });
          Builder.switch b resume;
          var arg ~loc:e.loc
-       | Yield_from { child; child_is_ptr; arg; resume; yield_ty } ->
+       | Yield_from
+           { child; child_is_ptr; arg; resume; local_instance; yield_ty } ->
          (* [yield_from (&place)] takes the place's address anew at each resume:
             the frame keeps the place, not a borrow of it. What the place's path
             evaluates (a pointer, an array and its index) is evaluated once,
@@ -411,12 +589,11 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
                   | Value -> false)
                , child_sub )
              ; Value, false, arg
-             ; Value, true, resume
              ]
          in
-         let child_atom, arg_atom, resume_atom =
+         let child_atom, arg_atom =
            match atoms with
-           | [ c; a; r ] -> c, a, r
+           | [ c; a ] -> c, a
            | _ -> assert false
          in
          let child_atom =
@@ -433,7 +610,8 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
               ~child_is_ptr
               ~child_atom
               ~arg_atom
-              ~resume_atom
+              ~resume
+              ~local_instance
               ~yield_ty)
        | Let { yielding = true; ident; args; body; in_; _ } ->
          split
@@ -444,27 +622,46 @@ let rec split b (ctx : Ctx.t) ~(kind : Kind.t) ~stable (e : Typed.Expr.t)
            ~kind
            ~stable
            in_
-       | Let ({ ident; args; body; in_; _ } as let_) ->
-         let%bind value =
-           match args with
-           | [] when not (let_.generalized && not (suspends ctx body)) ->
-             split b ctx ~kind:Value ~stable:false body
-           | _ ->
-             (* A function, [let rec f x = body in f], or a generalised value,
-                kept a [Let] for its instances. *)
-             let ty =
-               match Typed.Ident.find_info ident with
-               | Some info -> info.ty
-               | None -> Type.error
-             in
-             Some
-               { e with
-                 desc = Let { let_ with in_ = var ident ~loc:e.loc }
-               ; ty
-               ; made = { e.made with at = None }
-               }
+       | Let { ident; generalized = true; in_; _ } when ident.wildcard ->
+         (* A generalised value has no effects, and a wildcard no uses. *)
+         split b ctx ~kind ~stable in_
+       | Let { ident; args = []; body; in_; _ }
+         when suspends ctx body && Typed.Expr.refers_to_itself ~ident body ->
+         (* Closures built on either side of a suspension capture the same cell. *)
+         let guard =
+           Builder.fresh
+             b
+             ~name:"$initialised"
+             ~ty:Type.bool
+             ~mode:(var ident ~loc:e.loc).made.at
          in
-         Builder.emit b (Let { ident; value });
+         Hashtbl.add_exn b.guards ~key:ident ~data:guard;
+         Builder.emit b (Declare ident);
+         Builder.emit
+           b
+           (Let_mut
+              { ident = guard
+              ; value = expr ~loc:e.loc Type.bool (Lit (Bool false))
+              });
+         let%bind value = split b ctx ~kind:Value ~stable:false body in
+         let value = bind_temp b value in
+         Builder.emit b (Drop (claim_cell guard ~loc:e.loc));
+         Builder.emit b (Initialise { ident; value });
+         split b ctx ~kind ~stable in_
+       | Let { ident; args; body; in_; generalized; _ } ->
+         let%bind stmt =
+           match args with
+           | []
+             when ident.wildcard || not (generalized && not (suspends ctx body))
+             ->
+             let%map value = split b ctx ~kind:Value ~stable:false body in
+             Stmt.Let { ident; value }
+           | _ ->
+             Some
+               (Stmt.Let_binding
+                  { ident; args; generalized; body; loc = e.loc; made = e.made })
+         in
+         Builder.emit b stmt;
          split b ctx ~kind ~stable in_
        | Let_mut { ident; body; in_; _ } ->
          let%bind value = split b ctx ~kind:Value ~stable:false body in
@@ -638,7 +835,14 @@ and refresh_fn (b : Builder.t) ctx f (fn : Ctx.Fn.t) : Ctx.Fn.t =
        { args = Nonempty_list.to_list args; body }
      | _ -> assert false)
 
-(* [loop a: match resume child a with Yield y -> a <- yield y; loop a | Return r -> r] *)
+(* [loop a: match resume child a with Yield y -> a <- yield y; loop a | Return r -> r].
+   [resume], the typechecker's, is evaluated afresh at each resume if it has no
+   effects ([effect_free]): the frame then holds what it refers to, not the
+   function, which (as a closure) would have no [Copy]. A local instance's
+   ([local_instance]) made of what the coroutine captures from outside only is
+   made once and held by reference ([is_instance]). One that may close over the
+   frame's own state, which a copy must not share, is made anew at each resume
+   if it has no effects, else held as any other value is. *)
 and yield_from
   b
   (ctx : Ctx.t)
@@ -647,7 +851,8 @@ and yield_from
   ~child_is_ptr
   ~child_atom
   ~(arg_atom : Typed.Expr.t)
-  ~(resume_atom : Typed.Expr.t)
+  ~(resume : Typed.Expr.t)
+  ~local_instance
   ~yield_ty
   =
   let loc = e.loc in
@@ -669,19 +874,116 @@ and yield_from
   let arg =
     Builder.fresh b ~name:"$arg" ~ty:arg_atom.ty ~mode:arg_atom.made.at
   in
+  let resume =
+    if local_instance
+    then (
+      (* Read from a local (the instance's module, or its package): that local
+         is held by reference. *)
+      let rec root (e : Typed.Expr.t) =
+        match (Typed.Expr.unwrap e).desc with
+        | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
+          Some ident
+        | Package_get { pkg; _ } -> root pkg
+        | _ -> None
+      in
+      (* [e] with its root, the local [ident], made anew from [value]. *)
+      let rec remake (e : Typed.Expr.t) ~ident ~value =
+        match e.desc with
+        | Var ((Bound (Local ident') | Persistent (Local ident')), _)
+          when Typed.Ident.equal ident ident' -> value
+        | Package_get get ->
+          { e with
+            desc = Package_get { get with pkg = remake get.pkg ~ident ~value }
+          }
+        | In_viewpoint view ->
+          { e with
+            desc =
+              In_viewpoint { view with expr = remake view.expr ~ident ~value }
+          }
+        | _ -> e
+      in
+      match root resume with
+      | Some ident ->
+        (* Whether [ident] is of what the coroutine captures from outside only,
+           through the immutable locals it binds. *)
+        let rec of_outside ident ~seen =
+          Set.mem b.outside ident
+          || ((not (Set.mem seen ident))
+              &&
+              match Hashtbl.find b.definitions ident with
+              | None -> false
+              | Some definition ->
+                let seen = Set.add seen ident in
+                let refers_to =
+                  match definition with
+                  | Value value ->
+                    Captures.run_time_free_locals
+                      ~bound:Typed.Ident.Set.empty
+                      ~in_scope:(fun _ -> true)
+                      value
+                  | Binding { ident; args; body; _ } ->
+                    definition_reaches ~ident ~args body
+                in
+                List.for_all refers_to ~f:(of_outside ~seen))
+        in
+        if of_outside ident ~seen:Typed.Ident.Set.empty
+        then (
+          Hash_set.add b.instances ident;
+          resume)
+        else (
+          (* It may close over the frame's own state, which a copy must not
+             share: made anew at each resume from what the frame holds if it can
+             be, else held as any other value. *)
+          match Hashtbl.find b.definitions ident with
+          | Some definition ->
+            let value =
+              match definition with
+              | Value value -> value
+              | Binding binding -> Definition.binding_value binding
+            in
+            let remade = remake resume ~ident ~value in
+            if effect_free ctx remade then remade else resume
+          | None -> resume)
+      | None ->
+        (match split b ctx ~kind:Value ~stable:false resume with
+         | None ->
+           raise_s
+             [%message "Suspension_plan: [yield_from]'s instance suspends"]
+         | Some atom ->
+           let ident =
+             Builder.fresh b ~name:"$instance" ~ty:atom.ty ~mode:atom.made.at
+           in
+           Builder.emit b (Let { ident; value = atom });
+           Hash_set.add b.instances ident;
+           var ident ~loc))
+    else if effect_free ctx resume
+    then resume
+    else (
+      match split b ctx ~kind:Value ~stable:true resume with
+      | Some atom -> atom
+      | None ->
+        raise_s [%message "Suspension_plan: [yield_from]'s resume suspends"])
+  in
   let loop = Builder.new_block b ~params:[ arg ] ~handlers:ctx.handlers in
   Builder.terminate b (Jump { target = loop.id; args = [ arg_atom ] });
   Builder.switch b loop;
+  let resume_atom =
+    match split b ctx ~kind:Value ~stable:false resume with
+    | Some atom -> atom
+    | None ->
+      raise_s [%message "Suspension_plan: [yield_from]'s resume suspends"]
+  in
   let step_ty = Type.TCon (Prelude_name.step, [ ATy yield_ty; ATy e.ty ]) in
-  let resume_child =
-    match Type.canonical_ty resume_atom.ty with
-    | TArrow (_, ty, _) -> expr ~loc ty (App (resume_atom, child_ptr))
+  let apply (f : Typed.Expr.t) x =
+    match Type.canonical_ty f.ty with
+    | TArrow (_, ty, _) -> expr ~loc ty (App (f, x))
     | ty ->
       raise_s
         [%message
           "Suspension_plan: [yield_from]'s resume is not a function"
             (ty : Type.ty)]
   in
+  let resume_child = apply resume_atom child_ptr in
   let scrutinee = expr ~loc step_ty (App (resume_child, var arg ~loc)) in
   let yielded = Builder.fresh b ~name:"$yielded" ~ty:yield_ty ~mode:None in
   let returned = Builder.fresh b ~name:"$returned" ~ty:e.ty ~mode:e.made.at in
@@ -781,13 +1083,6 @@ let is_polymorphic ident =
   | None -> false
 ;;
 
-let definition_reaches ~ident ~args body =
-  Captures.run_time_free_locals
-    ~bound:(Typed.Ident.Set.of_list (ident :: args))
-    ~in_scope:(fun _ -> true)
-    body
-;;
-
 (* [idents], and what the polymorphic locals among them reach, at any depth. *)
 let close_over_reaches idents ~reaches =
   let seen = Typed.Ident.Hash_set.create () in
@@ -835,13 +1130,20 @@ let block_reaches (blocks : Block.t array) =
                ~bound:Typed.Ident.Set.empty
                ~in_scope:(fun _ -> true)
                value)
-      | Let _ | Let_mut _ | Drop _ -> ()));
+      | Let_binding { ident; args; body; _ } when is_polymorphic ident ->
+        Hashtbl.set
+          reaches
+          ~key:ident
+          ~data:(definition_reaches ~ident ~args body)
+      | Declare _ | Initialise _ | Let _ | Let_mut _ | Drop _ | Let_binding _ ->
+        ()));
   Hashtbl.find reaches
 ;;
 
 (* What is live on entry to each block, but for what entering it binds. *)
 let liveness (blocks : Block.t array) =
-  let uses = uses ~reaches:(block_reaches blocks) in
+  let reaches = block_reaches blocks in
+  let uses = uses ~reaches in
   let entry_binds =
     Array.map blocks ~f:(fun (block : Block.t) -> block.params)
   in
@@ -858,10 +1160,21 @@ let liveness (blocks : Block.t array) =
   let uses_of =
     Array.map blocks ~f:(fun (block : Block.t) ->
       ( List.map block.stmts ~f:(fun stmt ->
-          ( Stmt.binds stmt
-          , Set.union_list
+          let used =
+            Set.union_list
               (module Typed.Ident)
-              (List.map (Stmt.exprs stmt) ~f:uses) ))
+              (List.map (Stmt.exprs stmt) ~f:uses)
+          in
+          let used =
+            match stmt with
+            | Initialise { ident; _ } -> Set.add used ident
+            | Let_binding { ident; args; body; _ } ->
+              definition_reaches ~ident ~args body
+              |> close_over_reaches ~reaches
+              |> Typed.Ident.Set.of_list
+            | _ -> used
+          in
+          Stmt.binds stmt, used)
       , Set.union_list
           (module Typed.Ident)
           (List.map (Terminator.exprs block.terminator) ~f:uses) ))
@@ -887,12 +1200,10 @@ let liveness (blocks : Block.t array) =
           stmts
           ~init:(Set.union out term_uses)
           ~f:(fun (binds, uses) live ->
-            let live =
-              match binds with
-              | Some ident -> Set.remove live ident
-              | None -> live
-            in
-            Set.union live uses)
+            let live = Set.union live uses in
+            match binds with
+            | Some ident -> Set.remove live ident
+            | None -> live)
       in
       let live = Set.diff live entry_binds.(i) in
       if not (Set.equal live live_in.(i))
@@ -901,7 +1212,43 @@ let liveness (blocks : Block.t array) =
         changed := true)
     done
   done;
-  live_in
+  live_in, uses_of
+;;
+
+(* Follow dependencies through temporaries and block parameters. A join may
+   receive a closure on only one incoming edge. Init_check.eager_uses rejects
+   escapes through mutable writes before the recursive value is initialised. *)
+let pending_dependents (blocks : Block.t array) uses_of =
+  let edges = Typed.Ident.Table.create () in
+  let add ident sources =
+    Set.iter sources ~f:(fun source ->
+      Hashtbl.add_multi edges ~key:source ~data:ident)
+  in
+  Array.iteri blocks ~f:(fun i block ->
+    let stmts, term = uses_of.(i) in
+    List.iter2_exn block.stmts stmts ~f:(fun stmt (binds, sources) ->
+      match stmt with
+      | Initialise { ident; _ } -> add ident sources
+      | _ -> Option.iter binds ~f:(fun ident -> add ident sources));
+    match block.terminator with
+    | Jump { target; args } ->
+      List.iter2_exn blocks.(target).params args ~f:(fun ident arg ->
+        add ident (uses ~reaches:(Fn.const None) arg))
+    | Match _ ->
+      List.iter (Terminator.successors block.terminator) ~f:(fun (_, binds) ->
+        List.iter binds ~f:(fun ident -> add ident term))
+    | Suspend _ | Return _ -> ());
+  fun pending ->
+    let rec visit seen ident =
+      if Set.mem seen ident
+      then seen
+      else
+        List.fold
+          (Hashtbl.find_multi edges ident)
+          ~init:(Set.add seen ident)
+          ~f:visit
+    in
+    Set.fold pending ~init:Typed.Ident.Set.empty ~f:visit
 ;;
 
 (* Each binder of [blocks] by where it is bound: its block, then its place in
@@ -923,24 +1270,25 @@ let binding_order (blocks : Block.t array) =
   order
 ;;
 
-(* The cells of the body's [let mut]s that something nested in it refers to,
-   which it keeps for itself: a closure, a coroutine literal or a quote. *)
 let shared_cells blocks =
+  let shared = Typed.Ident.Hash_set.create () in
   let cells =
     Array.fold
       blocks
       ~init:Typed.Ident.Set.empty
       ~f:(fun acc (block : Block.t) ->
         List.fold block.stmts ~init:acc ~f:(fun acc -> function
-          | Stmt.Let_mut { ident; _ } -> Set.add acc ident
-          | Let _ | Drop _ -> acc))
+          | Stmt.Declare ident ->
+            Hash_set.add shared ident;
+            acc
+          | Let_mut { ident; _ } -> Set.add acc ident
+          | Initialise _ | Let _ | Drop _ | Let_binding _ -> acc))
   in
-  let shared = Typed.Ident.Hash_set.create () in
+  let nested (e : Typed.Expr.t) =
+    Hash_set.iter (Typed.Expr.locals e) ~f:(fun ident ->
+      if Set.mem cells ident then Hash_set.add shared ident)
+  in
   let rec walk (e : Typed.Expr.t) =
-    let nested (e : Typed.Expr.t) =
-      Hash_set.iter (Typed.Expr.locals e) ~f:(fun ident ->
-        if Set.mem cells ident then Hash_set.add shared ident)
-    in
     match e.desc with
     | Fun _ | Coroutine _ | Quote _ -> nested e
     | Let { args = _ :: _; body; in_; _ } ->
@@ -948,7 +1296,13 @@ let shared_cells blocks =
       walk in_
     | _ -> Typed.Expr.iter_children e ~f:(fun _ child -> walk child)
   in
-  Array.iter blocks ~f:(fun block -> List.iter (block_exprs block) ~f:walk);
+  Array.iter blocks ~f:(fun (block : Block.t) ->
+    List.iter (block_exprs block) ~f:walk;
+    List.iter block.stmts ~f:(fun stmt ->
+      Option.iter (Stmt.binding stmt) ~f:(fun binding ->
+        match binding.args with
+        | [] -> walk binding.body
+        | _ :: _ -> nested binding.body)));
   Typed.Ident.Set.of_hash_set shared
 ;;
 
@@ -957,6 +1311,7 @@ let create
   ~(arg : Typed.Pattern.t)
   ~body
   ~reached
+  ~instances
   ~unboxed_closure
   ~stamps
   ~level
@@ -970,7 +1325,14 @@ let create
     }
   in
   register ctx body;
-  let b = Builder.create ~stamps ~level in
+  let outside =
+    Captures.run_time_free_locals
+      ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents arg))
+      ~in_scope:(fun _ -> true)
+      body
+    |> Typed.Ident.Set.of_list
+  in
+  let b = Builder.create ~stamps ~level ~outside in
   let start = b.current in
   let first = Builder.fresh b ~name:"$arg" ~ty:arg.ty ~mode:None in
   let start = { start with params = [ first ] } in
@@ -1007,14 +1369,20 @@ let create
       })
   in
   let captures =
-    Captures.run_time_free_locals
-      ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents arg))
-      ~in_scope:(fun _ -> true)
-      body
-    @ reached
+    instances
+    @ List.filter
+        (Captures.run_time_free_locals
+           ~bound:(Typed.Ident.Set.of_list (Typed.Pattern.idents arg))
+           ~in_scope:(fun _ -> true)
+           body
+         @ reached)
+        ~f:(fun ident ->
+          not (List.mem instances ident ~equal:Typed.Ident.equal))
   in
+  List.iter instances ~f:(Hash_set.add b.instances);
   let captured = Typed.Ident.Set.of_list captures in
-  let live_in = liveness blocks in
+  let live_in, uses_of = liveness blocks in
+  let dependents = lazy (pending_dependents blocks uses_of) in
   let order = binding_order blocks in
   let suspensions =
     Array.to_list blocks
@@ -1039,7 +1407,22 @@ let create
         |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
         |> List.map ~f:snd
       in
-      { Suspension.index; resume; loc; live })
+      let pending =
+        List.concat_map live ~f:(fun ident ->
+          match Hashtbl.find b.guards ident with
+          | Some guard when Set.mem live_in.(resume) guard -> [ ident; guard ]
+          | Some _ | None -> [])
+        |> Typed.Ident.Set.of_list
+      in
+      let dependent =
+        if Set.is_empty pending
+        then Typed.Ident.Set.empty
+        else
+          Set.inter
+            (Typed.Ident.Set.of_list live)
+            (Set.diff ((Lazy.force dependents) pending) pending)
+      in
+      { Suspension.index; resume; loc; live; pending; dependent })
   in
   { coroutine_id = id
   ; unboxed_closure
@@ -1047,7 +1430,11 @@ let create
   ; blocks
   ; captures
   ; suspensions
-  ; shared_cells = shared_cells blocks
+  ; shared_cells =
+      Set.union
+        (shared_cells blocks)
+        (Typed.Ident.Set.of_list (Hashtbl.data b.guards))
+  ; instances = Typed.Ident.Set.of_hash_set b.instances
   }
 ;;
 
@@ -1067,9 +1454,12 @@ let summary t =
     | Suspend { resume; _ } -> List [ Atom "Suspend"; block_name resume ]
   in
   let stmt : Stmt.t -> Sexp.t = function
+    | Declare ident -> List [ Atom "declare"; name ident ]
+    | Initialise { ident; _ } -> List [ Atom "initialise"; name ident ]
     | Let { ident; _ } -> List [ Atom "let"; name ident ]
     | Let_mut { ident; _ } -> List [ Atom "let_mut"; name ident ]
     | Drop _ -> Atom "drop"
+    | Let_binding { ident; _ } -> List [ Atom "let_binding"; name ident ]
   in
   let blocks =
     Array.to_list t.blocks

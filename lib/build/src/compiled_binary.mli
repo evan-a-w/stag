@@ -41,6 +41,7 @@ end
 (** What [build] built. *)
 type t =
   { path : string
+  ; exceptions : Core_ir.Lower.Harness.Exceptions.t
   ; expect_points : string Located.t array
   (** Each [[%expect]] lowered, by the index its marker names. *)
   }

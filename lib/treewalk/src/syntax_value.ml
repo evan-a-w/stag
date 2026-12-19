@@ -400,6 +400,7 @@ module Of_value = struct
            let arg i read = Args.read args i read in
            match constructor, Args.count args with
            | "Var", 1 -> Var (arg 0 (ident Tyvar))
+           | "Wildcard", 0 -> Wildcard
            | "Con", 2 ->
              let path_kind : Decl_path_kind.t =
                match at with
@@ -570,8 +571,19 @@ module Of_value = struct
       ~f:(fun constructor args : Type_expr.Frame.t ->
         let arg i read = Args.read args i read in
         match constructor, Args.count args with
-        | "Wildcard", 0 -> Wildcard
+        | "Wildcard", 1 -> Wildcard (arg 0 frame_ability)
         | "Type", 1 -> Type (arg 0 (type_expr ~at:Frame ~loc))
+        | _ -> raise Bad_arguments)
+
+  and frame_ability value : Frame_ability.t =
+    variant
+      Prelude_name.Stag.Type_expr.Frame_ability.t
+      value
+      ~f:(fun constructor args : Frame_ability.t ->
+        match constructor, Args.count args with
+        | "Opaque", 0 -> Opaque
+        | "Free", 0 -> Free
+        | "Copy", 0 -> Copy
         | _ -> raise Bad_arguments)
 
   and bound_lock value ~loc : Type_expr.Bound.Lock.t Located.t =

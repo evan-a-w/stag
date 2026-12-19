@@ -1,18 +1,49 @@
 open! Import
 
+module Sealed = struct
+  module Instances = struct
+    type t =
+      { free : Canonical_name.t
+      ; copy : Canonical_name.t option
+      }
+  end
+
+  type t =
+    { witness : Frame_witness.t
+    ; owner : Module_path.t
+    }
+end
+
+module Instance_type = struct
+  type t =
+    { param : int
+    ; segments : Module_path.segment list
+    ; name : string
+    ; args : Type.arg list
+    }
+  [@@deriving sexp_of]
+end
+
 type t =
   { literals : (Coroutine_id.t * Frame_decl.t) Coroutine_id.Table.t
-  ; sealed : Frame_witness.t Frame_id.Table.t
+  ; sealed : Sealed.t Frame_id.Table.t
   ; not_by_type : Coroutine_id.Hash_set.t
+  ; instance_types : Instance_type.t list Coroutine_id.Table.t
   }
 
 let create () =
   { literals = Coroutine_id.Table.create ()
   ; sealed = Frame_id.Table.create ()
   ; not_by_type = Coroutine_id.Hash_set.create ()
+  ; instance_types = Coroutine_id.Table.create ()
   }
 ;;
 
+let record_instance_types t id types =
+  Hashtbl.set t.instance_types ~key:id ~data:types
+;;
+
+let instance_types t id = Hashtbl.find t.instance_types id
 let record_literal t id decl = Hashtbl.set t.literals ~key:id ~data:(id, decl)
 
 module Copy_mismatch = struct
@@ -34,18 +65,27 @@ let record_copy t (id : Coroutine_id.t) decl =
 ;;
 
 let find_literal t id = Option.map (Hashtbl.find t.literals id) ~f:snd
-let mark_site_dependent t id = Hash_set.add t.not_by_type id
+
+let close_literal t id ~id:fresh_id =
+  Hashtbl.change t.literals id ~f:(function
+    | None -> None
+    | Some (literal, decl) ->
+      Some (literal, Frame_decl.abstract_self_types decl ~id:fresh_id))
+;;
+
+let mark_resumed_through_frame t id = Hash_set.add t.not_by_type id
 let resumes_by_type t id = not (Hash_set.mem t.not_by_type id)
 
-let record_sealed t id witness =
-  match Hashtbl.add t.sealed ~key:id ~data:witness with
-  | `Ok | `Duplicate -> ()
+let record_sealed t id (sealed : Sealed.t) =
+  match Hashtbl.add t.sealed ~key:id ~data:sealed with
+  | `Duplicate | `Ok -> ()
 ;;
 
 let find_sealed t id = Hashtbl.find t.sealed id
+let sealed t = Hashtbl.to_alist t.sealed
 
 let expand_sealed t ~id frame args =
-  let%map.Option witness = find_sealed t frame in
+  let%map.Option { Sealed.witness; owner = _ } = find_sealed t frame in
   Frame_witness.instantiate witness ~id args
 ;;
 

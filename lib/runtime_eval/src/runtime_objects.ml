@@ -377,6 +377,7 @@ module Persistent_entry = struct
         ; viewpoint : Module_path.t option
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         ; level : int
         }
     | Poly_value of
@@ -387,6 +388,7 @@ module Persistent_entry = struct
         ; viewpoint : Module_path.t option
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
+        ; parent_default_poly : bool
         ; level : int
         }
   [@@deriving sexp_of]

@@ -895,7 +895,14 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
   | Package_set_mut { value; _ } -> recurse value
   | Dynamic_exn_construct { args; _ } -> List.iter args ~f:recurse
   (* [resume] is generated, at the whole [yield_from]'s location. *)
-  | Yield_from { child; arg; resume = _; child_is_ptr = _; yield_ty = _ } ->
+  | Yield_from
+      { child
+      ; arg
+      ; local_instance = _
+      ; resume = _
+      ; child_is_ptr = _
+      ; yield_ty = _
+      } ->
     recurse child;
     recurse arg
   | _ -> List.iter (Typed.Expr.sub_exprs e) ~f:recurse

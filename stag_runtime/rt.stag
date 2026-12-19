@@ -229,6 +229,9 @@ let stag_runtime_error (loc : C.ptr) (msg : C.ptr) : unit =
 let stag_exit (code : C.int64) : unit = Exn.stag_exit code
 [@@export "stag_exit"]
 
+let stag_exit_requested (_ : unit) : C.int64 = Exn.g_exit_requested
+[@@export "stag_exit_requested"]
+
 (* =========================================================================
  * Integer Primitives
  * ========================================================================= *)
@@ -370,6 +373,13 @@ let stag_argv (_ : unit) : C.ptr = Prims.argv_prim ()
 let stag_fprint_uncaught_exn (out : C.ptr) (exn_block : C.ptr) : unit =
   Exn.fprint_uncaught out exn_block
 [@@export "stag_fprint_uncaught_exn"]
+
+let stag_fprint_exn (out : C.ptr) (exn_block : C.ptr) : unit =
+  Exn.fprint_exn out exn_block
+[@@export "stag_fprint_exn"]
+
+let stag_exn_bytes (exn_block : C.ptr) : C.ptr = Exn.exn_bytes exn_block
+[@@export "stag_exn_bytes"]
 
 let stag_alloc_counters (out : C.ptr) : unit =
   State.require_init ();

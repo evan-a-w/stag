@@ -20,7 +20,28 @@ module Block_id : sig
 end
 
 module Stmt : sig
+  module Binding : sig
+    (** [let ident args = body], kept as a [let] binds it: a local function, or
+        a generalised value, each use of which instantiates it. [body] runs
+        where it is called (or instantiated), with [ident] and [args] bound. *)
+    type t =
+      { ident : Typed.Ident.t
+      ; args : Typed.Ident.t list
+      ; generalized : bool
+      ; body : Typed.Expr.t
+      ; loc : Loc.t
+      ; made : Typed.Expr.Made.t
+      }
+    [@@deriving sexp_of]
+  end
+
   type t =
+    | Declare of Typed.Ident.t
+    (** A recursive value whose initialiser suspends. *)
+    | Initialise of
+        { ident : Typed.Ident.t
+        ; value : Typed.Expr.t
+        }
     | Let of
         { ident : Typed.Ident.t
         ; value : Typed.Expr.t
@@ -30,7 +51,10 @@ module Stmt : sig
         ; value : Typed.Expr.t
         } (** A cell of the frame, [value] its initial contents. *)
     | Drop of Typed.Expr.t (** Evaluated for its effects. *)
+    | Let_binding of Binding.t
   [@@deriving sexp_of]
+
+  val binds : t -> Typed.Ident.t option
 end
 
 module Terminator : sig
@@ -87,6 +111,10 @@ module Suspension : sig
         temporaries and cells the rest of the body (with the handlers in force
         there) refers to, but for the literal's captures, which the frame holds
         anyway. *)
+    ; pending : Typed.Ident.Set.t
+    (** Unfinished recursive cells and their initialisation guards. *)
+    ; dependent : Typed.Ident.Set.t
+    (** Live values which may refer to unfinished cells. *)
     }
   [@@deriving sexp_of]
 end
@@ -103,6 +131,7 @@ val create
   -> arg:Typed.Pattern.t
   -> body:Typed.Expr.t
   -> reached:Typed.Ident.t list
+  -> instances:Typed.Ident.t list
   -> unboxed_closure:bool
   -> stamps:Stamp_counter.t
   -> level:int
@@ -117,11 +146,15 @@ val start : t -> Block_id.t
 val block : t -> Block_id.t -> Block.t
 val blocks : t -> Block.t list
 
-(** Every expression of its blocks' statements and terminators. *)
+(** Every expression of its blocks' statements and terminators, evaluated where
+    the statement or terminator is (not [bindings]' bodies). *)
 val exprs : t -> Typed.Expr.t list
 
-(** What the literal captures from its context: what its body refers to, then
-    its [reached]. *)
+(** Its blocks' [Let_binding]s. *)
+val bindings : t -> Stmt.Binding.t list
+
+(** What the literal captures from its context: its [instances], then what its
+    body refers to, then its [reached]. *)
 val captures : t -> Typed.Ident.t list
 
 (** Whether [ident] is a [let] polymorphic in variables of its own
@@ -146,10 +179,17 @@ val reached
 
 val suspensions : t -> Suspension.t list
 
-(** Whether [ident] is a [let mut] of the body whose cell something nested in it
-    (a closure, a coroutine literal or a quote) refers to: the frame holds such
-    a cell, shared with what refers to it, rather than its value. *)
+(** Whether the frame holds the cell shared with a closure, coroutine or quote.
+    This includes recursive values whose initialisers suspend. *)
 val is_shared_cell : t -> Typed.Ident.t -> bool
+
+(** Whether the frame holds [ident] by reference, shared by its copies and freed
+    by none: one of the literal's [instances], or a local [Coroutine] instance a
+    [yield_from] of a user coroutine resumes it through (its resume, or what
+    that is read from), made of what the coroutine captures from outside only.
+    One that may close over the frame's own state is made anew at each resume,
+    or held as any other value. *)
+val is_instance : t -> Typed.Ident.t -> bool
 
 (** A use of the local [ident], at the type and mode its info gives. *)
 val var : Typed.Ident.t -> loc:Loc.t -> Typed.Expr.t

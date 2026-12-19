@@ -39,6 +39,9 @@ module Slot : sig
     | Parameter of int
     | Row_field of int * string
     | Conditional_binding
+    | Frame_members
+    (** Not an implicit argument: the [Frame_members.t] of the coroutine literal
+        at the site. *)
   [@@deriving compare, equal, hash, sexp_of]
 end
 

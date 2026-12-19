@@ -11,6 +11,19 @@ module Unusable_in_quote : sig
   [@@deriving compare, equal, hash, sexp_of]
 end
 
+(** An abstract type of an implicit parameter, named as the code refers to it:
+    [K.t] is [{ param = "K"; segments = []; name = "t" }]. *)
+module Instance_type_name : sig
+  type t =
+    { param : string
+    ; segments : string list
+    ; name : string
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  val to_string : t -> string
+end
+
 (** Why a quote can't embed a local of an earlier level. *)
 module Not_embeddable_why : sig
   type t =
@@ -136,6 +149,11 @@ module Kind : sig
     | Non_regular_recursive_alias of Canonical_name.t
     | Duplicate_module of Canonical_name.t
     | Unbound_module_type of Syntax.Decl_path.t
+    | Module_type_declared_later of
+        { path : Syntax.Decl_path.t
+        ; later : Loc.t
+        ; outer : Canonical_name.t
+        }
     | Invalid_constraint of string
     | Duplicate_signature_item of Item_namespace.Name.t
     | Signature_missing of
@@ -199,6 +217,7 @@ module Kind : sig
         ; name : string
         ; ty : string
         }
+    | Package_sealed_frame of { name : string }
     | Package_type_unknown
     | Not_a_package of { got : string }
     | Unpack_type_unknown
@@ -392,6 +411,12 @@ module Kind : sig
         } (** A local value used in computing itself. *)
     | Compile_time_use_of_toplevel_being_checked of Canonical_name.t
     (** It can't be evaluated yet. *)
+    | Compile_time_use_of_instance_being_checked of
+        { kind : [ `Free | `Copy ]
+        ; ty : Type.ty
+        }
+    (** The [Free] or [Copy] instance the checker makes for [ty] (as a frame's,
+        of the values it holds) can't be evaluated yet. *)
     | Expect_outside_expect_test
     | Splice_evaluation_failed of
         { code : Typed.Expr.t (** The toplevel splice's. *)
@@ -436,12 +461,33 @@ module Kind : sig
         [ptr]'s argument. *)
     | Frame_wildcard_in_declaration
     (** A coroutine type in a declaration with its frame [_] or unwritten. *)
+    | Type_wildcard_outside_annotation
+    | Frame_ability_outside_signature
+    (** [(a =[y]=> r)[_ : Copy]] other than in a signature. *)
+    | Frame_ability_unsealed
+    (** [_ : Copy] on a frame a signature does not seal: one its value takes
+        rather than gives. *)
     | Sealed_frame_not_determined of
         { name : string
         ; index : int
         }
     (** A signature's [val name] seals the frame of its [index]th coroutine type
         written [_] (from 0), and its implementation gives no one frame there. *)
+    | Sealed_frame_holds_instance_type of
+        { name : string
+        ; types : Instance_type_name.t list
+        }
+    (** A signature's [val name] seals a frame its implementation gives, which
+        holds values of the abstract [types] of its implicit parameters: it is
+        laid out as each argument has them, so is no one frame. *)
+    | Sealed_frame_ability_not_held of
+        { name : string
+        ; index : int
+        ; ability : Frame_ability.t
+        ; reason : string
+        }
+    (** The [index]th frame of the [val name] written [_ : Copy] (or [Free]),
+        whose implementation's frame does not allow it, as [reason] says. *)
     | Abstract_type_not_inferred of
         { type_name : string
         ; value : string
@@ -562,6 +608,14 @@ module Kind : sig
         }
     (** [error], for a path through the program's module [module_], declared at
         [shadowed_by], which the prelude's has. *)
+    | In_implicit_argument of
+        { error : t
+        ; param : string
+        ; declared_at : Loc.t
+        }
+    (** [error], of the argument to the implicit parameter [param], located
+        where it is passed: [declared_at] is where [error] was, in the
+        parameter's signature. *)
     | In_generated_declaration of
         { declaration : string (** Eg. [let f], [type t]. *)
         ; generated : Syntax.Toplevel.t option
@@ -597,6 +651,11 @@ module Kind : sig
     | Coroutine_copy_mismatch of
         { literal_loc : Loc.t
         ; recorded : Loc.t option
+        }
+    | Coroutine_late_capture of { captures : string list }
+    | Specialised_coroutine_layout of
+        { literal_loc : Loc.t
+        ; held_apart : string list
         }
     (** A copy in code of the coroutine literal at [literal_loc] holds other
         values than the literal ([Frames.Copy_mismatch.Other_shape]), or the

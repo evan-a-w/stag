@@ -903,7 +903,12 @@ and apply_prim t ctx prim applied args ~site ?on_heap () =
         | _ -> unsupported "a prim of a non-prim value")
     in
     let result =
-      match Prim.apply prim ~io:{ output = ignore; argv = [] } values with
+      match
+        Prim.apply
+          prim
+          ~io:{ output = ignore; input = In_channel.stdin; argv = [] }
+          values
+      with
       | Ok value -> Prim_value value
       | Error _ -> unsupported "a prim raising"
     in

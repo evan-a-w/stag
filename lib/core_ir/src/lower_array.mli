@@ -10,6 +10,7 @@ val lower_literal
   -> unit
 
 val lower_length : Fn_ctx.t -> arr:Vreg.t -> dst:Vreg.t -> unit
+val lower_capacity : Fn_ctx.t -> arr:Vreg.t -> dst:Vreg.t -> unit
 
 val lower_get
   :  Fn_ctx.t

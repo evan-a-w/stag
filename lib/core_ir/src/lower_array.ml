@@ -169,6 +169,16 @@ let lower_length (ctx : Fn_ctx.t) ~arr ~dst =
   Builder.store b ~ptr:dst ~offset:0 ~value:len I64
 ;;
 
+let lower_capacity (ctx : Fn_ctx.t) ~arr ~dst =
+  let b = ctx.b in
+  let hdr = Builder.load b ~ptr:arr ~offset:0 (Ptr Gc) in
+  let hdr_raw = Builder.as_raw b hdr in
+  let cap =
+    Builder.load b ~ptr:hdr_raw ~offset:Array_header.capacity_offset I64
+  in
+  Builder.store b ~ptr:dst ~offset:0 ~value:cap I64
+;;
+
 let checked_index (ctx : Fn_ctx.t) ~arr ~idx =
   let b = ctx.b in
   let hdr = Builder.load b ~ptr:arr ~offset:0 (Ptr Gc) in

@@ -22,9 +22,12 @@ let yield = name [] "Yield"
 let box = name [] "box"
 let call = name [] "call"
 let resume = name [] "resume"
+let coroutine = name [] "Coroutine"
 let call_read_only = name [] "call_read_only"
 let copy = name [] "Copy"
 let free = name [] "Free"
+let copy_value = name [] "copy"
+let free_value = name [] "free"
 let list = name [] "list"
 let offset = name [] "offset"
 let option = name [] "option"
@@ -199,6 +202,10 @@ module Stag = struct
 
     module Frame = struct
       let t = name [ "Stag"; "Type_expr"; "Frame" ] "t"
+    end
+
+    module Frame_ability = struct
+      let t = name [ "Stag"; "Type_expr"; "Frame_ability" ] "t"
     end
 
     module Row = struct

@@ -5,7 +5,7 @@ module T = struct
     { module_ : Module_path.t
     ; name : string
     }
-  [@@deriving compare, equal, hash]
+  [@@deriving bin_io, compare, equal, hash]
 
   let to_string { module_; name } =
     match module_ with

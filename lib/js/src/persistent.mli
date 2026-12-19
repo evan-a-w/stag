@@ -2,8 +2,12 @@ open! Import
 
 module Hooks : sig
   type t =
-    { emit_closure :
-        cell_idents:Typed.Ident.Set.t
+    { takes_dictionary : Typed.Ident.t -> Treewalk.Value.t -> bool
+    (** Whether a binder of a value takes a dictionary ([Layout_needs]): its
+        value is lifted as a function of it. *)
+    ; emit_closure :
+        dictionary:Typed.Ident.t option
+        -> cell_idents:Typed.Ident.Set.t
         -> ident_map:Js_ast.Ident.t Typed.Ident.Map.t
         -> args:Typed.Ident.t list
         -> body:Typed.Expr.t

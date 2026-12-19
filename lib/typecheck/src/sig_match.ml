@@ -298,6 +298,26 @@ module Shown = struct
   ;;
 end
 
+(* The abstract types of [got]'s implicit parameters that the frames of
+   [literals] hold by value. *)
+let held_instance_types (program : Program_env.t) ~got literals =
+  let rec params acc ty =
+    match Type.canonical_ty ty with
+    | TImplicit { param; body } -> params (param.param :: acc) body
+    | _ -> List.rev acc
+  in
+  let params = params [] got in
+  List.concat_map literals ~f:(fun id ->
+    Option.value (Frames.instance_types program.frames id) ~default:[]
+    |> List.filter_map ~f:(fun (held : Frames.Instance_type.t) ->
+      let%map.Option param = List.nth params held.param in
+      { Typecheck_error.Instance_type_name.param
+      ; segments = List.map held.segments ~f:Module_path.Segment.name
+      ; name = held.name
+      }))
+  |> List.dedup_and_sort ~compare:Typecheck_error.Instance_type_name.compare
+;;
+
 (* A hint at the modality a signature needs to give a value of these modes. *)
 let modality_suggestion ~stage ~provenance ~access =
   match Value_modality.atoms { stage; provenance; access } with
@@ -309,6 +329,57 @@ let modality_suggestion ~stage ~provenance ~access =
 (* Whether a value of type [got] ([got_scheme] as it is seen, if known) is
    general enough for [compiled_val], reporting why not. [display] rewrites the
    types printed in the error. *)
+(* A sealed frame written [_ : Copy] (or [Free]) is as its implementation's to
+   users ([Implicit_synth]), which must then allow it whenever what the frame is
+   over does. *)
+let check_frame_ability
+  t
+  (scope : Scope.t)
+  ~report
+  ~name
+  ~loc
+  (id : Frame_id.t)
+  witness
+  =
+  let check ~index ~ability kind =
+    let frame =
+      Frame_witness.instantiate
+        witness
+        ~id:(fun () -> Fresh.id t)
+        (List.map (witness : Frame_witness.t).params ~f:(fun _ ->
+           Type.TVar (Fresh.var t ~rank:scope.rank)))
+    in
+    match
+      Frame_ability_check.holds
+        t
+        scope.program
+        ~viewpoint:scope.module_
+        ~rank:scope.rank
+        ~loc
+        frame
+        kind
+    with
+    | Ok () -> ()
+    | Error err when Typecheck_error.is_already_reported err -> ()
+    | Error err ->
+      report
+        (Typecheck_error.create
+           ~loc
+           (Sealed_frame_ability_not_held
+              { name
+              ; index
+              ; ability
+              ; reason = Implicit_synth.failure_reason err
+              }))
+  in
+  match id with
+  | Literal _ | Sealed { ability = Opaque; _ } -> ()
+  | Sealed { ability = Copy as ability; index; value = _ } ->
+    check ~index ~ability `Copy
+  | Sealed { ability = Free as ability; index; value = _ } ->
+    check ~index ~ability `Free
+;;
+
 let check_value_type
   ~report
   ?(equiv_sig = fun _ _ -> false)
@@ -321,6 +392,8 @@ let check_value_type
   ~(scope : Scope.t)
   ~display
   ~sig_self
+  ~frames_at
+  ~(owner : Scope.t Lazy.t)
   ~(compiled_val : Compiled_sig.Val.t)
   ~got
   ~got_scheme
@@ -404,7 +477,7 @@ let check_value_type
     Frame_seal.open_
       t
       ~rank:scope.rank
-      ~value:(Canonical_name.create sig_self name)
+      ~value:(Canonical_name.create frames_at name)
       ~abstract_types
       expected
   in
@@ -428,25 +501,64 @@ let check_value_type
          ~loc
          (Signature_value_returns_function { name; suggested; defined_at }))
   | true ->
+    (* A literal whose frame holds its implicit parameters' abstract types is
+       laid out per argument, so it can't be the one frame a seal names: that is
+       reported on its own, and the rest of [got] checked against the signature
+       with those positions given as [got] has them. *)
+    let holding =
+      List.filter_map
+        (Frame_seal.Opened.literals_at_sealed opened ~got)
+        ~f:(fun (id, _) ->
+          match held_instance_types program ~got [ id ] with
+          | [] -> None
+          | _ :: _ -> Some id)
+    in
+    let held_reported =
+      match held_instance_types program ~got holding with
+      | [] -> false
+      | types ->
+        report
+          program
+          (Typecheck_error.create
+             ~loc
+             (Sealed_frame_holds_instance_type { name; types }));
+        true
+    in
+    let expected_ty =
+      if held_reported
+      then Frame_seal.Opened.ty_with_literals t opened ~got holding
+      else Frame_seal.Opened.ty opened
+    in
     let types_general =
       Result.is_ok
-        (sub_value
-           t
-           scope
-           ~exact:compiled_val.mut_
-           ~got
-           ~expected:(Frame_seal.Opened.ty opened))
+        (sub_value t scope ~exact:compiled_val.mut_ ~got ~expected:expected_ty)
       && Seal_bounds.implied bounds ~implementation:[ got ]
     in
     let modes_result =
       if types_general then Mode.Var.Generality.check modes_general else Ok ()
     in
-    if types_general && Result.is_ok modes_result && layouts_general ()
+    if held_reported && types_general && Result.is_ok modes_result
+    then ()
+    else if types_general && Result.is_ok modes_result && layouts_general ()
     then (
       match Frame_seal.witnesses t opened with
       | Ok { frames; abstract_types = inferred } ->
         List.iter frames ~f:(fun (id, witness) ->
-          Frames.record_sealed program.frames id witness);
+          let owner = force owner in
+          if Option.is_none (Frames.find_sealed program.frames id)
+          then
+            Frames.record_sealed
+              program.frames
+              id
+              { witness; owner = Module_scope.path owner.module_ };
+          check_frame_ability
+            t
+            owner
+            ~report:(report program)
+            ~name
+            ~loc
+            id
+            witness);
         List.iter inferred ~f:(fun (type_name, witness) ->
           Frame_seal.Abstract_types.infer abstract_types type_name witness;
           on_inferred type_name witness)
@@ -502,6 +614,7 @@ let check_value_type
 (* The value of [toplevel] as [viewpoint] sees it, checked against
    [compiled_val]. *)
 let match_value
+  ?frames_at
   ?(shown = [])
   ?abstract_types
   ?on_inferred
@@ -673,6 +786,8 @@ let match_value
     ~scope
     ~display:(Shown.ty t shown)
     ~sig_self
+    ~frames_at:(Option.value frames_at ~default:sig_self)
+    ~owner:(lazy (callbacks.toplevel_scope t program toplevel.module_))
     ?abstract_types
     ?on_inferred
     ~compiled_val
@@ -1229,6 +1344,8 @@ let match_compiled_value
       ~scope
       ~display:(Shown.ty t shown)
       ~sig_self
+      ~frames_at:sig_self
+      ~owner:(Lazy.from_val scope)
       ~compiled_val
       ~got
       ~got_scheme:(Some got_val.scheme)
@@ -2181,6 +2298,7 @@ and match_real_module
             (Functor_signature_mismatch { name; reason = "it is not a functor" })))
 
 and match_sig_with_mismatched
+  ?frames_at
   ?(shown = [])
   ?(known = Compiled_modules.empty)
   ?(report =
@@ -2206,6 +2324,10 @@ and match_sig_with_mismatched
         "Sig_match.match_sig_with_mismatched: a functor type"
           ~target:(Module_scope.path target : Module_path.t)]
   | Sig { self = sig_self; items; _ } ->
+    (* The path the signature's sealed frames are of, as users see them:
+       [sig_self] but for a seal of an alias, whose [sig_self] is the alias's
+       target ([Compiled_sig.instantiate_top_at]). *)
+    let frames_at = Option.value frames_at ~default:sig_self in
     let view = Module_scope.view viewpoint (Module_scope.path target) in
     let missing ?namespace ~kind ~loc item_name =
       let error : Typecheck_error.Kind.t =
@@ -2388,6 +2510,7 @@ and match_sig_with_mismatched
                { compiled_val with scheme = unexpand_ty compiled_val.scheme }
              in
              match_value
+               ~frames_at
                ~shown
                ~known
                ~equiv_sig:(equivalent_module_types t program ~viewpoint ~rank:0)
@@ -2476,11 +2599,15 @@ and match_sig_with_mismatched
                then sub_sig
                else
                  Compiled_sig.substitute_paths
+                   ~frame_substitution:
+                     [ sub_self, Module_path.child frames_at (Name module_name)
+                     ]
                    t
                    [ sub_self, Module_scope.path sub_target ]
                    sub_sig
              in
              match_sig_with_mismatched
+               ~frames_at:(Module_path.child frames_at (Name module_name))
                ~shown
                ~known
                ~report
@@ -2759,6 +2886,7 @@ let match_implicits
 ;;
 
 let match_sig
+  ?frames_at
   ?(report =
     fun program error ->
       ignore (Program_env.report program error : Error_sink.Reported.t))
@@ -2782,6 +2910,7 @@ let match_sig
          (Invalid_constraint "A structure is not a functor"))
   | Sig _ ->
     match_sig_with_mismatched
+      ?frames_at
       ~report
       ~mismatched_types:(Canonical_name.Hash_set.create ())
       callbacks
@@ -2794,6 +2923,7 @@ let match_sig
 ;;
 
 let match_module
+  ?frames_at
   ?(report =
     fun program error ->
       ignore (Program_env.report program error : Error_sink.Reported.t))
@@ -2808,7 +2938,17 @@ let match_module
   =
   match compiled with
   | Sig _ ->
-    match_sig ~report ~loc callbacks t program ~viewpoint ~path target compiled
+    match_sig
+      ?frames_at
+      ~report
+      ~loc
+      callbacks
+      t
+      program
+      ~viewpoint
+      ~path
+      target
+      compiled
   | Functor { witness = Some witness; _ } ->
     Program_env.note_explained program ~loc witness
   | Functor { witness = None; _ } ->
@@ -2884,4 +3024,26 @@ let check_argument
                 | Some splice -> Syntax_splice.wrap_error splice error
                 | None -> error)
              : Error_sink.Reported.t)))
+;;
+
+let witness_parameter_frames
+  callbacks
+  t
+  program
+  ~viewpoint
+  ~loc
+  ~param_path
+  arg
+  compiled
+  =
+  match_module
+    ~loc
+    callbacks
+    t
+    program
+    ~viewpoint
+    ~path:None
+    arg
+    (rebase t ~target:param_path compiled)
+    ~report:(fun _ _ -> ())
 ;;

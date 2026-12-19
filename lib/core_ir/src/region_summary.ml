@@ -127,6 +127,7 @@ let scan_expr ?(has_env_ptrs = false) (expr : Compiled.Expr.t) =
     | Let { body; in_; _ } | Let_mut { body; in_; _ } ->
       go ~region_depth ~exited_fn_region body;
       go ~region_depth ~exited_fn_region in_
+    | Empty_cell _ -> ()
     | Let_mut_cell { body; in_; placement; _ } ->
       note_placement ~region_depth ~exited_fn_region placement;
       go ~region_depth ~exited_fn_region body;

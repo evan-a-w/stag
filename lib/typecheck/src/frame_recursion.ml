@@ -1,5 +1,12 @@
 open! Import
 
+module Instance = struct
+  type t =
+    { argument : Module_path.t
+    ; type_ : Frames.Instance_type.t -> Type.ty option
+    }
+end
+
 module Pending = struct
   type t =
     { plan : Suspension_plan.t
@@ -11,6 +18,7 @@ module Pending = struct
     ; code_tys : Type.ty list
     ; binder_modes : Mode.Var.t list
     ; own_generic_modes : Int.Set.t
+    ; instances : Instance.t list
     }
 
   let code_modes t = Scheme.modes t.code_tys @ t.binder_modes
@@ -19,7 +27,16 @@ module Pending = struct
      ([arg]'s among them), and the modes those are bound at: all its code is
      lowered at. A pattern's type is its scrutinee's, or within it. Its own
      [let]s have generalised their modes already. *)
-  let create plan ~loc ~ty ~args ~extension ~(arg : Typed.Pattern.t) ~body =
+  let create
+    plan
+    ~loc
+    ~ty
+    ~args
+    ~extension
+    ~instances
+    ~(arg : Typed.Pattern.t)
+    ~body
+    =
     let rec tys acc (e : Typed.Expr.t) =
       List.fold (Typed.Expr.sub_exprs e) ~init:(e.ty :: acc) ~f:tys
     in
@@ -42,6 +59,7 @@ module Pending = struct
           List.filter_map infos ~f:(fun (info : Typed.Ident_info.t) ->
             info.mode)
       ; own_generic_modes = Int.Set.empty
+      ; instances
       }
     in
     { t with
@@ -55,11 +73,42 @@ module Pending = struct
   let coroutine_id t = Suspension_plan.coroutine_id t.plan
 end
 
-let held_tys plan =
+let held_idents plan =
   Suspension_plan.captures plan
   @ List.concat_map (Suspension_plan.suspensions plan) ~f:(fun s -> s.live)
-  |> List.filter_map ~f:(fun ident ->
-    Option.map (Typed.Ident.find_info ident) ~f:(fun info -> info.ty))
+;;
+
+let ty_of ident =
+  Option.map (Typed.Ident.find_info ident) ~f:(fun info -> info.ty)
+;;
+
+let held_tys plan = List.filter_map (held_idents plan) ~f:ty_of
+
+(* The abstract types of the implicit parameters of the code around the literal
+   that what its frame holds by value has, which its instances give it as they
+   give its variables. *)
+let self_types fresh plan =
+  let found = Queue.create () in
+  List.iter (held_idents plan) ~f:(fun ident ->
+    if not
+         (Suspension_plan.is_instance plan ident
+          || Suspension_plan.is_polymorphic ident)
+    then
+      Option.iter (ty_of ident) ~f:(fun ty ->
+        ignore
+          (Type.rewrite_cons
+             ty
+             ~id:(fun () -> Fresh.id fresh)
+             ~needs_rewrite:(fun (name : Canonical_name.t) ->
+               Module_path.is_self name.module_)
+             ~rewrite_con:(fun ~expanding:_ name args ->
+               if Module_path.is_self name.module_
+               then Queue.enqueue found (name, args);
+               `Unchanged)
+           : Type.ty)));
+  Queue.to_list found
+  |> List.stable_dedup ~compare:(fun (a, x) (b, y) ->
+    Type.compare_ty (TCon (a, x)) (TCon (b, y)))
 ;;
 
 let var_ids reached =
@@ -93,7 +142,7 @@ let mark_site_dependent ~frames (pending : Pending.t) ~rank =
            | Scheme.Reached.Ty var -> not (Set.mem tys var.Type.id)
            | Row var -> not (Set.mem tys var.Type.id)
            | Presence var -> not (Set.mem presences var.Type.id))
-    then Frames.mark_site_dependent frames id)
+    then Frames.mark_resumed_through_frame frames id)
 ;;
 
 (* The variables of what the frame holds that are its own: of a rank above
@@ -121,21 +170,112 @@ let bind_tail fresh (pending : Pending.t) ty =
           (error : Unification_error.t)]
 ;;
 
+let rec in_extension extension ty =
+  match Type.canonical_ty extension with
+  | TTuple entries ->
+    List.exists entries ~f:(fun entry -> in_extension entry ty)
+  | _ -> Type.same_ty_structurally extension ty
+;;
+
+let parameters fresh (pending : Pending.t) = function
+  | [] -> []
+  | params ->
+    List.filter_map (self_types fresh pending.plan) ~f:(fun (name, args) ->
+      let%bind.Option self = Module_path.self_id name.module_ in
+      let ty = Type.TCon (name, args) in
+      Option.some_if
+        (List.exists params ~f:(fun (param : Type.Implicit_sig.t) ->
+           Int.equal self param.self)
+         && not (in_extension pending.extension ty))
+        ty)
+;;
+
+let append fresh pending ~rank vars =
+  let tail = Type.TVar (Fresh.var fresh ~rank) in
+  bind_tail fresh pending (TTuple (vars @ [ tail ]));
+  pending.extension_tail <- tail
+;;
+
+let expose_parameters fresh pending ~rank ~implicit_params =
+  match parameters fresh pending implicit_params with
+  | [] -> ()
+  | vars -> append fresh pending ~rank vars
+;;
+
 (* The tail is left of [rank], so that the [let] does not generalise it: those
    around it may add to it. *)
-let extend fresh ~frames pending ~rank =
+let extend fresh ~frames pending ~rank ~implicit_params =
   List.iter pending ~f:(fun (pending : Pending.t) ->
-    (match own_vars fresh pending ~rank with
+    (match
+       own_vars fresh pending ~rank @ parameters fresh pending implicit_params
+     with
      | [] -> Unify.lower_ty ~rank pending.extension_tail
-     | vars ->
-       let tail = Type.TVar (Fresh.var fresh ~rank) in
-       bind_tail fresh pending (TTuple (vars @ [ tail ]));
-       pending.extension_tail <- tail);
+     | vars -> append fresh pending ~rank vars);
     mark_site_dependent ~frames pending ~rank)
 ;;
 
+let rec strip_prefix segments ~prefix =
+  match segments, prefix with
+  | rest, [] -> Some rest
+  | segment :: rest, p :: prefix when Module_path.Segment.equal segment p ->
+    strip_prefix rest ~prefix
+  | _ -> None
+;;
+
+(* The types of the implicit arguments of the code around the literal that its
+   frame holds and its arguments do not give, last in its extension: those of
+   its generic check's own abstract types it holds by value, which every
+   specialisation's check gives too (the arguments' types in place of the
+   abstract ones), so that the frame types of all agree. *)
+let instance_types fresh ~frames (pending : Pending.t) =
+  let id = Pending.coroutine_id pending in
+  let generic =
+    List.exists pending.instances ~f:(fun (instance : Instance.t) ->
+      Module_path.is_self instance.argument)
+  in
+  let refs =
+    if generic
+    then (
+      let refs =
+        List.filter_map (self_types fresh pending.plan) ~f:(fun (name, args) ->
+          if in_extension pending.extension (Type.TCon (name, args))
+          then None
+          else
+            List.find_mapi
+              pending.instances
+              ~f:(fun param (instance : Instance.t) ->
+                let%bind.Option segments =
+                  strip_prefix
+                    name.module_.segments
+                    ~prefix:instance.argument.segments
+                in
+                Option.some_if
+                  (Module_path.Root.equal
+                     name.module_.root
+                     instance.argument.root)
+                  { Frames.Instance_type.param
+                  ; segments
+                  ; name = name.name
+                  ; args
+                  }))
+      in
+      Frames.record_instance_types frames id refs;
+      refs)
+    else Option.value (Frames.instance_types frames id) ~default:[]
+  in
+  List.filter_map refs ~f:(fun (ref : Frames.Instance_type.t) ->
+    let%bind.Option instance = List.nth pending.instances ref.param in
+    instance.type_ ref)
+;;
+
 let close fresh ~frames (pending : Pending.t) =
-  bind_tail fresh pending (TTuple (own_vars fresh pending ~rank:0));
+  bind_tail
+    fresh
+    pending
+    (TTuple
+       (own_vars fresh pending ~rank:0 @ instance_types fresh ~frames pending));
+  Frames.close_literal frames (Pending.coroutine_id pending) ~id:(fun () ->
+    Fresh.id fresh);
   mark_site_dependent ~frames pending ~rank:0
 ;;
 
@@ -171,7 +311,7 @@ let holds_frame type_env fresh ~frames ~id ty =
           | Some info ->
             (match Coroutine_frame_info.held_at info fresh ~args with
              | Some held ->
-               List.exists held ~f:(fun ty ->
+               List.exists held ~f:(fun (_, ty) ->
                  go_in ~within:(literal :: within) ty)
              | None -> false))
       | TFrame { id = Sealed _; args } ->
@@ -243,5 +383,5 @@ let generalized ~frames pending =
            Mode.Var.is_generic var
            && (not (Set.mem pending.own_generic_modes id))
            && not (Set.mem named id))
-      then Frames.mark_site_dependent frames id))
+      then Frames.mark_resumed_through_frame frames id))
 ;;

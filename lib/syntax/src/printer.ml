@@ -367,6 +367,7 @@ end
 let rec type_expr roots ~prec (t : Type_expr.t) =
   match t.txt with
   | Var name -> tyvar name
+  | Wildcard -> text "_"
   | Con (p, []) -> decl_path roots p
   | Con (p, args) ->
     decl_path roots p
@@ -483,7 +484,11 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
      | Some f -> parens body ^^ text "[" ^^ frame_doc roots f ^^ text "]")
 
 and frame_doc roots : Type_expr.Frame.t -> Doc.t = function
-  | Wildcard -> text "_"
+  | Wildcard ability ->
+    text
+      (match Frame_ability.to_string ability with
+       | None -> "_"
+       | Some ability -> "_ : " ^ ability)
   | Type ty -> type_expr roots ~prec:0 ty
 
 and mode_doc mode = text (" @ " ^ Mode_expr.to_string mode)
@@ -599,7 +604,7 @@ and starts_with_record (t : Type_expr.t) =
   | Constrained (first, _)
   | Bounded (first, _)
   | Modality (first, _) -> starts_with_record first
-  | Var _ | Con _
+  | Var _ | Wildcard | Con _
   | Tuple []
   | Code _
   | Variant _
@@ -628,7 +633,7 @@ and starts_with_splice (t : Type_expr.t) =
   | Constrained (first, _)
   | Bounded (first, _)
   | Modality (first, _) -> starts_with_splice first
-  | Var _ | Con _
+  | Var _ | Wildcard | Con _
   | Tuple []
   | Code _
   | Record _

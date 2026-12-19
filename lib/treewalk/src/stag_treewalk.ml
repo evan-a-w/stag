@@ -1,5 +1,6 @@
 open! Import
 include Treewalk
+module Type_subst = Type_subst
 
 let interpreter = (module Treewalk : Interpreter_intf.S)
 let to_interpreter t = Interpreter.T ((module Treewalk), t)

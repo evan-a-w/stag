@@ -44,6 +44,8 @@ type t =
   | Alloc_exn_string_len
   | Exn_id
   | Exn_fresh_id
+  | Test_exn_fresh_id
+  | Test_exn_field
   | Take_pending_exn
   | Match_failure
   | Reached_error
@@ -55,7 +57,8 @@ type t =
   | Code_erase_run
   | Jit_run
   | Data_stack_contains
-  | Test_start_index
+  | Test_init
+  | Test_next_index
   | Test_marker
   | Test_marker_exn
   | Bench_next_session

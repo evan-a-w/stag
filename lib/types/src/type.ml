@@ -2365,7 +2365,7 @@ let iter_scoped_paths_row row ~f =
   iter_scoped_paths ~f (stack_ Iter_start.Row row) [@nontail]
 ;;
 
-let iter_cons_ty ty ~f =
+let iter_nominals_ty ty ~con ~frame =
   let visited = stack_ { Visited.unremembered = 64; table = Null } in
   let rec iter_ty ty =
     match ty with
@@ -2375,7 +2375,7 @@ let iter_cons_ty ty ~f =
       else Ok ()
     | TVar _ -> Ok ()
     | TCon (cn, args) ->
-      (match f cn with
+      (match con cn with
        | Error _ as err -> err
        | Ok () -> iter_args args)
     | TArrow (ty1, ty2, _) ->
@@ -2385,7 +2385,10 @@ let iter_cons_ty ty ~f =
     | TTuple tys -> iter_tys tys
     | TCoroutine { arg; yield; ret; frame; modes = _ } ->
       iter_tys [ arg; yield; ret; frame ]
-    | TFrame { id = _; args } -> iter_tys args
+    | TFrame { id; args } ->
+      (match frame id with
+       | Error _ as err -> err
+       | Ok () -> iter_tys args)
     | TCode { inner; context; mode = _ } ->
       (match iter_ty inner with
        | Ok () -> iter_row context
@@ -2472,6 +2475,9 @@ let iter_cons_ty ty ~f =
   in
   iter_ty ty [@nontail]
 ;;
+
+let iter_cons_ty ty ~f = iter_nominals_ty ty ~con:f ~frame:(fun _ -> Ok ())
+let iter_frames_ty ty ~f = iter_nominals_ty ty ~con:(fun _ -> Ok ()) ~frame:f
 
 let has_weak_variable ty =
   let visited = stack_ { Visited.unremembered = 64; table = Null } in
@@ -4254,6 +4260,9 @@ module Printer = struct
     ; crosses_access : ty -> bool
     ; curried_moded : bool
     ; signature : bool
+    ; frame_ability : ty -> Frame_ability.t
+        (* With [signature], what a literal's frame (a [TFrame]) allows, which
+           its [_] says. *)
     ; exact : bool
     ; mutable relation : Mode_relation.t
     ; mutable side_polarities : Variance.t Int.Table.t
@@ -4275,6 +4284,7 @@ module Printer = struct
     ?(curried_moded = false)
     ?(polar = false)
     ?(exact = false)
+    ?(frame_ability = fun _ -> Frame_ability.Opaque)
     ()
     =
     { type_name
@@ -4312,6 +4322,7 @@ module Printer = struct
     ; crosses_access
     ; curried_moded
     ; signature
+    ; frame_ability
     ; exact
     ; relation = Submode
     ; side_polarities = Int.Table.create ()
@@ -5463,7 +5474,11 @@ module Printer = struct
       in
       let yield_str = moded ~polarity ~position:`Res yield modes.yield in
       let frame_str =
-        ty_to_string ~polarity:Invariant ~crossing t ~prec:0 frame
+        match canonical_ty frame, polarity with
+        | TFrame _, (Contravariant | Invariant | Bivariant) when t.signature ->
+          (* Only a frame a value gives is sealed, with what it allows. *)
+          "_"
+        | _ -> ty_to_string ~polarity:Invariant ~crossing t ~prec:0 frame
       in
       let unboxed_closure =
         is_never ret
@@ -5479,12 +5494,26 @@ module Printer = struct
           (moded ~polarity ~position:`Res ret modes.ret)
           frame_str
     (* A literal's frame has no name: written [_] in an interface, which seals
-       it ([Type_env]'s frame wildcards). *)
-    | TFrame _ when t.signature -> "_"
+       it ([Type_env]'s frame wildcards), with what it allows. *)
+    | TFrame { id; args = _ } as frame when t.signature ->
+      let ability =
+        match id with
+        | Sealed { ability; _ } -> ability
+        | Literal _ -> t.frame_ability frame
+      in
+      (match Frame_ability.to_string ability with
+       | None -> "_"
+       | Some ability -> "_ : " ^ ability)
     | TFrame { id = Literal { loc; id = _ }; args = _ } ->
       sprintf "<coroutine at %s>" (Loc.to_string loc)
-    | TFrame { id = Sealed { value; index }; args = _ } ->
-      sprintf "<frame %d of %s>" index (Canonical_name.to_string value)
+    | TFrame { id = Sealed { value; index; ability }; args = _ } ->
+      sprintf
+        "<frame %d of %s%s>"
+        index
+        (Canonical_name.to_string value)
+        (match Frame_ability.to_string ability with
+         | None -> ""
+         | Some ability -> " : " ^ ability)
     | TCode { inner; context; mode } ->
       let prec =
         if mode_side_present ~crossing t mode ~ty:inner ~position:`Code

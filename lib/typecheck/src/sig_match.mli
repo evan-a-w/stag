@@ -42,9 +42,13 @@ end
 (** Checks the compiled signature [compiled] (instantiated at [target]'s path)
     against what [target] defines as seen from [viewpoint], where [path] names
     it, if a path does. [target] is a structure (a functor's is its body's), so
-    a functor type is reported at [loc]. *)
+    a functor type is reported at [loc]. The frames the signature seals are
+    recorded as the frames of [frames_at]'s values (by default, the signature's
+    own path): of the sealed module users see, where [target] is what it
+    aliases. *)
 val match_sig
-  :  ?report:(Program_env.t -> Typecheck_error.t -> unit)
+  :  ?frames_at:Module_path.t
+  -> ?report:(Program_env.t -> Typecheck_error.t -> unit)
   -> loc:Loc.t
   -> Callbacks.t
   -> Fresh.t
@@ -58,7 +62,8 @@ val match_sig
 (** As [match_sig], for a [target] that may be a functor, which a functor type
     is matched against. *)
 val match_module
-  :  ?report:(Program_env.t -> Typecheck_error.t -> unit)
+  :  ?frames_at:Module_path.t
+  -> ?report:(Program_env.t -> Typecheck_error.t -> unit)
   -> loc:Loc.t
   -> Callbacks.t
   -> Fresh.t
@@ -102,6 +107,20 @@ val check_argument
   -> cut_only:bool
   -> param:string
   -> functor_:string
+  -> Module_scope.t
+  -> Compiled_sig.t
+  -> unit
+
+(** Matches a functor's argument against its parameter's signature as seen in
+    the instance, at [param_path], for what the frames the signature seals stand
+    for there: the argument's. Mismatches are [check_argument]'s to report. *)
+val witness_parameter_frames
+  :  Callbacks.t
+  -> Fresh.t
+  -> Program_env.t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> param_path:Module_path.t
   -> Module_scope.t
   -> Compiled_sig.t
   -> unit

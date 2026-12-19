@@ -7,14 +7,6 @@ module Param : sig
     }
 end
 
-module Pending_implicit : sig
-  type t =
-    { min_unbound_rank : unit -> Type.Rank.t option
-    ; targets : unit -> Type.ty list
-    ; settle : escaping_ids:Int.Hash_set.t option -> unit
-    }
-end
-
 module Local_implicit_fun : sig
   type t =
     { stamp : int
@@ -38,6 +30,18 @@ module Local_implicit_fun : sig
     ; def_module : Module_scope.t
     ; def_functor_body_binding : string
     ; def_functor_body_sites : (Syntax.Expr.t -> int list option) option
+    ; def_instance_params : Instance_param.t list
+    }
+end
+
+(** Where the choices of implicit arguments in a toplevel's code are recorded:
+    its generic check records them, its specialisations (and those of the local
+    implicit functions in it) replay them, so that a specialisation runs the
+    code the generic check typed. *)
+module Implicit_choices : sig
+  type t =
+    { template : Canonical_name.t
+    ; replay : bool
     }
 end
 
@@ -77,7 +81,11 @@ end
 module Local_spec_key : sig
   type t =
     { id : int
-    ; args : Implicit_resolve.Resolved.Key.t list
+    ; args :
+        [ `Exact of Implicit_resolve.Resolved.Key.t
+        | `Evidence of Local_module.Evidence_site.t
+        ]
+          list
     ; row_keys : Type_key.row list
     ; row_args :
         (int * string * Canonical_name.t * Implicit_resolve.Resolved.Key.t) list
@@ -85,6 +93,35 @@ module Local_spec_key : sig
   [@@deriving compare, equal, hash, sexp_of]
 
   include Hashable.S_plain with type t := t
+end
+
+module Inline_call : sig
+  module Slot : sig
+    type t =
+      { index : int
+      ; demand : int option
+      }
+  end
+
+  module Component : sig
+    type t
+
+    val create : unit -> t
+    val propagate : t -> (unit -> unit) -> unit
+    val on_finish : t -> (unit -> unit) -> unit
+
+    (** A component closes when its owner releases it and every deferred
+        implicit call has settled, even those forwarded to an outer scope. *)
+    val defer : t -> ('a -> unit) -> 'a -> unit
+
+    val release : t -> unit
+  end
+
+  type t =
+    { modules : Local_module.t list
+    ; forward : (Slot.t -> unit) -> unit
+    ; call : (Slot.t list -> Env.Entry.t -> Typed.Expr.t) -> Typed.Expr.t
+    }
 end
 
 type t =
@@ -97,8 +134,10 @@ type t =
   ; local_implicits : Implicit_resolve.Local_implicit.t list list
   ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
-  ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
+  ; local_spec_memo : Inline_call.t Local_spec_key.Table.t
+  ; evidence_component : Inline_call.Component.t option
   ; local_struct : Local_module.t option
+  ; expanding_functors : Module_path.Set.t
   ; implicit_instance : Type_env.Implicit_instance.t option
   (** Of the implicit module whose body an application of it checks. *)
   ; quote : quote option
@@ -108,6 +147,8 @@ type t =
   ; in_expect_test : bool
   ; in_generic_implicit_body : bool
   ; in_functor_specialization : bool
+  ; instance_params : Instance_param.t list
+  (** Of the functions around the code, outermost first. *)
   ; generated : Generated.t option
   ; syntax_splice : Syntax_splice.t option
   ; macro_depth : int
@@ -126,15 +167,22 @@ type t =
   ; pending_splices : Pending_splices.t
   (** Of the innermost binding group being checked: the definition of a [let] or
       a toplevel, or code outside any. *)
-  ; pending_implicits : Pending_implicit.t Queue.t
+  ; pending_implicits : Pending_implicits.t
   ; functor_body_binding : string
   ; functor_body_sites : (Syntax.Expr.t -> int list option) option
   ; functor_body_site : int list option
+  ; implicit_choices : Implicit_choices.t option
+  (** Of code not in a functor's body whose implicit arguments are indexed by
+      [functor_body_sites]: of the toplevel whose generic check chooses them. *)
   ; expansion : bool (** See [Reporter.expansion]. *)
   ; warnings : Warning.Settings.t
   (** At the code: those of its module, changed by enclosing [warning]
       attributes. *)
   ; yield_target : Yield_target.t
+  ; chosen_into : Chosen_modules.t list
+  (** Of the code the code is in whose implicit arguments are collected (the
+      coroutine literals and the definitions of locals around it): each gets
+      what is chosen here. *)
   ; check_modes : bool
   (** [false] only in [check_run_code], where static checking has already
       verified modes and run-time elaboration only needs types for lowering. *)
@@ -162,12 +210,17 @@ val find_local_implicit_by_name
 
 val add_local_implicit_fun : t -> Local_implicit_fun.t -> t
 val find_local_implicit_fun : t -> string -> Local_implicit_fun.t option
-val add_pending_implicit : t -> Pending_implicit.t -> unit
+val add_pending_implicit : t -> Pending_implicits.Item.t -> unit
+
+(** See [Pending_implicits.add_check]. *)
+val add_pending_check : t -> (unit -> unit) -> unit
 
 (** Settles pending splices and deferred implicit obligations until quiescent.
-    When [bubble_to] is given (inside a nested [let]), obligations whose target
-    types mention an unbound variable of rank [<= bubble_to.rank] are bubbled up
-    to [bubble_to.pending_implicits] rather than settled prematurely. *)
+    When [bubble_to] is given (inside a nested [let]), obligations awaiting a
+    recursive definition or mentioning an unbound variable of rank
+    [<= bubble_to.rank] are bubbled up to [bubble_to.pending_implicits] rather
+    than settled prematurely, with the checks; without [bubble_to], the checks
+    then run. *)
 val settle_pending : ?bubble_to:t -> ?escaping_tys:Type.ty list -> t -> unit
 
 val local_lookup : t -> Type_env.Local_lookup.t
@@ -217,6 +270,11 @@ val embeddable
   -> finality:Var_layout.Finality.t
   -> [ `No | `Wait | `Yes ]
 
+(** The scope of compile-time code (a splice's or a macro's) written outside any
+    quote in [t]: run while [t] is checked, so not part of a generic body that
+    only its specialisations run, even where [t] is. *)
+val compile_time_outside : t -> t
+
 val fresh_ty : Fresh.t -> t -> Type.ty
 val join_ty : Fresh.t -> t -> Type.ty
 val fresh_row : Fresh.t -> t -> Type.row
@@ -246,9 +304,11 @@ val mode_var : t -> Syntax.Mode_expr.Var_name.t -> loc:Loc.t -> Mode.Var.t
 val unifies : Fresh.t -> t -> ty1:Type.ty -> ty2:Type.ty -> loc:Loc.t -> bool
 
 (** Like [unifies], but what has [lower] may be used as an [upper]: the modes in
-    them are related by variance. *)
+    them are related by variance. Types are seen from [viewpoint] (default [t]'s
+    module). *)
 val subtypes
-  :  Fresh.t
+  :  ?viewpoint:Module_scope.t
+  -> Fresh.t
   -> t
   -> lower:Type.ty
   -> upper:Type.ty

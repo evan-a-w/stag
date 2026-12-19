@@ -6,7 +6,7 @@ type t =
   { module_ : Module_path.t
   ; name : string
   }
-[@@deriving compare, equal, hash, sexp_of]
+[@@deriving bin_io, compare, equal, hash, sexp_of]
 
 include Hashable.S_plain with type t := t
 include Comparable.S_plain with type t := t

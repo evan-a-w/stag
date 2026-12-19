@@ -156,6 +156,10 @@ let eval
     let hdr = Memory.load_addr args.(0).Arg.addr in
     Memory.store_64 dst (Int64_u.of_int (Array_mem.length hdr));
     Ok ()
+  | Array_capacity ->
+    let hdr = Memory.load_addr args.(0).Arg.addr in
+    Memory.store_64 dst (Int64_u.of_int (Array_mem.capacity hdr));
+    Ok ()
   | Array_get ->
     let arr = args.(0).Arg.addr in
     let idx = Memory.load_64 args.(1).Arg.addr in

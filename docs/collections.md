@@ -9,8 +9,8 @@ A hash is for in-memory use and can change between releases.
 ```ocaml
 module By_length : Hash with type t = string = struct
   type t = string
-  let hash (s : string @ local) = Core.String.length s
-  let equal (a : string @ local) (b : string @ local) =
+  let hash (s : string @ local read_only) = Core.String.length s
+  let equal (a : string @ local read_only) (b : string @ local read_only) =
     Core.Int.equal (hash a) (hash b)
 end
 
