@@ -526,12 +526,10 @@ module Inline_evidence = struct
                   let entry = Scope.entry base ~ident ~scheme ~mode in
                   let slot = { Scope.Inline_call.Slot.index = slot; demand } in
                   Queue.enqueue params (retain, slot, (ident, scheme, arg_mode));
-                  Option.iter
-                    component
-                    ~f:(fun (c : Scope.Inline_call.component) ->
-                      Queue.enqueue c.work (fun () ->
-                        if retain ()
-                        then Queue.iter edges ~f:(fun send -> send slot)));
+                  Option.iter component ~f:(fun c ->
+                    Scope.Inline_call.Component.propagate c (fun () ->
+                      if retain ()
+                      then Queue.iter edges ~f:(fun send -> send slot)));
                   entry
                 in
                 let entry =
@@ -5675,12 +5673,7 @@ and specialize_inline_expr
             @@ fun () ->
             let component, owner =
               match caller_scope.evidence_component, quantified with
-              | None, true ->
-                ( Some
-                    { Scope.Inline_call.work = Queue.create ()
-                    ; finish = Queue.create ()
-                    }
-                , true )
+              | None, true -> Some (Scope.Inline_call.Component.create ()), true
               | existing, _ -> existing, false
             in
             let spec_base = { spec_base with evidence_component = component } in
@@ -5891,7 +5884,7 @@ and specialize_inline_expr
                         Typed.Expr.Settled_splice.create
                           ~code:(expr_node ~loc (Error []) ty)
                       in
-                      Queue.enqueue c.finish (fun () ->
+                      Scope.Inline_call.Component.on_finish c (fun () ->
                         Typed.Expr.Settled_splice.settle hole (emit ()));
                       expr_node ~loc (Settled_splice hole) ty
                     | _ -> emit ())
@@ -5910,13 +5903,7 @@ and specialize_inline_expr
               in
               allocation := made;
               (match component with
-               | Some c when owner ->
-                 (* Propagate each demand once per member before freezing any
-                    argument list, including those of callers already checked. *)
-                 while not (Queue.is_empty c.work) do
-                   (Queue.dequeue_exn c.work) ()
-                 done;
-                 Queue.iter c.finish ~f:(fun finish -> finish ())
+               | Some c when owner -> Scope.Inline_call.Component.release c
                | _ -> ());
               if quantified
               then expr
@@ -6745,6 +6732,16 @@ and instantiate_and_defer_implicit
                             modules"))))
           in
           Typed.Expr.Settled_splice.settle settled (specialise ())
+      in
+      let settle =
+        match scope.evidence_component with
+        | None -> settle
+        | Some component ->
+          let run =
+            Scope.Inline_call.Component.defer component (fun escaping_tys ->
+              settle ~escaping_tys)
+          in
+          fun ~escaping_tys -> run escaping_tys
       in
       let settle ~escaping_tys =
         match awaiting with

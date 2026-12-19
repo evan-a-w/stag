@@ -104,10 +104,39 @@ module Inline_call = struct
       }
   end
 
-  type component =
-    { work : (unit -> unit) Queue.t
-    ; finish : (unit -> unit) Queue.t
-    }
+  module Component = struct
+    type t =
+      { work : (unit -> unit) Queue.t
+      ; finish : (unit -> unit) Queue.t
+      ; mutable pending : int
+      }
+
+    let create () =
+      { work = Queue.create (); finish = Queue.create (); pending = 1 }
+    ;;
+
+    let propagate t f = Queue.enqueue t.work f
+    let on_finish t f = Queue.enqueue t.finish f
+
+    let release t =
+      t.pending <- t.pending - 1;
+      if t.pending = 0
+      then (
+        (* Propagate each demand once per member before freezing any argument
+           list, including those of callers already checked. *)
+        while not (Queue.is_empty t.work) do
+          (Queue.dequeue_exn t.work) ()
+        done;
+        Queue.iter t.finish ~f:(fun finish -> finish ()))
+    ;;
+
+    let defer t f =
+      t.pending <- t.pending + 1;
+      fun x ->
+        f x;
+        release t
+    ;;
+  end
 
   type t =
     { modules : Local_module.t list
@@ -127,7 +156,7 @@ type t =
   ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
   ; local_spec_memo : Inline_call.t Local_spec_key.Table.t
-  ; evidence_component : Inline_call.component option
+  ; evidence_component : Inline_call.Component.t option
   ; local_struct : Local_module.t option
   ; expanding_functors : Module_path.Set.t
   ; implicit_instance : Type_env.Implicit_instance.t option

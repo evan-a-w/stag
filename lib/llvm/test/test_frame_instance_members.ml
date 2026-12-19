@@ -277,6 +277,33 @@ let _ = start 4
 |}
 ;;
 
+let%expect_test "nested quantified call waits for an outer constraint" =
+  diff_source
+    ~js:true
+    {|
+module type Id = sig
+  type t
+  val id : 'a -> 'a
+end
+let relay {S : Id} (x : S.t) = S.id x
+let g {S : Id} (x : S.t) = relay x
+let start (n : int) x =
+  let implicit module Local : Id with type t = int = struct
+    type t = int
+    let id x = print_endline (Int.to_string n); x
+  end in
+  let f {S : Id} (a : S.t) = let _ = S.id a in g x in
+  let y = f 7 in
+  print_endline (Int.to_string (Int.add x y))
+let _ = start 7 2
+|};
+  [%expect {|
+    7
+    7
+    4
+  |}]
+;;
+
 let%expect_test "quantified evidence forwarded through a recursive component" =
   diff_source
     ~js:true
@@ -618,5 +645,93 @@ let _ =
     12
     12
     2
+    |}]
+;;
+
+let%expect_test "sibling implicit calls wait for independent outer constraints" =
+  let source =
+    {|
+module type Id = sig
+  type t
+  val id : 'a -> 'a
+end
+let use {S : Id} (x : S.t) = S.id x
+let start n x y =
+  let implicit module Local : Id with type t = int = struct
+    type t = int
+    let id x = print_endline (Int.to_string n); x
+  end in
+  let f {S : Id} (a : S.t) = let _ = S.id a in (use x, use y) in
+  let pair = f 7 in
+|}
+  in
+  diff_source
+    ~js:true
+    (source
+     ^ {|
+  let _ : int = x in
+  let _ : int = y in
+  match pair with (a, b) -> print_endline (Int.to_string (Int.add a b))
+let _ = start 7 2 3
+|}
+    );
+  [%expect {|
+    7
+    7
+    7
+    5
+  |}];
+  print_check_errors
+    (source
+     ^ {|
+  let _ : int = x in
+  let _ : string = y in
+  pair
+let _ = start 7 2 "missing"
+|}
+    );
+  [%expect {| No implicit `Id` found for string |}]
+;;
+
+let%expect_test "missing implicit arguments in ordinary and generic calls" =
+  let source =
+    {|
+module type Id = sig
+  type t
+  val id : 'a -> 'a
+end
+let both {A : Id} {B : Id} (x : A.t) (y : B.t) = (A.id x, B.id y)
+|}
+  in
+  let test call =
+    print_check_errors
+      (source
+       ^ {|
+let start (n : int) x y =
+  let implicit module Local : Id with type t = int = struct
+    type t = int
+    let id x = print_endline (Int.to_string n); x
+  end in
+  let pair = |}
+       ^ call
+       ^ {| in
+  let _ : string = x in
+  let _ : bool = y in
+  pair
+let _ = start 7 "first" true
+|}
+      )
+  in
+  test "both x y";
+  [%expect
+    {|
+    No implicit `Id` found for string
+    No implicit `Id` found for bool
+    |}];
+  test "let f {S : Id} (a : S.t) = let _ = S.id a in both x y in f 7";
+  [%expect
+    {|
+    No implicit `Id` found for string
+    No implicit `Id` found for bool
     |}]
 ;;

@@ -303,7 +303,9 @@ let at_site (scope : Scope.t) ~loc ~slot ~search ~replay =
       match
         Option.bind key ~f:(Program_env.find_implicit_body_choice scope.program)
       with
-      | Some decision -> replay ~specialized:true (Some decision)
+      | Some (Ok decision) -> replay ~specialized:true (Some decision)
+      | Some (Error reported) ->
+        Error (Typecheck_error.already_reported reported)
       | None ->
         (* The generic check made every choice its specialisations make. *)
         Error
@@ -317,10 +319,19 @@ let at_site (scope : Scope.t) ~loc ~slot ~search ~replay =
                        (template : Canonical_name.t)
                        (key : Program_env.Implicit_body_key.t option)]))))
     else (
-      let%map.Result value, decision = search () in
-      Option.iter key ~f:(fun key ->
-        Program_env.record_implicit_body_choice scope.program key decision);
-      value)
+      match key with
+      | None -> Result.map (search ()) ~f:fst
+      | Some key ->
+        let result =
+          Result.map_error (search ()) ~f:(fun err -> Scope.report scope err)
+        in
+        Program_env.record_implicit_body_choice
+          scope.program
+          key
+          (Result.map result ~f:snd);
+        Result.map_error
+          (Result.map result ~f:fst)
+          ~f:Typecheck_error.already_reported)
   | Some _, None ->
     let key =
       Option.map scope.functor_body_site ~f:(fun site ->

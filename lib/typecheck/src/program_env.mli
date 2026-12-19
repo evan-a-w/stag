@@ -133,6 +133,10 @@ module Implicit_body_key : sig
   include Hashable.S_plain with type t := t
 end
 
+module Implicit_body_choice : sig
+  type t = (Implicit_evidence.Decision.t, Error_sink.Reported.t) Result.t
+end
+
 (** A site of the code of a toplevel ([Template]) or of a functor's body. *)
 module Body_site : sig
   type t =
@@ -297,8 +301,7 @@ type t = private
   ; sig_macros : Sig_macro.t list Loc.Table.t
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
-  ; implicit_body_choices :
-      Implicit_evidence.Decision.t Implicit_body_key.Table.t
+  ; implicit_body_choices : Implicit_body_choice.t Implicit_body_key.Table.t
   (** What the generic check of a toplevel's code chose for its implicit
       arguments, which its specialisations replay. *)
   ; frame_members : Held_members.t Body_site.Table.t
@@ -777,14 +780,15 @@ val find_functor_body_implicit
 val record_implicit_body_choice
   :  t
   -> Implicit_body_key.t
-  -> Functor_body_implicit_val.resolved
+  -> Implicit_body_choice.t
   -> unit
 
-(** What the generic check chose at [key], if it always chose the same. *)
+(** An unsuccessful choice carries its diagnostic. A missing entry means the
+    generic check did not visit this site. *)
 val find_implicit_body_choice
   :  t
   -> Implicit_body_key.t
-  -> Functor_body_implicit_val.resolved option
+  -> Implicit_body_choice.t option
 
 (** Records the [Frame_members.t] the generic check of the code at [key]
     decided. *)
