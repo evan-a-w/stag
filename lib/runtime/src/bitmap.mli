@@ -79,6 +79,9 @@ val intersects : t -> t -> bool
 (** Iterates set bit indices in ascending order. *)
 val iter_set : t -> f:(int -> unit) -> unit
 
+(** Iterates the maximal runs of set bits in ascending order. *)
+val iter_set_runs : t -> f:(first:int -> count:int -> unit) -> unit
+
 val to_word_indices : t -> int list
 
 (** Maximum word count for an inline header bitmap (50 words = 400 bytes). *)

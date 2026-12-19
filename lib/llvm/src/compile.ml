@@ -1,7 +1,13 @@
 open! Import
 
-let emit_llvm_ir ?(freestanding = false) ?(runtime_codegen = false) program =
+let emit_llvm_ir
+  ?(freestanding = false)
+  ?(runtime_codegen = false)
+  ?gc_debug
+  program
+  =
   Emit.emit_text
+    ?gc_debug
     ~freestanding
     ~linking:(if runtime_codegen then Exported_program else Program)
     program

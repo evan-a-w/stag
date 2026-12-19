@@ -7737,7 +7737,8 @@ static void *code_erase_run_impl(stag_rt_t *rt,
   free(body.buf);
   free(cap_tys);
   ser_ptr_table_free(&body.tys);
-  *dst_ast_bytes_p = stag_rt_string_alloc(rt, (const char *)out.buf, out.len);
+  void **ast_bytes = stag_rt_shadow_push(rt, 1U);
+  *ast_bytes = stag_rt_string_alloc(rt, (const char *)out.buf, out.len);
   free(out.buf);
 
   size_t num_refs = body.refs.len;
@@ -7784,6 +7785,8 @@ static void *code_erase_run_impl(stag_rt_t *rt,
   }
   ser_ptr_table_free(&body.refs);
   ser_ptr_table_free(&body.caps);
+  *dst_ast_bytes_p = *ast_bytes;
+  stag_rt_shadow_pop(rt, 1U);
   return block;
 }
 

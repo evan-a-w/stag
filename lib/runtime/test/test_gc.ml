@@ -1,9 +1,6 @@
 open! Import
 module Addr = Memory.Addr
 
-(* Collections only when asked for. *)
-let manual = { Rt.Gc_config.space_overhead = 100; min_words = Int.max_value }
-
 let normalize_addrs s =
   let len = String.length s in
   let buf = Buffer.create len in

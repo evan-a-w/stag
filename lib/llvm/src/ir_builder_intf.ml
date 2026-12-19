@@ -11,6 +11,7 @@ module Fn_attr = struct
   type t =
     | Noreturn
     | Returns_twice
+    | Cold
   [@@deriving sexp_of, compare, equal]
 end
 
@@ -236,6 +237,15 @@ module type S = sig
     -> unit
 
   val build_memset_zero : t -> volatile:bool -> dst:value -> bytes:value -> unit
+
+  (** Sets [bytes] bytes at [dst] to [byte], a signed 8-bit value. *)
+  val build_memset
+    :  t
+    -> volatile:bool
+    -> dst:value
+    -> byte:int
+    -> bytes:value
+    -> unit
 
   (** An empty inline [asm] using [value], which the optimiser has to compute
       and can't see through, and which may read and write any memory. *)

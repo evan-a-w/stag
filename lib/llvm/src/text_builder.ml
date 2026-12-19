@@ -115,6 +115,7 @@ let param_attr_to_string = function
 let fn_attr_to_string = function
   | Fn_attr.Noreturn -> "noreturn"
   | Returns_twice -> "returns_twice"
+  | Cold -> "cold"
 ;;
 
 let call_conv_prefix = function
@@ -466,16 +467,21 @@ let build_memcpy t ~volatile ~dst ~src ~bytes =
        vol)
 ;;
 
-let build_memset_zero t ~volatile ~dst ~bytes =
+let build_memset t ~volatile ~dst ~byte ~bytes =
   t.needs_memset <- true;
   let vol = if volatile then "true" else "false" in
   emit_instr
     t
     (sprintf
-       "  call void @llvm.memset.p0.i64(ptr %s, i8 0, i64 %s, i1 %s)"
+       "  call void @llvm.memset.p0.i64(ptr %s, i8 %d, i64 %s, i1 %s)"
        dst
+       byte
        bytes
        vol)
+;;
+
+let build_memset_zero t ~volatile ~dst ~bytes =
+  build_memset t ~volatile ~dst ~byte:0 ~bytes
 ;;
 
 let build_opaque t ty v =

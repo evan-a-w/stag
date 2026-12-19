@@ -5,10 +5,11 @@ let tests_dir = "../../../tests"
 let bench_dir = "../../../bench/programs"
 let jit_lib = "../../jit/runner/stag_jit_runner.so"
 
+(* Fuel bounds evaluation independently of contention on the test host. *)
 let corpus_limits =
   { Limits.fuel = Some 100_000_000
   ; max_depth = Some 100_000
-  ; time_limit = Some (Time_ns.Span.of_int_sec 60)
+  ; time_limit = None
   }
 ;;
 

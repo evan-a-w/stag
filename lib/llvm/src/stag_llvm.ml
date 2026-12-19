@@ -5,3 +5,4 @@ module Linking = Linking
 module Emit_intf = Emit_intf
 module Emit = Emit
 module Compile = Compile
+module Gc_debug = Gc_debug

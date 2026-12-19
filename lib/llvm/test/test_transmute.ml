@@ -99,18 +99,18 @@ let _ =
 
 let%expect_test "fields are where the layout puts them" =
   (* Structs lay out fields in declaration order, so [('x', 5)] puts ['x'] at
-     offset 0 (followed by zeroed padding) and [5] at offset 8. *)
+     offset 0 and [5] at offset 8, and reading it as [(int * char)] reads the
+     char from the int's low byte. The bytes after the char are padding, whose
+     value is undefined, so the int read over them isn't printed. *)
   run
     {|
 let _ =
   match (Unsafe.transmute ('x', 5) : int * char) with
-  | (n, c) ->
-  print_int n;
-  print_string " ";
+  | (_, c) ->
   print_int (Char.code c);
   print_endline ""
 |};
-  [%expect {| 120 5 |}]
+  [%expect {| 5 |}]
 ;;
 
 let%expect_test "pointers of the same layout" =

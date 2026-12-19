@@ -2,8 +2,6 @@ open! Import
 open Layout_helpers
 module Addr = Memory.Addr
 
-let manual = { Rt.Gc_config.space_overhead = 100; min_words = Int.max_value }
-
 let%expect_test "mixed layout GC: Inline_bitmap, Desc_fixed (>50w), \
                  Desc_array, mixed shadow frames & globals"
   =

@@ -17,7 +17,18 @@ static const char *const k_default_exn_names[4] = {
 };
 
 /* Single default global runtime instance used by compiled Stag binaries. */
-static stag_rt_t *g_default_rt = NULL;
+stag_rt_t *stag_rt_default_instance = NULL;
+
+/* Without a default runtime, top = limit = NULL sends compiled code's pushes
+ * to the slow path, which fails. */
+static struct stag_shadow_stack_abi g_shadow_stack_none;
+
+struct stag_shadow_stack_abi *stag_shadow_current = &g_shadow_stack_none;
+
+void stag_rt_set_default(stag_rt_t *rt) {
+  stag_rt_default_instance = rt;
+  stag_shadow_current = (rt != NULL) ? &rt->ss.abi : &g_shadow_stack_none;
+}
 
 /* =========================================================================
  * Runtime Lifecycle
@@ -28,11 +39,13 @@ stag_rt_t *stag_rt_create(void) {
   if (rt == NULL) {
     stag_rt_fatal("out of memory (stag_rt_create)");
   }
+  bool debug = getenv(STAG_GC_DEBUG_ENV_VAR) != NULL;
+  rt->debug.junk_freed = debug;
   stag_heap_init_rt(rt);
   stag_static_init_rt(rt);
   stag_desc_pool_init_rt(rt);
   stag_stack_init_rt(rt);
-  stag_gc_init_rt(rt);
+  stag_gc_init_rt(rt, debug);
   stag_exn_init_rt(rt);
   rt->next_quote_stamp = STAG_INITIAL_QUOTE_STAMP;
   rt->argc = 0;
@@ -45,8 +58,8 @@ void stag_rt_destroy(stag_rt_t *rt) {
   if (rt == NULL) {
     return;
   }
-  if (rt == g_default_rt) {
-    g_default_rt = NULL;
+  if (rt == stag_rt_default_instance) {
+    stag_rt_set_default(NULL);
   }
   if (rt->initialized) {
     stag_heap_finalize_handles_rt(rt);
@@ -64,33 +77,24 @@ void stag_rt_destroy(stag_rt_t *rt) {
 }
 
 stag_rt_t *stag_rt_default(void) {
-  return g_default_rt;
+  return stag_rt_default_instance;
 }
 
-stag_rt_t *stag_rt_require_default(const char *fn_name) {
-  if (g_default_rt == NULL || !g_default_rt->initialized) {
-    stag_rt_fatal("%s: runtime not initialized", fn_name);
-  }
-  return g_default_rt;
+void stag_rt_default_uninitialized(const char *fn_name) {
+  stag_rt_fatal("%s: runtime not initialized", fn_name);
 }
 
 void stag_rt_init(int argc, char **argv) {
-  if (g_default_rt != NULL) {
-    stag_rt_destroy(g_default_rt);
-    g_default_rt = NULL;
-  }
-  g_default_rt = stag_rt_create();
-  stag_rt_set_argv(g_default_rt, argc, argv);
+  stag_rt_destroy(stag_rt_default_instance);
+  stag_rt_t *rt = stag_rt_create();
+  stag_rt_set_argv(rt, argc, argv);
+  stag_rt_set_default(rt);
 }
 
 void stag_rt_shutdown(void) {
   fflush(stdout);
   fflush(stderr);
-  if (g_default_rt != NULL) {
-    stag_rt_t *rt = g_default_rt;
-    g_default_rt = NULL;
-    stag_rt_destroy(rt);
-  }
+  stag_rt_destroy(stag_rt_default_instance);
 }
 
 /* =========================================================================
@@ -193,7 +197,7 @@ void stag_rt_register_exn_names(stag_rt_t *rt,
 
 void stag_rt_exn_push(stag_rt_t *rt, stag_exn_frame_t *frame) {
   stag_rt_require(rt, "stag_rt_exn_push");
-  frame->shadow_depth = stag_rt_shadow_depth(rt);
+  frame->shadow_frame = stag_rt_shadow_top_frame(rt);
   stag_data_stack_capture_rt(rt,
                              &frame->region_mark,
                              &frame->region_depth,
@@ -342,7 +346,7 @@ STAG_NORETURN void stag_rt_raise(stag_rt_t *rt, void *exn_block) {
     rt->exn.top = frame->prev;
     frame->prev = NULL;
     rt->exn.pending_exn = exn_block;
-    stag_shadow_unwind_rt(rt, frame->shadow_depth);
+    stag_shadow_unwind_rt(rt, frame->shadow_frame);
     stag_data_stack_unwind_rt(rt,
                               frame->region_mark,
                               frame->region_depth,

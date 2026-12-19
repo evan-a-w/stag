@@ -16,6 +16,10 @@ module Nativeint_u = Stdlib_upstream_compatible.Nativeint_u
 module Handle_kind = Stag_runtime.Handle_kind
 module Rt = Stag_runtime.Rt
 
+(* Collections only when asked for: for tests of what a collection does at a
+   given point, whatever the default (see [Rt.create]). *)
+let manual = { Rt.Gc_config.space_overhead = 100; min_words = Int.max_value }
+
 (* Test helper: builds a fixed header for [size_words] words where words
    [0 .. scalar_words - 1] are scalars and [scalar_words .. size_words - 1] are
    pointers, selecting [Bytes] / [Ptr_only] / [Inline_bitmap] / [Desc_fixed]. *)

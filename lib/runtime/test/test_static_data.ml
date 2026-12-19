@@ -2,7 +2,6 @@ open! Import
 open Layout_helpers
 module Addr = Memory.Addr
 
-let manual = { Rt.Gc_config.space_overhead = 100; min_words = Int.max_value }
 let word block i = Addr.add block (i * 8)
 let small n = Addr.of_word (Nativeint_u.of_int n)
 

@@ -60,17 +60,17 @@ let%expect_test "lifecycle, empty atoms, and use-after-destroy" =
 ;;
 
 let%expect_test "heap, interior pointers, large blocks, and GC" =
-  let rt = Rt.create () in
+  let rt = Rt.create ~gc_config:manual () in
   let slot = Rt.shadow_push rt ~slots:2 in
   let small =
     Rt.gc_alloc rt (Header.inline_bitmap ~size_words:4 ~bitmap:#0xCL Unmarked)
   in
+  Memory.store_addr slot small;
   let large = Rt.gc_alloc rt (Header.bytes ~length:(1500 * 8) Unmarked) in
+  Memory.store_addr (Addr.add slot 8) large;
   let dead = Rt.gc_alloc rt (Header.bytes ~length:24 Unmarked) in
   Memory.store_64 small #42L;
   Memory.store_64 (Addr.add large (1499 * 8)) #99L;
-  Memory.store_addr slot small;
-  Memory.store_addr (Addr.add slot 8) large;
   let interior_ok =
     Addr.equal (Rt.heap_block_start rt (Addr.add small 16)) small
     && Addr.equal (Rt.heap_block_start rt (Addr.add large 8000)) large
@@ -118,7 +118,7 @@ let%expect_test "heap, interior pointers, large blocks, and GC" =
 ;;
 
 let%expect_test "data stack regions, GC rooting, and stale mark errors" =
-  let rt = Rt.create () in
+  let rt = Rt.create ~gc_config:manual () in
   let m1 = Rt.region_enter rt in
   let reg_blk =
     Rt.region_alloc rt (Header.inline_bitmap ~size_words:2 ~bitmap:#2L Unmarked)
@@ -171,7 +171,7 @@ let%expect_test "data stack regions, GC rooting, and stale mark errors" =
 ;;
 
 let%expect_test "shadow stack, static globals, and extra root slots" =
-  let rt = Rt.create () in
+  let rt = Rt.create ~gc_config:manual () in
   let layout =
     Layout.of_shape
       (Shape.Struct
@@ -181,16 +181,16 @@ let%expect_test "shadow stack, static globals, and extra root slots" =
     |> Or_error.ok_exn
   in
   let g = Rt.alloc_global rt layout in
-  let b_shadow = Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) in
-  let b_global = Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) in
-  let b_extra = Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) in
-  let b_dead = Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) in
   let _ = Rt.shadow_push rt ~slots:1 in
+  let b_shadow = Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) in
   Rt.shadow_set rt 0 b_shadow;
   let shadow_roundtrip = Addr.equal (Rt.shadow_get rt 0) b_shadow in
+  let b_global = Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) in
   Memory.store_addr (Addr.add (Rt.Global.addr g) 8) b_global;
+  let b_extra = Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) in
   let ridx = Rt.root_slot_push rt b_extra in
   let extra_roundtrip = Addr.equal (Rt.root_slot_get rt ridx) b_extra in
+  let b_dead = Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) in
   let stats1 = Rt.gc_collect rt in
   let inv1 = Rt.check_invariants rt in
   let liveness1 =

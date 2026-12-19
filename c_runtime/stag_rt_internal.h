@@ -22,8 +22,21 @@
 #define STAG_CAPTURE_CHUNK_SLOTS ((size_t)64U)
 #define STAG_FRESH_EXN_ID_BASE   ((int64_t)1LL << 62)
 
-/* Returns default runtime instance, or aborts if uninitialized. */
-stag_rt_t *stag_rt_require_default(const char *fn_name);
+/* Compiled code's entry points (stag_gc_alloc, stag_region_alloc,
+ * stag_clear_dead_region_ptrs_frame) trust the headers the compiler built; a
+ * runtime built with -DSTAG_RT_DEBUG checks them too. The stag_rt_* API
+ * always checks. */
+#ifdef STAG_RT_DEBUG
+#define STAG_RT_CHECK_COMPILED_HEADERS 1
+#else
+#define STAG_RT_CHECK_COMPILED_HEADERS 0
+#endif
+
+/* The default runtime instance (stag_rt_init), or NULL. */
+extern stag_rt_t *stag_rt_default_instance;
+
+/* Aborts; out of line, so that its callers stay small. */
+_Noreturn void stag_rt_default_uninitialized(const char *fn_name);
 
 /* Strict-aliasing-safe word accessors for runtime blocks. */
 static inline void *stag_load_ptr(const void *block, size_t word_index) {
@@ -119,32 +132,17 @@ typedef struct {
   uint64_t *generations;
 } stag_data_stack_t;
 
-typedef struct stag_shadow_frame {
-  struct stag_shadow_frame *prev;
-  uint64_t desc;
-  size_t num_words;
-  size_t base_slot;
-  size_t seg_index;
-  size_t seg_offset;
-  uint64_t data[];
-} stag_shadow_frame_t;
+/* Shadow stack: the part compiled code pushes and pops on inline, and its
+ * frames, are structs generated from lib/runtime/gen/gen_abi.ml (see
+ * docs/perf-calls.md). */
+typedef struct stag_shadow_frame stag_shadow_frame_t;
+
+typedef struct stag_ss_chunk stag_ss_chunk_t;
 
 typedef struct {
-  char *base;
-  size_t cap;
-  size_t used;
-} stag_ss_segment_t;
-
-typedef struct {
-  stag_shadow_frame_t *top;
-  size_t depth;
-  size_t total_slots;
-  void ***slot_index;
-  size_t slot_index_cap;
-  stag_ss_segment_t *segs;
-  size_t seg_count;
-  size_t seg_cap;
-  size_t cur_seg;
+  struct stag_shadow_stack_abi abi;
+  stag_ss_chunk_t *chunk;
+  stag_ss_chunk_t *bottom;
 } stag_shadow_stack_t;
 
 typedef struct {
@@ -200,8 +198,17 @@ typedef struct {
   size_t free_cap;
 } stag_capture_pool_t;
 
+/* Opt-in checks for testing, from the environment variable STAG_GC_DEBUG_ENV_VAR
+ * (see lib/llvm/src/gc_debug.mli): a default GC configuration collecting at
+ * every allocation (an explicit one replaces it), and freed heap blocks
+ * filled with junk so reads through a dangling pointer show. */
+typedef struct {
+  bool junk_freed;
+} stag_rt_debug_t;
+
 struct stag_rt {
   bool initialized;
+  stag_rt_debug_t debug;
   stag_heap_state_t heap;
   stag_static_state_t static_data;
   stag_desc_pool_t desc_pool;
@@ -219,6 +226,20 @@ static inline void stag_rt_require(const stag_rt_t *rt, const char *fn_name) {
   if (rt == NULL || !rt->initialized) {
     stag_rt_fatal("%s: runtime not initialized", fn_name);
   }
+}
+
+/* Makes [rt] (or none, if NULL) the default runtime, which compiled code
+ * pushes on: the only writer of stag_rt_default_instance and
+ * stag_shadow_current. */
+void stag_rt_set_default(stag_rt_t *rt);
+
+/* Returns the default runtime instance, or aborts if uninitialized. */
+static inline stag_rt_t *stag_rt_require_default(const char *fn_name) {
+  stag_rt_t *rt = stag_rt_default_instance;
+  if (__builtin_expect(rt == NULL || !rt->initialized, 0)) {
+    stag_rt_default_uninitialized(fn_name);
+  }
+  return rt;
 }
 
 /* =========================================================================
@@ -239,6 +260,8 @@ void stag_heap_init_rt(stag_rt_t *rt);
 void stag_heap_finalize_handles_rt(stag_rt_t *rt);
 void stag_heap_shutdown_rt(stag_rt_t *rt);
 void *stag_heap_alloc_rt(stag_rt_t *rt, uint64_t header);
+/* Without checking [header]. */
+void *stag_heap_alloc_trusted_rt(stag_rt_t *rt, uint64_t header);
 void *stag_heap_alloc_array_rt(stag_rt_t *rt,
                                const stag_array_desc_t *desc,
                                uint64_t capacity);
@@ -313,7 +336,7 @@ char *stag_data_stack_segment_base_rt(const stag_rt_t *rt, size_t seg);
 char *stag_data_stack_segment_end_rt(const stag_rt_t *rt, size_t seg);
 
 /* Shadow stack walking & unwinding. */
-void stag_shadow_unwind_rt(stag_rt_t *rt, size_t target_depth);
+void stag_shadow_unwind_rt(stag_rt_t *rt, void *target_frame);
 void stag_shadow_clear_dead_region_ptrs_rt(stag_rt_t *rt);
 bool stag_shadow_iter_roots_rt(const stag_rt_t *rt,
                                stag_ptr_slot_fn fn,
@@ -323,7 +346,8 @@ bool stag_shadow_iter_roots_rt(const stag_rt_t *rt,
  * GC Internals (stag_gc.c)
  * ========================================================================= */
 
-void stag_gc_init_rt(stag_rt_t *rt);
+/* [debug]: the default configuration collects at every allocation. */
+void stag_gc_init_rt(stag_rt_t *rt, bool debug);
 void stag_gc_shutdown_rt(stag_rt_t *rt);
 
 /* =========================================================================
