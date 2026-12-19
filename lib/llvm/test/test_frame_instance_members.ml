@@ -375,6 +375,48 @@ let relay {S : Id} (x : S.t) (n : int) = f x n
   |}]
 ;;
 
+let%expect_test "late polymorphic uses reach each recursive instance through \
+                 two helpers"
+  =
+  diff_source
+    ~js:true
+    (forwarding
+     ^ {|
+let f {S : Id} (x : S.t) (n : int) =
+  let _ =
+    match n with
+    | 0 -> ()
+    | _ ->
+      let implicit module Next : Id with type t = int = struct
+        type t = int
+        let id a = print_endline (Int.to_string n); a
+      end in
+      g 7 (Int.sub n 1)
+  in
+  let h a = S.id a in
+  print_endline (Int.to_string (h n));
+  print_endline (h "ok")
+let g {S : Id} (x : S.t) (n : int) = relay x n
+let relay {S : Id} (x : S.t) (n : int) = f x n
+|}
+    );
+  [%expect
+    {|
+    1
+    0
+    1
+    ok
+    2
+    1
+    2
+    ok
+    4
+    2
+    4
+    ok
+  |}]
+;;
+
 let%expect_test "a frame holds only the members its body reaches" =
   diff_source
     ~js:true

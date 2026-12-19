@@ -368,12 +368,14 @@ Because `(a =[y]=> r)['k]` has a compiler-generated frame layout:
 - **Zero-cost monomorphisation:** Functions taking `{M : S}` compile identically to functor specialisations; the monomorphisation key includes the resolved implicit module's canonical identity. Static calls incur zero dictionary-passing overhead.
 - Recursive calls can construct a fresh local instance on each invocation.
   For example, a local `Copy` method can capture the current recursion depth.
-  The compiler can reuse the code for the same declaration in the same
-  template when its closed signature, including modes, matches. Each call
-  supplies its own methods as hidden arguments, so a coroutine returned by
-  that call keeps the right closures. This applies to explicitly constrained
-  local implicit structures with immutable values and manifest types
-  without parameters. A polymorphic method such as `id : 'a -> 'a` can be
+  The compiler first specialises for the exact instance. A recursive call
+  with that same instance reuses the active function. When recursion supplies
+  a different instance, the compiler can share code for the same declaration
+  in the same template if its closed signature, including modes, matches.
+  Calls to that shared code supply their methods as hidden arguments, so a
+  returned coroutine keeps the right closures. This applies to explicitly
+  constrained local implicit structures with immutable values and manifest
+  types without parameters. A polymorphic method such as `id : 'a -> 'a` can be
   used at several types within the same call. The compiler passes each
   required instantiation separately. Other local instances keep their exact
   identity in the specialisation key. The limit on growing specialisations

@@ -5518,12 +5518,45 @@ and specialize_inline_expr
   ~(resolved_args : Implicit_resolve.Resolved.t list)
   : Typed.Expr.t
   =
-  let evidence_args =
-    let recursive =
-      (not nonrec_) && Option.is_some memo_id && not (List.is_empty args)
-    in
-    List.map resolved_args ~f:(fun r ->
-      if recursive then Inline_evidence.of_resolved r else None)
+  let exact_key =
+    Option.map memo_id ~f:(fun id ->
+      { Scope.Local_spec_key.id
+      ; args =
+          List.map resolved_args ~f:(fun r ->
+            `Exact (Implicit_resolve.Resolved.key r))
+      ; row_keys
+      ; row_args =
+          (match bound_row_scheme with
+           | None -> []
+           | Some (scheme : _ Row_argument.t) ->
+             Row_argument.canonical_fields scheme.fields
+             |> List.map ~f:(fun field ->
+               ( field.slot_index
+               , field.label
+               , field.signature
+               , Implicit_resolve.Resolved.key field.value )))
+      })
+  in
+  (* Only a recursive call with a new argument can require sharing code between
+     distinct local instances. Prefer an existing exact binding. *)
+  let evidence_args, memo_key =
+    match exact_key with
+    | Some key
+      when (not nonrec_)
+           && (not (List.is_empty args))
+           && (not (Hashtbl.mem caller_scope.local_spec_memo key))
+           && Hashtbl.existsi
+                caller_scope.local_spec_memo
+                ~f:(fun ~key:active ~data:_ -> Int.equal active.id key.id) ->
+      let evidence = List.map resolved_args ~f:Inline_evidence.of_resolved in
+      let args =
+        List.map2_exn key.args evidence ~f:(fun arg member ->
+          match member with
+          | Some e -> `Evidence e.site
+          | None -> arg)
+      in
+      evidence, Some { key with args }
+    | _ -> List.map resolved_args ~f:(fun _ -> None), exact_key
   in
   let actuals =
     List.concat_map evidence_args ~f:(function
@@ -5548,27 +5581,6 @@ and specialize_inline_expr
   let forward slot = ignore (select slot : Inline_evidence.Member.t) in
   let apply slots =
     Inline_evidence.apply t caller_scope ~at ~loc (List.map slots ~f:select)
-  in
-  let memo_key =
-    Option.map memo_id ~f:(fun id ->
-      { Scope.Local_spec_key.id
-      ; args =
-          List.map2_exn resolved_args evidence_args ~f:(fun r arg ->
-            match arg with
-            | Some evidence -> `Evidence evidence.site
-            | None -> `Exact (Implicit_resolve.Resolved.key r))
-      ; row_keys
-      ; row_args =
-          (match bound_row_scheme with
-           | None -> []
-           | Some (scheme : _ Row_argument.t) ->
-             Row_argument.canonical_fields scheme.fields
-             |> List.map ~f:(fun field ->
-               ( field.slot_index
-               , field.label
-               , field.signature
-               , Implicit_resolve.Resolved.key field.value )))
-      })
   in
   match Option.bind memo_key ~f:(Hashtbl.find caller_scope.local_spec_memo) with
   | Some { modules; call; forward = observe } ->
